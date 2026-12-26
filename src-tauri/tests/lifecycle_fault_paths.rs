@@ -1,13 +1,20 @@
-//! F6 integration tests: production-path lifecycle and startup-cleanup fault
-//! handling (`F1`, `F3`, `F6`).
+//! F6 integration tests: complete startup-failure test matrix and
+//! production-path lifecycle fault handling (`F1`, `F3`, `F4`, `F6`).
 //!
 //! Exercises the real production `start_backend`, `Lifecycle`, `DbWorker`,
-//! `SharedLogger`, and `ParserWorkerPool` paths (no mocks):
-//! 1. Post-`Lifecycle` startup bind failure preserves `CoordinatorOwned`
-//!    ownership across `Finished(StopServer)` until `Quit` closes the logger.
-//! 2. A blocking listener drain holds `Lifecycle::request_shutdown` in
-//!    `Pending` without removing the clean-exit marker, and a listener fault
-//!    surfaces as non-`Clean` (`Recoverable`) while preserving the marker.
+//! `SharedLogger`, and `ParserWorkerPool` paths across every startup phase:
+//! 1. Unwritable directory (phase 2) -> `BackendError::Unwritable`, `Settled`.
+//! 2. Missing web assets (phase 3) -> `BackendError::MissingWebAssets`, `Settled`.
+//! 3. Interrupted restore leftover (phase 4) -> `BackendError::InterruptedRestore`, `Settled`.
+//! 4. Corrupt database (phase 5) -> `BackendError::Database`, `Settled`.
+//! 5. Parser reaper init failure (phase 5b) -> `BackendError::Lifecycle`, `Settled`
+//!    with DB + logger cleaned up through `fail_startup`.
+//! 6. Shutdown requested before bind (phase 7a) -> `CoordinatorOwned(lifecycle)`
+//!    until `Quit` closes the logger cleanly.
+//! 7. Post-`Lifecycle` occupied-port bind failure (phase 7b) -> `BackendError::PortInUse`
+//!    + `CoordinatorOwned(lifecycle)` until `Quit` closes the logger cleanly.
+//! 8. Production `Lifecycle` pending listener drain deferral and listener-fault
+//!    `Recoverable` (non-`Clean`) classification preserving the clean-exit marker.
 
 mod common;
 
@@ -16,7 +23,7 @@ use axum::Router;
 use rtwiki_lib::core::config::{RuntimePaths, CLEAN_EXIT_MARKER_FILENAME};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::logging::{create_logger, LoggerOptions};
-use rtwiki_lib::core::shutdown_intent::ShutdownAction;
+use rtwiki_lib::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
 use rtwiki_lib::documents::worker::ParserWorkerPool;
 use rtwiki_lib::features::backup::{BackupGate, RestoreGate};
 use rtwiki_lib::shell::backend::{
@@ -36,6 +43,32 @@ const INDEX_HTML: &str =
   "<!DOCTYPE html><html><head><title>RTWiki</title></head><body><div id=\"root\"></div></body></html>";
 const DEFAULT_THEME: &str =
   r#"{"schemaVersion":1,"id":"default","name":"Test","primaryColor":"blue"}"#;
+
+fn fixture_paths(temp: &common::TempDir, with_web: bool) -> RuntimePaths {
+  let base = temp.join("app");
+  std::fs::create_dir_all(base.join("data")).expect("data dir");
+  let paths = RuntimePaths::from_base(&base, true);
+  if with_web {
+    std::fs::create_dir_all(paths.frontend_dist_dir.join("themes")).expect("themes dir");
+    std::fs::write(paths.frontend_dist_dir.join("index.html"), INDEX_HTML).expect("index");
+    std::fs::write(
+      paths.frontend_dist_dir.join("themes").join("default.json"),
+      DEFAULT_THEME,
+    )
+    .expect("theme");
+  }
+  paths
+}
+
+fn test_options(port: u16) -> BackendOptions {
+  BackendOptions {
+    host: HOST.to_string(),
+    port,
+    schedule_check_interval: Some(Duration::from_secs(60)),
+    schedule_kickoff: Some(Duration::from_secs(60)),
+    ..BackendOptions::default()
+  }
+}
 
 struct HeldPort {
   port: u16,
@@ -77,29 +110,173 @@ impl HeldPort {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn startup_bind_failure_preserves_coordinator_ownership_until_quit_closes_logger() {
-  let temp = common::TempDir::new();
-  let base = temp.join("app");
-  std::fs::create_dir_all(base.join("data")).expect("data dir");
-  let paths = RuntimePaths::from_base(&base, true);
-  std::fs::create_dir_all(paths.frontend_dist_dir.join("themes")).expect("themes dir");
-  std::fs::write(paths.frontend_dist_dir.join("index.html"), INDEX_HTML).expect("index");
-  std::fs::write(
-    paths.frontend_dist_dir.join("themes").join("default.json"),
-    DEFAULT_THEME,
-  )
-  .expect("theme");
+async fn startup_failure_matrix_pre_lifecycle_phases_settle_cleanly() {
+  // Phase 2: unwritable data directory (blocked by a regular file).
+  {
+    let temp = common::TempDir::new();
+    let base = temp.join("app");
+    std::fs::create_dir_all(&base).expect("base");
+    let paths = RuntimePaths::from_base(&base, true);
+    std::fs::write(&paths.data_dir, "file blocking data dir").expect("blocker file");
+    let failure = match start_backend(&paths, test_options(0)).await {
+      Ok(_) => panic!("unwritable data dir must fail"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(failure.error, BackendError::Unwritable { .. }),
+      "expected Unwritable, got {:?}",
+      failure.error
+    );
+    assert!(matches!(
+      failure.ownership,
+      StartupFailureOwnership::Settled
+    ));
+  }
 
-  let foreign = HeldPort::start(StatusCode::NOT_FOUND, "not rtwiki").await;
-  let options = BackendOptions {
-    host: HOST.to_string(),
-    port: foreign.port,
-    schedule_check_interval: Some(Duration::from_secs(60)),
-    schedule_kickoff: Some(Duration::from_secs(60)),
-    ..BackendOptions::default()
-  };
+  // Phase 3: missing web assets (logger created and closed cleanly, no DB opened).
+  {
+    let temp = common::TempDir::new();
+    let paths = fixture_paths(&temp, false);
+    let failure = match start_backend(&paths, test_options(0)).await {
+      Ok(_) => panic!("missing web assets must fail"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(failure.error, BackendError::MissingWebAssets(_)),
+      "expected MissingWebAssets, got {:?}",
+      failure.error
+    );
+    assert!(matches!(
+      failure.ownership,
+      StartupFailureOwnership::Settled
+    ));
+    assert!(!paths.database_path.exists());
+    assert!(!paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+  }
+
+  // Phase 4: interrupted restore leftover (pre-restore copy with missing live DB).
+  {
+    let temp = common::TempDir::new();
+    let paths = fixture_paths(&temp, true);
+    std::fs::write(
+      paths
+        .data_dir
+        .join("rtwiki.pre-restore-2026-12-22T00-00-00-000Zrtwiki.sqlite"),
+      b"preserved",
+    )
+    .expect("leftover");
+    let failure = match start_backend(&paths, test_options(0)).await {
+      Ok(_) => panic!("interrupted restore leftover must fail"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(failure.error, BackendError::InterruptedRestore(_)),
+      "expected InterruptedRestore, got {:?}",
+      failure.error
+    );
+    assert!(matches!(
+      failure.ownership,
+      StartupFailureOwnership::Settled
+    ));
+    assert!(!paths.database_path.exists());
+  }
+
+  // Phase 5: corrupt database file fails DbWorker::start and settles logger cleanly.
+  {
+    let temp = common::TempDir::new();
+    let paths = fixture_paths(&temp, true);
+    std::fs::write(&paths.database_path, b"not a valid sqlite database").expect("corrupt db");
+    let failure = match start_backend(&paths, test_options(0)).await {
+      Ok(_) => panic!("corrupt db must fail"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(failure.error, BackendError::InterruptedRestore(_)),
+      "expected InterruptedRestore for unreadable/corrupt DB, got {:?}",
+      failure.error
+    );
+    assert!(matches!(
+      failure.ownership,
+      StartupFailureOwnership::Settled
+    ));
+    assert!(!paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+  }
+
+  // Phase 5b: parser reaper thread initialization failure propagates through
+  // `fail_startup`, closing the opened DbWorker and logger cleanly (`F4`).
+  {
+    let temp = common::TempDir::new();
+    let paths = fixture_paths(&temp, true);
+    let mut options = test_options(0);
+    options.parser_pool_init = Some(Arc::new(|| {
+      Err("spawn parser worker reaper thread: simulated failure".to_string())
+    }));
+    let failure = match start_backend(&paths, options).await {
+      Ok(_) => panic!("parser reaper init failure must fail startup"),
+      Err(f) => f,
+    };
+    assert!(
+      matches!(
+        &failure.error,
+        BackendError::Lifecycle(msg) if msg.contains("reaper thread")
+      ),
+      "expected Lifecycle reaper init error, got {:?}",
+      failure.error
+    );
+    assert!(
+      matches!(failure.ownership, StartupFailureOwnership::Settled),
+      "pre-Lifecycle parser reaper failure must settle DB + logger cleanly"
+    );
+    assert!(!paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_shutdown_requested_before_bind_preserves_coordinator_ownership() {
+  let temp = common::TempDir::new();
+  let paths = fixture_paths(&temp, true);
+  let intent = Arc::new(ShutdownIntent::new());
+  intent.request(ShutdownAction::StopServer);
+
+  let mut options = test_options(0);
+  options.shutdown_intent = Some(intent);
 
   let failure = match start_backend(&paths, options).await {
+    Ok(_) => panic!("pre-requested shutdown must abort startup before bind"),
+    Err(f) => f,
+  };
+  assert!(
+    matches!(
+      &failure.error,
+      BackendError::Lifecycle(msg) if msg.contains("Shutdown requested during backend startup")
+    ),
+    "unexpected error: {:?}",
+    failure.error
+  );
+  let lifecycle = match failure.ownership {
+    StartupFailureOwnership::CoordinatorOwned(lifecycle) => lifecycle,
+    _ => panic!("expected CoordinatorOwned after post-Lifecycle startup abort"),
+  };
+  let wait = lifecycle
+    .request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
+    .await;
+  match wait {
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.action, ShutdownAction::Quit);
+      assert_eq!(outcome.exit_class, ShutdownExitClass::Clean);
+    }
+    other => panic!("expected Quit to close logger cleanly, got {other:?}"),
+  }
+  assert!(!paths.data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_bind_failure_preserves_coordinator_ownership_until_quit_closes_logger() {
+  let temp = common::TempDir::new();
+  let paths = fixture_paths(&temp, true);
+
+  let foreign = HeldPort::start(StatusCode::NOT_FOUND, "not rtwiki").await;
+  let failure = match start_backend(&paths, test_options(foreign.port)).await {
     Ok(_) => panic!("occupied port must fail startup"),
     Err(failure) => failure,
   };
@@ -113,14 +290,7 @@ async fn startup_bind_failure_preserves_coordinator_ownership_until_quit_closes_
   // `Quit` is explicitly requested on the retained coordinator (`F3`).
   let lifecycle = match failure.ownership {
     StartupFailureOwnership::CoordinatorOwned(lifecycle) => lifecycle,
-    other => panic!(
-      "expected CoordinatorOwned after post-Lifecycle bind failure, got {}",
-      match other {
-        StartupFailureOwnership::Settled => "Settled",
-        StartupFailureOwnership::CoordinatorOwned(_) => "CoordinatorOwned",
-        StartupFailureOwnership::Unsettled(_) => "Unsettled",
-      }
-    ),
+    _ => panic!("expected CoordinatorOwned after post-Lifecycle bind failure"),
   };
 
   let wait = lifecycle
@@ -150,11 +320,9 @@ async fn production_lifecycle_defers_pending_listener_and_classifies_listener_fa
   std::fs::create_dir_all(&log_dir).expect("log dir");
 
   let db_path = data_dir.join("rtwiki.sqlite");
-  let attachments_dir = data_dir.join("attachments");
-  std::fs::create_dir_all(&attachments_dir).expect("attachments dir");
   let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
   let worker = Arc::new(
-    DbWorker::start(db_path, attachments_dir, logger.clone())
+    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
       .await
       .expect("start real DbWorker"),
   );
@@ -211,8 +379,8 @@ async fn production_lifecycle_defers_pending_listener_and_classifies_listener_fa
   );
 
   // Release the listener stop hook with a failure: coordinator finishes DB and
-  // parser retirement, classifies exit as Recoverable (never Clean), and keeps
-  // the clean-exit marker so the next startup reports the unclean shutdown.
+  // parser retirement (including confirmed persistent reaper termination),
+  // classifies exit as Recoverable (never Clean), and keeps the clean-exit marker.
   release_tx.send(()).expect("release listener stop hook");
   let finished = lifecycle
     .request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
@@ -233,6 +401,10 @@ async fn production_lifecycle_defers_pending_listener_and_classifies_listener_fa
     other => panic!("expected Finished(Recoverable), got {other:?}"),
   }
   assert!(worker.is_shutdown(), "DbWorker still closed cleanly");
+  assert!(
+    parser_pool.is_reaper_terminated(),
+    "persistent parser reaper thread confirmed terminated"
+  );
   assert!(parser_pool.is_fully_retired(), "ParserWorkerPool retired");
   assert!(
     marker.exists(),

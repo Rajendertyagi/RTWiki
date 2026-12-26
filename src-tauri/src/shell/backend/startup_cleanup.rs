@@ -356,3 +356,23 @@ pub(super) fn combine_startup_failure(
     }
   }
 }
+
+/// Creates `dir` and proves it is writable with a probe file that is removed
+/// again. Any failure is a clear, non-fatal-to-diagnosis error message.
+pub(super) fn ensure_writable_dir(dir: &std::path::Path) -> Result<(), BackendError> {
+  std::fs::create_dir_all(dir).map_err(|err| BackendError::Unwritable {
+    path: dir.to_path_buf(),
+    detail: err.to_string(),
+  })?;
+  let probe = dir.join(format!(".rtwiki-write-probe-{}", std::process::id()));
+  match std::fs::write(&probe, b"") {
+    Ok(()) => {
+      let _ = std::fs::remove_file(&probe);
+      Ok(())
+    }
+    Err(err) => Err(BackendError::Unwritable {
+      path: dir.to_path_buf(),
+      detail: err.to_string(),
+    }),
+  }
+}

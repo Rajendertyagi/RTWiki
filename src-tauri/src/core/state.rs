@@ -111,16 +111,34 @@ pub struct AppState {
   /// Notified after `PUT /api/settings/desktop` stored a new value, so the
   /// desktop shell's close-behaviour cache is never stale.
   desktop_settings_observer: Option<DesktopSettingsObserver>,
+  /// File-operation implementation used by `POST /api/backup/restore`.
+  /// Defaults to [`crate::features::backup::RealRestoreFileOps`].
+  pub restore_file_ops: Arc<dyn crate::features::backup::RestoreFileOps>,
 }
 
 impl AppState {
-  /// Builds state from explicit parts. `themes_dir` follows the Bun
-  /// default derivation from the frontend directory.
+  /// Builds state from explicit parts, initializing a default parser pool.
+  /// Production startup uses [`Self::new_with_parser_pool`] so parser reaper
+  /// initialization failures propagate through startup cleanup (`F4`).
   pub fn new(
     config: AppConfig,
     frontend_dist_dir: PathBuf,
     db: Arc<DbWorker>,
     logger: SharedLogger,
+  ) -> Self {
+    let parser_pool = Arc::new(ParserWorkerPool::new(
+      crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
+    ));
+    Self::new_with_parser_pool(config, frontend_dist_dir, db, logger, parser_pool)
+  }
+
+  /// Builds state with an already-initialized [`ParserWorkerPool`] (`F4`).
+  pub fn new_with_parser_pool(
+    config: AppConfig,
+    frontend_dist_dir: PathBuf,
+    db: Arc<DbWorker>,
+    logger: SharedLogger,
+    parser_pool: Arc<ParserWorkerPool>,
   ) -> Self {
     let themes_dir = frontend_dist_dir.join("themes");
     let frontend_root = crate::core::config::normalize_path(&frontend_dist_dir);
@@ -149,9 +167,7 @@ impl AppState {
         CLIENT_DEBUG_RATE_LIMIT_MAX,
         Duration::from_millis(CLIENT_DEBUG_RATE_LIMIT_WINDOW_MS),
       )),
-      parser_pool: Arc::new(ParserWorkerPool::new(
-        crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
-      )),
+      parser_pool,
       preview_store: Arc::new(PreviewStore::new()),
       theme_bootstrap_cache: ThemeBootstrapCache::default(),
       theme_list_cache: Arc::new(ThemeListCache::default()),
@@ -164,6 +180,7 @@ impl AppState {
       configured_host_lowercase,
       themes_dir,
       desktop_settings_observer: None,
+      restore_file_ops: Arc::new(crate::features::backup::RealRestoreFileOps),
     }
   }
 
@@ -181,6 +198,16 @@ impl AppState {
   /// Overrides the parser worker pool (tests spawn the real binary).
   pub fn with_parser_pool(mut self, pool: Arc<ParserWorkerPool>) -> Self {
     self.parser_pool = pool;
+    self
+  }
+
+  /// Overrides the restore file-operation implementation (tests inject a
+  /// deterministic preservation barrier around `RealRestoreFileOps`).
+  pub fn with_restore_file_ops(
+    mut self,
+    ops: Arc<dyn crate::features::backup::RestoreFileOps>,
+  ) -> Self {
+    self.restore_file_ops = ops;
     self
   }
 

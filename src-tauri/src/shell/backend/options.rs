@@ -1,10 +1,15 @@
 use crate::core::config::{DEFAULT_HOST, DEFAULT_PORT};
 use crate::core::shutdown_intent::ShutdownIntent;
 use crate::core::state::DesktopSettingsObserver;
+use crate::documents::worker::ParserWorkerPool;
+use crate::features::backup::RestoreFileOps;
 use crate::shell::lifecycle::{FlushShellSettings, StartupRecoveryGate};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Fallible parser-pool initializer used during backend startup (`F4`).
+pub type ParserPoolInit = Arc<dyn Fn() -> Result<Arc<ParserWorkerPool>, String> + Send + Sync>;
 
 /// Options for [`start_backend`]. Schedule intervals default to the production
 /// values inside [`Lifecycle`]; tests pass long ones.
@@ -24,6 +29,12 @@ pub struct BackendOptions {
   pub shutdown_intent: Option<Arc<ShutdownIntent>>,
   /// Shared startup-recovery gate for `Pending(StartupRecovery)` deferral.
   pub startup_recovery: Option<Arc<StartupRecoveryGate>>,
+  /// Optional fallible parser-pool initializer (defaults to
+  /// `ParserWorkerPool::try_new(DEFAULT_PARSER_WORKER_CONCURRENCY)`).
+  pub parser_pool_init: Option<ParserPoolInit>,
+  /// Optional restore file-operation implementation (defaults to
+  /// `RealRestoreFileOps`).
+  pub restore_file_ops: Option<Arc<dyn RestoreFileOps>>,
 }
 
 impl Default for BackendOptions {
@@ -37,6 +48,8 @@ impl Default for BackendOptions {
       desktop_settings_observer: None,
       shutdown_intent: None,
       startup_recovery: None,
+      parser_pool_init: None,
+      restore_file_ops: None,
     }
   }
 }
@@ -57,6 +70,8 @@ impl std::fmt::Debug for BackendOptions {
       )
       .field("shutdown_intent", &self.shutdown_intent.is_some())
       .field("startup_recovery", &self.startup_recovery.is_some())
+      .field("parser_pool_init", &self.parser_pool_init.is_some())
+      .field("restore_file_ops", &self.restore_file_ops.is_some())
       .finish()
   }
 }

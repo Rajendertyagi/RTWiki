@@ -149,10 +149,9 @@ pub(super) fn poll_retiring_step(
 /// Single authoritative pool-owned RAII owner for a checked-out worker, its
 /// active helper I/O threads, and its capacity semaphore permit (`F4`).
 ///
-/// On normal completion, `disarm()` returns the worker and permit to the pool.
-/// On timeout, broken pipe, or panic unwinding, `into_retiring()` or `Drop`
-/// transfers all three atomically into one [`RetiringWorker`] in the shared
-/// retirement queue without blocking on `wait()` or `join()`.
+/// Established immediately after `Command::spawn()`—before assigning to the
+/// Job Object or spawning any I/O thread—so no failure or unwind can leak a
+/// child process, thread handle, or capacity permit.
 pub(super) struct ActiveWorker<'a> {
   pool: &'a ParserWorkerPool,
   worker: Option<Worker>,
@@ -204,6 +203,15 @@ impl<'a> ActiveWorker<'a> {
     self.io_threads.push(thread);
   }
 
+  /// Spawns the bounded stderr drain thread after RAII ownership is already
+  /// established (`F4`). If thread creation fails, `Drop` retires the child
+  /// and retains its permit through the persistent reaper.
+  pub(super) fn attach_stderr(&mut self, stderr: ChildStderr) -> Result<(), String> {
+    let drain = StderrDrain::try_spawn(stderr)?;
+    self.worker_mut().stderr = drain;
+    Ok(())
+  }
+
   pub(super) fn disarm(mut self) -> (Worker, Option<OwnedSemaphorePermit>) {
     debug_assert!(
       self.io_threads.is_empty(),
@@ -249,14 +257,13 @@ pub(super) enum ServeOutcome {
 }
 
 /// Writes the request and reads the response on owned, cancellable helper
-/// threads stored directly inside [`ActiveWorker`] (`F4`). On timeout, pipe
-/// error, or panic unwind, never blocks joining helper threads: `ActiveWorker`
-/// retains child, helper I/O threads, and permit together for [`RetiringWorker`].
+/// threads stored directly inside [`ActiveWorker`] (`F4`), enforcing the
+/// caller's absolute `deadline_at`.
 pub(super) fn serve(
   active: &mut ActiveWorker<'_>,
   header: Arc<[u8]>,
   bytes: Arc<[u8]>,
-  deadline_left: Duration,
+  deadline_at: Instant,
 ) -> ServeOutcome {
   let Some(mut stdin) = active.worker_mut().stdin.take() else {
     return ServeOutcome::Broken {
@@ -270,42 +277,62 @@ pub(super) fn serve(
     };
   };
 
-  let deadline_at = Instant::now() + deadline_left;
   let (writer_done_tx, writer_done_rx) = mpsc::sync_channel::<()>(1);
   let (resp_tx, resp_rx) = mpsc::sync_channel::<Result<WorkerResponse, String>>(1);
 
-  let writer_handle = std::thread::spawn(move || -> Option<ChildStdin> {
-    let ok = stdin
-      .write_all(&(header.len() as u64).to_le_bytes())
-      .and_then(|()| stdin.write_all(&header))
-      .and_then(|()| stdin.write_all(&bytes))
-      .and_then(|()| stdin.flush())
-      .is_ok();
-    let _ = writer_done_tx.send(());
-    if ok {
-      Some(stdin)
-    } else {
-      None
+  let writer_handle = match std::thread::Builder::new()
+    .name("parser-worker-stdin".to_string())
+    .spawn(move || -> Option<ChildStdin> {
+      let ok = stdin
+        .write_all(&(header.len() as u64).to_le_bytes())
+        .and_then(|()| stdin.write_all(&header))
+        .and_then(|()| stdin.write_all(&bytes))
+        .and_then(|()| stdin.flush())
+        .is_ok();
+      let _ = writer_done_tx.send(());
+      if ok {
+        Some(stdin)
+      } else {
+        None
+      }
+    }) {
+    Ok(handle) => handle,
+    Err(err) => {
+      let _ = active.worker_mut().child.kill();
+      return ServeOutcome::Broken {
+        message: format!("spawn parser worker stdin thread: {err}"),
+      };
     }
-  });
+  };
   active.push_io_thread(WorkerIoThread::StdinWriter(writer_handle));
 
-  let reader_handle = std::thread::spawn(move || -> Option<ChildStdout> {
-    let res = read_response_frame(&mut stdout);
-    let ok = res.is_ok();
-    let _ = resp_tx.send(res);
-    if ok {
-      Some(stdout)
-    } else {
-      None
+  let reader_handle = match std::thread::Builder::new()
+    .name("parser-worker-stdout".to_string())
+    .spawn(move || -> Option<ChildStdout> {
+      let res = read_response_frame(&mut stdout);
+      let ok = res.is_ok();
+      let _ = resp_tx.send(res);
+      if ok {
+        Some(stdout)
+      } else {
+        None
+      }
+    }) {
+    Ok(handle) => handle,
+    Err(err) => {
+      let _ = active.worker_mut().child.kill();
+      return ServeOutcome::Broken {
+        message: format!("spawn parser worker stdout thread: {err}"),
+      };
     }
-  });
+  };
   active.push_io_thread(WorkerIoThread::StdoutReader(reader_handle));
 
-  match resp_rx.recv_timeout(deadline_left) {
+  let remaining = deadline_at.saturating_duration_since(Instant::now());
+  match resp_rx.recv_timeout(remaining) {
     Ok(Ok(response)) => {
-      // Wait briefly for the writer thread to finish its flush so we can
-      // reclaim `stdin` and `stdout` cleanly for worker reuse.
+      // Wait within the same absolute deadline for the writer thread to finish
+      // its flush so we can reclaim `stdin` and `stdout` cleanly for reuse.
       let writer_wait = deadline_at
         .saturating_duration_since(Instant::now())
         .min(Duration::from_millis(50));
@@ -408,14 +435,17 @@ pub(super) struct StderrDrain {
 }
 
 impl StderrDrain {
-  pub(super) fn spawn(stderr: ChildStderr) -> Self {
+  pub(super) fn try_spawn(stderr: ChildStderr) -> Result<Self, String> {
     let tail = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&tail);
-    let handle = std::thread::spawn(move || read_bounded_stderr(stderr, sink));
-    StderrDrain {
+    let handle = std::thread::Builder::new()
+      .name("parser-worker-stderr".to_string())
+      .spawn(move || read_bounded_stderr(stderr, sink))
+      .map_err(|err| format!("spawn parser worker stderr thread: {err}"))?;
+    Ok(StderrDrain {
       tail,
       handle: Some(handle),
-    }
+    })
   }
 
   pub(super) fn clear(&self) {

@@ -16,8 +16,7 @@ use super::backup_service::{list_backups, list_pre_preset_snapshots, slot_filena
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
   default_restore_deadline, inspect_backup, ledger_restore_status, live_restore_status,
-  native_restore_task, restore_gate, BeginRestoreError, RealRestoreFileOps, RestoreOperation,
-  RestoreOperationStatus,
+  native_restore_task, restore_gate, BeginRestoreError, RestoreOperation, RestoreOperationStatus,
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
@@ -399,7 +398,7 @@ async fn post_restore(State(state): State<Arc<AppState>>, req: Request<Body>) ->
       state.logger.clone(),
       state.shutdown_intent.clone(),
       chrono::Utc::now(),
-      Arc::new(RealRestoreFileOps),
+      Arc::clone(&state.restore_file_ops),
       default_restore_deadline(),
       std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),
       operation,

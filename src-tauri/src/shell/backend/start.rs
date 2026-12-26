@@ -1,7 +1,9 @@
 use super::embedded::{BackendStart, BindOutcome, EmbeddedBackend};
 use super::listener::ListenerControl;
 use super::options::{BackendError, BackendOptions};
-use super::startup_cleanup::{combine_startup_failure, StartupFailure, StartupOwnedResources};
+use super::startup_cleanup::{
+  combine_startup_failure, ensure_writable_dir, StartupFailure, StartupOwnedResources,
+};
 use super::LISTENER_DRAIN_TIMEOUT;
 use crate::core::config::{create_config, CreateConfigOverrides, RuntimePaths};
 use crate::core::db::DbWorker;
@@ -20,7 +22,6 @@ use crate::shell::lifecycle::{
 };
 use crate::shell::startup::{self, ExistingInstanceProbe};
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -287,6 +288,32 @@ pub async fn start_backend(
   };
   owned.worker = Some(worker.clone());
 
+  // 5b. Initialize the parser worker pool (including its persistent reaper
+  //     thread) before opening parser admission (`F4`).
+  let parser_pool_init = options.parser_pool_init;
+  let parser_pool = match parser_pool_init {
+    Some(init) => init(),
+    None => crate::documents::worker::ParserWorkerPool::try_new(
+      crate::documents::worker::DEFAULT_PARSER_WORKER_CONCURRENCY,
+    )
+    .map(Arc::new),
+  };
+  let parser_pool = match parser_pool {
+    Ok(pool) => pool,
+    Err(err) => {
+      return Err(
+        fail_startup(
+          owned,
+          Some(&logger),
+          &redaction,
+          BackendError::Lifecycle(err),
+        )
+        .await,
+      );
+    }
+  };
+  owned.parser_pool = Some(Arc::clone(&parser_pool));
+
   let config = create_config(
     &paths.exe_dir,
     CreateConfigOverrides {
@@ -294,17 +321,19 @@ pub async fn start_backend(
       port: Some(port),
     },
   );
-  let state = Arc::new(
-    AppState::new(
-      config,
-      paths.frontend_dist_dir.clone(),
-      worker.clone(),
-      logger.clone(),
-    )
-    .with_desktop_settings_observer(desktop_settings_observer)
-    .with_shutdown_intent(Arc::clone(&shutdown_intent)),
-  );
-  owned.parser_pool = Some(Arc::clone(&state.parser_pool));
+  let mut app_state = AppState::new_with_parser_pool(
+    config,
+    paths.frontend_dist_dir.clone(),
+    worker.clone(),
+    logger.clone(),
+    Arc::clone(&parser_pool),
+  )
+  .with_desktop_settings_observer(desktop_settings_observer)
+  .with_shutdown_intent(Arc::clone(&shutdown_intent));
+  if let Some(restore_file_ops) = options.restore_file_ops {
+    app_state = app_state.with_restore_file_ops(restore_file_ops);
+  }
+  let state = Arc::new(app_state);
 
   let router = match build_router(state.clone()) {
     Ok(router) => router,
@@ -473,24 +502,4 @@ pub async fn start_backend(
     router,
     restart: restart_lock,
   })))
-}
-
-/// Creates `dir` and proves it is writable with a probe file that is removed
-/// again. Any failure is a clear, non-fatal-to-diagnosis error message.
-pub(super) fn ensure_writable_dir(dir: &Path) -> Result<(), BackendError> {
-  std::fs::create_dir_all(dir).map_err(|err| BackendError::Unwritable {
-    path: dir.to_path_buf(),
-    detail: err.to_string(),
-  })?;
-  let probe = dir.join(format!(".rtwiki-write-probe-{}", std::process::id()));
-  match std::fs::write(&probe, b"") {
-    Ok(()) => {
-      let _ = std::fs::remove_file(&probe);
-      Ok(())
-    }
-    Err(err) => Err(BackendError::Unwritable {
-      path: dir.to_path_buf(),
-      detail: err.to_string(),
-    }),
-  }
 }

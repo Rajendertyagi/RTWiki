@@ -1,48 +1,46 @@
-//! Parser-pool admission, pre-`spawn_blocking` ownership guards, and
-//! authoritative worker-process retirement (`GC-H2`, `F4`).
+﻿//! Parser-pool admission, pre-`spawn_blocking` ownership guards, and
+//! persistent event-driven worker retirement (`GC-H2`, `F4`).
 //!
-//! - Admission (`!closed`), `in_flight += 1`, and `send_replace` run in one
-//!   critical section **before** `spawn_blocking`.
-//! - `InFlight::drop` decrements `in_flight` and calls `send_replace` in that
-//!   same critical section (zero post-close admissions, zero lost wakeups).
+//! - One persistent, event-driven reaper thread is spawned via
+//!   `std::thread::Builder::spawn()` during pool initialization **before**
+//!   parser admission opens. Initialization failure propagates to startup cleanup.
 //! - Unsettled workers (`child`, typed `WorkerIoThread` handles, and capacity
-//!   `_permit`) are owned by [`RetiringState`] and polled by one shared
-//!   background reaper (with direct fallback polling if reaper thread creation
-//!   fails) during both normal operation and shutdown (`F4`).
-//! - [`ParserWorkerPool::retire`] returns [`ParserRetireResult::Retired`] only
-//!   when `closed && in_flight == 0 && idle == 0 && retiring == 0 && spawned == reaped`.
+//!   `_permit`) are owned by [`RetiringState`] and woken via `Condvar`.
+//! - No competing fallback polling mechanisms exist.
+//! - [`ParserWorkerPool::retire`] and [`ParserWorkerPool::shutdown`] enforce
+//!   single absolute deadlines and require confirmed reaper thread termination
+//!   before reporting full retirement.
 
 use super::pool::ParserWorkerPool;
 use super::pool_io::poll_retiring_step;
 pub(super) use super::pool_io::{RetiringWorker, WorkerIoThread};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit};
 
-/// Bounded retry interval for the background parser-worker reaper when a child
-/// process or helper I/O thread has not yet finished (`F4`).
+/// Bounded retry interval for the persistent reaper when a retiring child
+/// process or helper I/O thread has not yet settled (`F4`).
 pub(super) const REAPER_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Authoritative outcome of a bounded parser-pool retirement attempt (`GC-H2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserRetireResult {
   /// Admission is closed, zero parses are in flight, zero idle or retiring
-  /// workers remain, and every spawned worker process has been reaped
-  /// (`spawned == reaped`).
+  /// workers remain, every spawned worker process has been reaped
+  /// (`spawned == reaped`), and the persistent reaper thread has terminated.
   Retired,
-  /// One or more in-flight parses, worker processes, or helper I/O threads have
-  /// not yet settled; the coordinator stays `Pending(ParserRetiring)`.
+  /// One or more in-flight parses, worker processes, helper I/O threads, or
+  /// the persistent reaper thread have not yet settled before the deadline.
   Pending,
 }
 
 /// Pool-owned retirement queue shared by normal pool operation and shutdown (`F4`).
-/// `active_reaps` counts workers currently popped by a polling pass so
-/// `is_fully_retired()` never reports true while a pass owns resources.
 pub(super) struct RetiringState {
   pub(super) workers: Vec<RetiringWorker>,
   pub(super) active_reaps: usize,
-  pub(super) reaper_running: bool,
+  pub(super) shutdown_requested: bool,
+  pub(super) exited: bool,
 }
 
 impl RetiringState {
@@ -50,7 +48,95 @@ impl RetiringState {
     Self {
       workers: Vec::new(),
       active_reaps: 0,
-      reaper_running: false,
+      shutdown_requested: false,
+      exited: false,
+    }
+  }
+}
+
+/// Spawns the single persistent, event-driven reaper thread via
+/// `std::thread::Builder::spawn()` before parser admission opens (`F4`).
+pub(super) fn spawn_persistent_reaper(
+  retiring: Arc<(Mutex<RetiringState>, Condvar)>,
+  reaped_workers: Arc<AtomicUsize>,
+  retire_notify: Arc<Notify>,
+  retry_interval: Arc<AtomicUsize>,
+) -> Result<std::thread::JoinHandle<()>, String> {
+  std::thread::Builder::new()
+    .name("parser-worker-reaper".to_string())
+    .spawn(move || {
+      run_persistent_reaper_loop(retiring, reaped_workers, retire_notify, retry_interval);
+    })
+    .map_err(|err| format!("spawn parser worker reaper thread: {err}"))
+}
+
+fn run_persistent_reaper_loop(
+  retiring: Arc<(Mutex<RetiringState>, Condvar)>,
+  reaped_workers: Arc<AtomicUsize>,
+  retire_notify: Arc<Notify>,
+  retry_interval_ms: Arc<AtomicUsize>,
+) {
+  let (lock, condvar) = &*retiring;
+  loop {
+    let (batch, batch_len) = {
+      let mut state = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      while state.workers.is_empty() && !state.shutdown_requested {
+        state = condvar
+          .wait(state)
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+      }
+      if state.workers.is_empty() && state.shutdown_requested {
+        state.exited = true;
+        drop(state);
+        retire_notify.notify_waiters();
+        return;
+      }
+      let batch = std::mem::take(&mut state.workers);
+      let len = batch.len();
+      state.active_reaps += len;
+      (batch, len)
+    };
+
+    let mut remaining = Vec::new();
+    let mut any_settled = false;
+    for worker in batch {
+      match poll_retiring_step(worker, &reaped_workers, &retire_notify) {
+        Ok(_permit) => any_settled = true,
+        Err(still_pending) => remaining.push(still_pending),
+      }
+    }
+
+    let (should_notify, _should_wait_retry) = {
+      let mut state = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      state.active_reaps = state.active_reaps.saturating_sub(batch_len);
+      if !remaining.is_empty() {
+        state.workers.extend(remaining);
+      }
+      let empty = state.workers.is_empty();
+      if empty && state.shutdown_requested {
+        state.exited = true;
+        drop(state);
+        retire_notify.notify_waiters();
+        return;
+      }
+      if !empty {
+        let interval =
+          Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
+        let _ = condvar
+          .wait_timeout(state, interval)
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (any_settled, true)
+      } else {
+        (any_settled || empty, false)
+      }
+    };
+
+    if should_notify {
+      retire_notify.notify_waiters();
     }
   }
 }
@@ -64,8 +150,6 @@ pub(super) struct PoolAdmission {
 /// Short-mutex admission + in-flight counter + `watch<usize>` publisher.
 pub(super) struct AdmissionState {
   inner: Arc<Mutex<PoolAdmission>>,
-  /// Lock-free mirror of `PoolAdmission::closed` (written under `inner` in
-  /// `close()`), so `checkin()` never nests `idle -> admission` locks.
   closed_flag: AtomicBool,
   rx: watch::Receiver<usize>,
 }
@@ -109,10 +193,6 @@ impl AdmissionState {
     self.closed_flag.store(true, Ordering::SeqCst);
   }
 
-  /// Atomically verifies `!closed`, increments `in_flight`, publishes the new
-  /// count via `send_replace`, and returns the [`InFlight`] guard **before**
-  /// `spawn_blocking` (`GC-H2`). Returns `None` (dropping `permit`) if the
-  /// pool is already closed.
   pub(super) fn try_admit(
     &self,
     permit: OwnedSemaphorePermit,
@@ -146,15 +226,10 @@ pub(super) struct InFlight {
 }
 
 impl InFlight {
-  /// Transfers the semaphore capacity permit out of `InFlight` so
-  /// [`super::pool_io::ActiveWorker`] or [`RetiringWorker`] retains capacity
-  /// until confirmed settlement (`F4`).
   pub(super) fn take_permit(&mut self) -> Option<OwnedSemaphorePermit> {
     self.permit.take()
   }
 
-  /// Restores a reclaimed capacity permit back into `InFlight` after a clean
-  /// disarm or confirmed retirement before retry (`F4`).
   pub(super) fn restore_permit(&mut self, permit: Option<OwnedSemaphorePermit>) {
     self.permit = permit;
   }
@@ -182,28 +257,57 @@ impl ParserWorkerPool {
   }
 
   /// Number of workers currently queued for or actively being polled by the
-  /// retirement reaper (`F4`).
+  /// persistent retirement reaper (`F4`).
   pub fn retiring_worker_count(&self) -> usize {
-    let state = self
-      .retiring
+    let (lock, _) = &*self.retiring;
+    let state = lock
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.workers.len() + state.active_reaps
   }
 
-  pub(super) fn is_reaper_running(&self) -> bool {
+  /// True only once the persistent reaper thread has been joined (`F4`).
+  pub fn is_reaper_terminated(&self) -> bool {
     self
-      .retiring
+      .reaper_handle
       .lock()
       .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .reaper_running
+      .is_none()
   }
 
-  /// Authoritative retirement predicate (`GC-H2`, `F4`): true only when
-  /// admission is closed, zero parses are in flight, zero idle or retiring
-  /// workers remain (including workers currently owned by a reaper pass), and
-  /// every spawned worker process has been reaped.
-  pub fn is_fully_retired(&self) -> bool {
+  /// Signals the persistent reaper to exit once its retirement queue is empty.
+  pub(super) fn request_reaper_shutdown(&self) {
+    let (lock, condvar) = &*self.retiring;
+    let mut state = lock
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.shutdown_requested = true;
+    condvar.notify_all();
+  }
+
+  /// Non-blocking reaper join: joins the persistent reaper handle strictly
+  /// after `JoinHandle::is_finished()` confirms termination (`F4`).
+  pub(super) fn try_join_reaper_nonblocking(&self) -> bool {
+    let finished_handle = {
+      let mut guard = self
+        .reaper_handle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      match guard.as_ref() {
+        None => return true,
+        Some(handle) if handle.is_finished() => guard.take(),
+        Some(_) => return false,
+      }
+    };
+    if let Some(handle) = finished_handle {
+      let _ = handle.join();
+    }
+    true
+  }
+
+  /// True when all workers and in-flight parses have settled (reaper may now
+  /// be shut down and joined).
+  fn workers_settled_for_shutdown(&self) -> bool {
     self.is_closed()
       && self.in_flight_count() == 0
       && self.idle_worker_count() == 0
@@ -211,121 +315,66 @@ impl ParserWorkerPool {
       && self.spawned_worker_count() == self.reaped_worker_count()
   }
 
+  /// Authoritative retirement predicate (`GC-H2`, `F4`): true only when
+  /// admission is closed, zero parses are in flight, zero idle or retiring
+  /// workers remain, every spawned worker process has been reaped, and the
+  /// persistent reaper thread has terminated.
+  pub fn is_fully_retired(&self) -> bool {
+    self.workers_settled_for_shutdown() && self.is_reaper_terminated()
+  }
+
   pub(super) fn record_reaped(&self) {
     self.reaped_workers.fetch_add(1, Ordering::SeqCst);
     self.retire_notify.notify_waiters();
   }
 
-  /// Polls `retiring` with non-blocking `try_wait()` and `is_finished()` for
-  /// up to `grace`. Returns `(true, reclaimed_permit)` when fully settled, or
-  /// enqueues `still_pending` with its permit intact and returns `(false, None)`.
+  /// Polls `retiring` with non-blocking `try_wait()` and `is_finished()` up to
+  /// the caller's absolute `deadline_at`. Returns `(true, reclaimed_permit)`
+  /// when fully settled, or hands `still_pending` (with permit intact) to the
+  /// persistent reaper and returns `(false, None)`.
   pub(super) fn try_retire_bounded_reclaim_permit(
     &self,
     mut retiring: RetiringWorker,
-    grace: Duration,
+    deadline_at: Instant,
   ) -> (bool, Option<OwnedSemaphorePermit>) {
     retiring.kill_nonblocking();
-    let deadline = Instant::now() + grace;
     loop {
       match poll_retiring_step(retiring, &self.reaped_workers, &self.retire_notify) {
         Ok(permit) => return (true, permit),
         Err(still_pending) => {
-          if Instant::now() >= deadline {
+          let remaining = deadline_at.saturating_duration_since(Instant::now());
+          if remaining.is_zero() {
             self.enqueue_retiring(vec![still_pending]);
             return (false, None);
           }
-          std::thread::sleep(Duration::from_millis(5));
+          std::thread::sleep(remaining.min(Duration::from_millis(5)));
           retiring = still_pending;
         }
       }
     }
   }
 
-  pub(super) fn try_retire_bounded(&self, retiring: RetiringWorker, grace: Duration) -> bool {
-    self.try_retire_bounded_reclaim_permit(retiring, grace).0
+  pub(super) fn try_retire_bounded(&self, retiring: RetiringWorker, deadline_at: Instant) -> bool {
+    self
+      .try_retire_bounded_reclaim_permit(retiring, deadline_at)
+      .0
   }
 
-  /// Moves unsettled workers into the pool's shared retirement queue and
-  /// ensures the background reaper runs until all resources settle (`F4`).
+  /// Moves unsettled workers into the pool's shared retirement queue and wakes
+  /// the persistent event-driven reaper via `Condvar` (`F4`).
   pub(super) fn enqueue_retiring(&self, workers: Vec<RetiringWorker>) {
     if workers.is_empty() {
       return;
     }
+    let (lock, condvar) = &*self.retiring;
     {
-      let mut state = self
-        .retiring
+      let mut state = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
       state.workers.extend(workers);
+      condvar.notify_one();
     }
     self.retire_notify.notify_waiters();
-    self.ensure_reaper_running();
-  }
-
-  /// Recovers from a prior reaper thread creation failure by spawning the
-  /// background reaper whenever retiring workers exist and none is running (`F4`).
-  pub(super) fn ensure_reaper_running(&self) {
-    let should_spawn = {
-      let mut state = self
-        .retiring
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-      if state.workers.is_empty() || state.reaper_running {
-        false
-      } else {
-        state.reaper_running = true;
-        true
-      }
-    };
-    if should_spawn {
-      self.spawn_reaper_thread();
-    }
-  }
-
-  /// Performs one non-blocking poll pass over `RetiringState` on the caller's
-  /// thread when reaper creation has failed, ensuring retiring workers still
-  /// settle and release permits without losing ownership (`F4`).
-  pub(super) fn poll_retiring_once(&self) {
-    let _ = poll_retiring_batch(
-      &self.retiring,
-      &self.reaped_workers,
-      &self.retire_notify,
-      false,
-    );
-  }
-
-  fn spawn_reaper_thread(&self) {
-    #[cfg(test)]
-    if self
-      .fail_reaper_spawns
-      .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-      .is_ok()
-    {
-      let mut state = self
-        .retiring
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-      state.reaper_running = false;
-      self.retire_notify.notify_waiters();
-      return;
-    }
-    let retiring = Arc::clone(&self.retiring);
-    let reaped_workers = Arc::clone(&self.reaped_workers);
-    let retire_notify = Arc::clone(&self.retire_notify);
-    let retry_interval = self.reaper_retry_interval;
-    let spawned = std::thread::Builder::new()
-      .name("parser-worker-reaper".to_string())
-      .spawn(move || {
-        run_reaper_loop(retiring, reaped_workers, retire_notify, retry_interval);
-      });
-    if spawned.is_err() {
-      let mut state = self
-        .retiring
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-      state.reaper_running = false;
-      self.retire_notify.notify_waiters();
-    }
   }
 
   /// Moves all currently idle workers into [`RetiringState`] without blocking.
@@ -340,14 +389,20 @@ impl ParserWorkerPool {
         .map(|worker| worker.into_retiring(Vec::new(), None, true))
         .collect();
       self.enqueue_retiring(batch);
-    } else {
-      self.ensure_reaper_running();
     }
   }
 
+  fn is_reaper_exited_flag(&self) -> bool {
+    let (lock, _) = &*self.retiring;
+    lock
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .exited
+  }
+
   /// Async bounded retirement for the persistent shutdown coordinator (`GC-H2`,
-  /// `F4`). If reaper thread creation fails, retries spawning and runs direct
-  /// fallback polls so retiring workers still settle without losing ownership.
+  /// `F4`): enforces one absolute `deadline` and confirms persistent reaper
+  /// thread termination before returning [`ParserRetireResult::Retired`].
   pub async fn retire(&self, timeout: Duration) -> ParserRetireResult {
     let deadline = tokio::time::Instant::now() + timeout;
     self.admission.close();
@@ -360,19 +415,32 @@ impl ParserWorkerPool {
       notified.as_mut().enable();
 
       self.drain_idle_to_retiring();
-      if self.is_fully_retired() {
-        return ParserRetireResult::Retired;
+      if self.workers_settled_for_shutdown() {
+        self.request_reaper_shutdown();
+        if self.try_join_reaper_nonblocking() && self.is_fully_retired() {
+          return ParserRetireResult::Retired;
+        }
+        // If the reaper already set `exited = true` and notified before OS
+        // thread teardown flipped `is_finished()`, yield within the same
+        // absolute deadline rather than sleeping indefinitely.
+        if self.is_reaper_exited_flag() {
+          let now = tokio::time::Instant::now();
+          if now >= deadline {
+            return if self.try_join_reaper_nonblocking() && self.is_fully_retired() {
+              ParserRetireResult::Retired
+            } else {
+              ParserRetireResult::Pending
+            };
+          }
+          let step = deadline.min(now + Duration::from_millis(2));
+          let _ = tokio::time::timeout_at(step, &mut notified).await;
+          continue;
+        }
       }
 
-      let fallback_retry = !self.is_reaper_running() && self.retiring_worker_count() > 0;
-      let step_deadline = if fallback_retry {
-        deadline.min(tokio::time::Instant::now() + self.reaper_retry_interval)
-      } else {
-        deadline
-      };
       let in_flight = *rx.borrow_and_update();
       let wait_result = if in_flight > 0 {
-        tokio::time::timeout_at(step_deadline, async {
+        tokio::time::timeout_at(deadline, async {
           tokio::select! {
             _ = rx.changed() => {}
             _ = &mut notified => {}
@@ -380,20 +448,13 @@ impl ParserWorkerPool {
         })
         .await
       } else {
-        tokio::time::timeout_at(step_deadline, &mut notified).await
+        tokio::time::timeout_at(deadline, &mut notified).await
       };
       if wait_result.is_err() {
-        if fallback_retry {
-          // Reaper missing: poll on interval/deadline so queued workers settle
-          // without creating a notify-driven busy loop.
-          self.poll_retiring_once();
-        }
-        if tokio::time::Instant::now() < deadline {
-          continue;
-        }
         self.drain_idle_to_retiring();
-        if fallback_retry {
-          self.poll_retiring_once();
+        if self.workers_settled_for_shutdown() {
+          self.request_reaper_shutdown();
+          let _ = self.try_join_reaper_nonblocking();
         }
         return if self.is_fully_retired() {
           ParserRetireResult::Retired
@@ -401,100 +462,78 @@ impl ParserWorkerPool {
           ParserRetireResult::Pending
         };
       }
-
-      if fallback_retry {
-        // A notify may wake this loop immediately (e.g. empty poll); yield so
-        // Tokio timers can advance and the deadline remains enforceable.
-        tokio::task::yield_now().await;
-      }
     }
   }
 
-  /// Synchronous bounded shutdown: closes admission, moves idle workers to the
-  /// shared reaper, and waits up to `deadline` for [`Self::is_fully_retired`].
+  /// Synchronous bounded shutdown: enforces one absolute `deadline` and
+  /// confirms persistent reaper thread termination before returning `true`.
   pub fn shutdown(&self, deadline: Duration) -> bool {
+    let limit = Instant::now() + deadline;
     self.admission.close();
     self.drain_idle_to_retiring();
-    let limit = Instant::now() + deadline;
-    while !self.is_fully_retired() {
-      if !self.is_reaper_running() && self.retiring_worker_count() > 0 {
-        self.poll_retiring_once();
-        if self.is_fully_retired() {
+    loop {
+      self.drain_idle_to_retiring();
+      if self.workers_settled_for_shutdown() {
+        self.request_reaper_shutdown();
+        if self.try_join_reaper_nonblocking() && self.is_fully_retired() {
           return true;
         }
       }
-      if Instant::now() >= limit {
-        self.drain_idle_to_retiring();
+      let remaining = limit.saturating_duration_since(Instant::now());
+      if remaining.is_zero() {
         return self.is_fully_retired();
       }
-      std::thread::sleep(Duration::from_millis(5));
-      self.drain_idle_to_retiring();
+      std::thread::sleep(remaining.min(Duration::from_millis(5)));
     }
-    true
+  }
+
+  /// High-water mark of concurrent worker parses.
+  pub fn max_in_flight(&self) -> usize {
+    self.max_in_flight.load(Ordering::SeqCst)
+  }
+
+  /// Workers currently waiting in the idle list (test/observability).
+  pub fn idle_worker_count(&self) -> usize {
+    self.lock_idle().len()
+  }
+
+  /// Worker processes spawned over this pool's lifetime.
+  pub fn spawned_worker_count(&self) -> usize {
+    self.spawned_workers.load(Ordering::SeqCst)
+  }
+
+  /// Worker process statuses collected over this pool's lifetime.
+  pub fn reaped_worker_count(&self) -> usize {
+    self.reaped_workers.load(Ordering::SeqCst)
+  }
+
+  pub fn is_closed(&self) -> bool {
+    self.admission.is_closed()
+  }
+
+  pub(super) fn lock_idle(&self) -> std::sync::MutexGuard<'_, Vec<super::pool_io::Worker>> {
+    self.idle.lock().unwrap_or_else(|err| err.into_inner())
   }
 }
 
-fn poll_retiring_batch(
-  retiring: &Mutex<RetiringState>,
-  reaped_workers: &AtomicUsize,
-  retire_notify: &Notify,
-  clear_reaper_if_empty: bool,
-) -> bool {
-  let (batch, batch_len) = {
-    let mut state = retiring
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.workers.is_empty() {
-      if clear_reaper_if_empty {
-        state.reaper_running = false;
+/// Non-blocking `Drop` (`F4`): closes admission, kills any queued retiring
+/// workers in place, moves remaining idle workers into `RetiringState`,
+/// signals the persistent reaper to exit once drained, and joins it if already
+/// finished without blocking on `wait()` or `join()`.
+impl Drop for ParserWorkerPool {
+  fn drop(&mut self) {
+    self.admission.close();
+    {
+      let (lock, _) = &*self.retiring;
+      let mut state = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      for worker in &mut state.workers {
+        worker.kill_nonblocking();
       }
-      drop(state);
-      retire_notify.notify_waiters();
-      return true;
     }
-    let batch = std::mem::take(&mut state.workers);
-    let len = batch.len();
-    state.active_reaps += len;
-    (batch, len)
-  };
-
-  let mut remaining = Vec::new();
-  let mut any_settled = false;
-  for worker in batch {
-    match poll_retiring_step(worker, reaped_workers, retire_notify) {
-      Ok(_permit) => any_settled = true,
-      Err(still_pending) => remaining.push(still_pending),
-    }
-  }
-
-  let all_done = {
-    let mut state = retiring
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.active_reaps = state.active_reaps.saturating_sub(batch_len);
-    if !remaining.is_empty() {
-      state.workers.extend(remaining);
-    }
-    let done = state.workers.is_empty();
-    if done && clear_reaper_if_empty {
-      state.reaper_running = false;
-    }
-    done
-  };
-
-  if any_settled || all_done {
-    retire_notify.notify_waiters();
-  }
-  all_done
-}
-
-fn run_reaper_loop(
-  retiring: Arc<Mutex<RetiringState>>,
-  reaped_workers: Arc<AtomicUsize>,
-  retire_notify: Arc<Notify>,
-  retry_interval: Duration,
-) {
-  while !poll_retiring_batch(&retiring, &reaped_workers, &retire_notify, true) {
-    std::thread::sleep(retry_interval);
+    self.drain_idle_to_retiring();
+    self.request_reaper_shutdown();
+    let _ = self.try_join_reaper_nonblocking();
   }
 }
