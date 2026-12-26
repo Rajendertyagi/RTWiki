@@ -30,6 +30,9 @@ mod tests;
 mod types;
 mod validation;
 
+#[doc(hidden)]
+pub use connection::latch_write_failure_for_test;
+pub(crate) use connection::latched_write_failure;
 pub use connection::open_control_connection;
 pub use store::ControlLedger;
 pub use types::{

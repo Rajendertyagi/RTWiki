@@ -100,7 +100,9 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   // Nothing recorded.
   let response = get_status(&fx, None).await;
   assert_eq!(response.status, StatusCode::OK);
-  assert_eq!(response.json(), json!({"operation": null}));
+  assert_eq!(response.json()["operation"], json!(null));
+  assert_eq!(response.json()["restoreReady"], json!(true));
+  assert!(response.json()["bootId"].is_string());
 
   // An explicit unknown id is not a success.
   let response = get_status(&fx, Some(&new_operation_id())).await;
@@ -136,7 +138,9 @@ async fn the_status_route_reports_live_and_journaled_operations() {
   let body = response.json();
   assert_eq!(body["operation"]["operationId"], json!(interrupted_id));
   assert_eq!(body["operation"]["stage"], json!("needs_recovery"));
-  assert_eq!(body["operation"]["state"], json!("outcome-unknown"));
+  assert_eq!(body["operation"]["state"], json!("needs_recovery"));
+  assert!(body["bootId"].is_string());
+  assert_eq!(body["restoreReady"], false);
   // Without a filter it reports the recorded operation too.
   let response = get_status(&fx, None).await;
   assert_eq!(
@@ -163,7 +167,10 @@ async fn restore_route_refusals_match_bun() {
   for refused in [None, Some("wrong")] {
     let response = post_restore(&fx, refused, &json!({"file": "x"})).await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
-    assert_eq!(response.json(), json!({"error": "Invalid shutdown token"}));
+    assert_eq!(
+      response.json(),
+      json!({"ok": false, "reason": {"kind": "invalid-shutdown-token", "message": "Invalid shutdown token"}})
+    );
   }
 
   // 400: body, filename and operation id.
@@ -177,15 +184,14 @@ async fn restore_route_refusals_match_bun() {
   )
   .await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "Empty request body"}));
+  assert_eq!(response.json()["ok"], json!(false));
+  assert_eq!(response.json()["reason"]["kind"], json!("invalid-request"));
 
   for body in [json!({}), json!({"file": ""}), json!({"file": 7})] {
     let response = post_restore(&fx, Some(&token), &body).await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(
-      response.json(),
-      json!({"error": "A backup file is required"})
-    );
+    assert_eq!(response.json()["ok"], json!(false));
+    assert_eq!(response.json()["reason"]["kind"], json!("invalid-request"));
   }
   let response = post_restore(
     &fx,
@@ -194,10 +200,8 @@ async fn restore_route_refusals_match_bun() {
   )
   .await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(
-    response.json(),
-    json!({"error": "operationId must be a UUID"})
-  );
+  assert_eq!(response.json()["ok"], json!(false));
+  assert_eq!(response.json()["reason"]["kind"], json!("invalid-request"));
 
   // An invalid candidate is accepted as an operation and fails asynchronously
   // (the 202 contract): the outcome is read from the status endpoint.

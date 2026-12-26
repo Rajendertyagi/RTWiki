@@ -17,6 +17,7 @@ mod reopen;
 mod rollback;
 mod route;
 mod staging;
+mod status_contract;
 mod swap;
 
 use axum::http::{Method, StatusCode};

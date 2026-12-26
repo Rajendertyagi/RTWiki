@@ -1,6 +1,7 @@
 use super::super::ledger::{ControlLedger, LedgerStage};
-use super::super::types::RestoreOutcome;
+use super::super::types::{RestoreFailure, RestoreOutcome};
 use crate::features::settings::repo::new_generation;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
@@ -105,6 +106,17 @@ impl RestoreSettlement {
       Self::Finished(RestoreOutcome::Ok { .. }) => RestoreStage::Succeeded,
       Self::Finished(RestoreOutcome::Err(_)) => RestoreStage::Failed,
       Self::NeedsRecovery { .. } => RestoreStage::NeedsRecovery,
+    }
+  }
+
+  pub fn detail(&self) -> Option<String> {
+    match self {
+      Self::NeedsRecovery { detail } => Some(detail.clone()),
+      Self::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed { detail, .. })) => {
+        Some(detail.clone())
+      }
+      Self::Finished(RestoreOutcome::Err(other)) => Some(other.kind().to_string()),
+      Self::Finished(RestoreOutcome::Ok { .. }) => None,
     }
   }
 }
@@ -231,6 +243,7 @@ impl RestoreOperation {
   ) -> RestoreOperationStatus {
     let mut snapshot = self.snapshot();
     snapshot.stage = settlement.stage();
+    snapshot.detail = settlement.detail();
     snapshot.settlement = Some(settlement);
     snapshot
   }
@@ -303,6 +316,7 @@ pub struct RestoreOperationStatus {
   pub pre_restore_filename: Option<String>,
   pub worker_state: JournalWorkerState,
   pub updated_at: Option<String>,
+  pub detail: Option<String>,
   pub settlement: Option<RestoreSettlement>,
 }
 
@@ -312,15 +326,64 @@ impl RestoreOperationStatus {
       RestoreStage::Accepted => "starting",
       RestoreStage::Succeeded => "succeeded",
       RestoreStage::Failed => "failed",
-      RestoreStage::NeedsRecovery => "outcome-unknown",
+      RestoreStage::NeedsRecovery => "needs_recovery",
       _ => "running",
     }
   }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOperationWireStatus {
+  pub operation_id: String,
+  pub stage: RestoreStage,
+  pub state: &'static str,
+  pub candidate_filename: Option<String>,
+  pub pre_restore_filename: Option<String>,
+  pub worker_state: JournalWorkerState,
+  pub updated_at: Option<String>,
+  pub detail: Option<String>,
+}
+
+impl From<&RestoreOperationStatus> for RestoreOperationWireStatus {
+  fn from(status: &RestoreOperationStatus) -> Self {
+    Self {
+      operation_id: status.operation_id.clone(),
+      stage: status.stage,
+      state: status.state(),
+      candidate_filename: status.candidate_filename.clone(),
+      pre_restore_filename: status.pre_restore_filename.clone(),
+      worker_state: status.worker_state,
+      updated_at: status.updated_at.clone(),
+      detail: status.detail.clone(),
+    }
+  }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RestoreStatusRead {
+  Found {
+    operation: RestoreOperationWireStatus,
+    #[serde(rename = "restoreReady")]
+    restore_ready: bool,
+  },
+  NotFound {
+    #[serde(rename = "restoreReady")]
+    restore_ready: bool,
+  },
+  Unavailable {
+    detail: String,
+  },
+}
+
 impl RestoreOperation {
   pub fn snapshot(&self) -> RestoreOperationStatus {
     let state = self.lock();
+    let detail = state
+      .settlement
+      .as_ref()
+      .and_then(|settlement| settlement.detail());
     RestoreOperationStatus {
       operation_id: self.id.clone(),
       stage: state.stage,
@@ -328,6 +391,7 @@ impl RestoreOperation {
       pre_restore_filename: state.pre_restore_filename.clone(),
       worker_state: state.worker_state,
       updated_at: None,
+      detail,
       settlement: state.settlement.clone(),
     }
   }

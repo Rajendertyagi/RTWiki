@@ -15,8 +15,9 @@
 use super::backup_service::{list_backups, list_pre_preset_snapshots, slot_filename};
 use super::models::{BackupOutcome, BackupSlot};
 use super::restore_service::{
-  default_restore_deadline, inspect_backup, ledger_restore_status, live_restore_status,
-  native_restore_task, restore_gate, BeginRestoreError, RestoreOperation, RestoreOperationStatus,
+  admission_restore_ready, default_restore_deadline, inspect_backup, native_restore_task,
+  read_restore_status_bounded, restore_gate, BeginRestoreError, RestoreOperation,
+  RestoreStatusRead,
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
@@ -76,6 +77,14 @@ pub struct RestoreRequest {
 // The `Err` variant is the HTTP response returned to the client; boxing it
 // would ripple through every route's `?` without a real cost saving.
 #[allow(clippy::result_large_err)]
+fn restore_preflight_refusal(status: StatusCode, kind: &str, message: &str) -> Response {
+  (
+    status,
+    Json(json!({"ok": false, "reason": {"kind": kind, "message": message}})),
+  )
+    .into_response()
+}
+
 pub async fn restore_preflight(
   req: Request<Body>,
   token: &str,
@@ -83,12 +92,22 @@ pub async fn restore_preflight(
   let provided = req
     .headers()
     .get(SHUTDOWN_TOKEN_HEADER)
-    .map(|value| value.to_str().unwrap_or(""))
+    .and_then(|value| value.to_str().ok())
     .unwrap_or("");
   if !timing_safe_equal_strings(provided, token) {
-    return Err(json_error(StatusCode::FORBIDDEN, "Invalid shutdown token"));
+    return Err(restore_preflight_refusal(
+      StatusCode::FORBIDDEN,
+      "invalid-shutdown-token",
+      "Invalid shutdown token",
+    ));
   }
-  let parsed = read_json(req).await?;
+  let parsed = read_json(req).await.map_err(|_| {
+    restore_preflight_refusal(
+      StatusCode::BAD_REQUEST,
+      "invalid-request",
+      "Request body must be a JSON object",
+    )
+  })?;
   let body = parsed.as_object();
   let filename = match body
     .and_then(|body| body.get("file"))
@@ -96,8 +115,9 @@ pub async fn restore_preflight(
   {
     Some(filename) if !filename.is_empty() => filename.to_string(),
     _ => {
-      return Err(json_error(
+      return Err(restore_preflight_refusal(
         StatusCode::BAD_REQUEST,
+        "invalid-request",
         "A backup file is required",
       ))
     }
@@ -106,8 +126,9 @@ pub async fn restore_preflight(
     None | Some(Value::Null) => None,
     Some(Value::String(raw)) if uuid::Uuid::parse_str(raw).is_ok() => Some(raw.clone()),
     Some(_) => {
-      return Err(json_error(
+      return Err(restore_preflight_refusal(
         StatusCode::BAD_REQUEST,
+        "invalid-request",
         "operationId must be a UUID",
       ))
     }
@@ -502,65 +523,48 @@ fn begin_restore_refusal(state: &AppState, error: &BeginRestoreError) -> Respons
   (status, Json(json!({"ok": false, "reason": reason}))).into_response()
 }
 
-/// The JSON view of one operation, shared by the status route.
-fn restore_status_json(status: &RestoreOperationStatus) -> Value {
-  json!({
-    "operationId": status.operation_id,
-    "stage": status.stage,
-    "state": status.state(),
-    "candidateFilename": status.candidate_filename,
-    "preRestoreFilename": status.pre_restore_filename,
-    "workerState": status.worker_state,
-    "updatedAt": status.updated_at,
-  })
-}
-
-/// `GET /api/backup/restore/status?operationId=…` (P2.1): read-only view of a
-/// restore operation. The filter is optional: without it the active operation
-/// (or the one recorded in the journal) is reported, never a settled one; an
-/// explicit id also finds the operations settled by this process.
-///
-/// It deliberately reads the P1.4 journal as well as the live process: SQLite
-/// may be closed for the swap, or the operation may have been interrupted by a
-/// previous run, and the status must still answer.
+/// `GET /api/backup/restore/status?operationId=...`: read-only restore status.
 async fn get_restore_status(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
   if data_dir_unavailable(&state) {
     return unavailable();
   }
   let requested = query_first(req.uri().query(), "operationId").filter(|id| !id.is_empty());
-
-  if let Some(status) = live_restore_status(requested.as_deref()) {
-    return Json(json!({"operation": restore_status_json(&status)})).into_response();
-  }
-
-  // The control ledger is the durable record (no JSON journal).
-  let data_dir = state.config.data_dir.clone();
-  let requested_for_task = requested.clone();
-  let status = match tokio::task::spawn_blocking(move || {
-    ledger_restore_status(&data_dir, requested_for_task.as_deref())
-  })
-  .await
-  {
-    Ok(status) => status,
-    Err(err) => {
-      state.logger.error(
-        "Restore status failed",
-        &[
-          ("event", json!("restore_status_failed")),
-          ("detail", json!(err.to_string())),
-        ],
-      );
-      return internal_error_response();
-    }
-  };
-  match status {
-    Some(status) => Json(json!({"operation": restore_status_json(&status)})).into_response(),
-    None if requested.is_some() => (
-      StatusCode::NOT_FOUND,
-      Json(json!({"error": "Unknown restore operation"})),
+  let state_for_ready = state.clone();
+  let read = read_restore_status_bounded(
+    &state.config.data_dir,
+    requested.as_deref(),
+    move || {
+      admission_restore_ready(
+        &state_for_ready.config.data_dir,
+        &state_for_ready.db,
+        state_for_ready.shutdown_intent.is_requested()
+          || state_for_ready.shutdown_signal.is_cancelled(),
+      )
+    },
+    None,
+  )
+  .await;
+  match read {
+    RestoreStatusRead::Found { operation, restore_ready } => (
+      StatusCode::OK,
+      Json(json!({ "operation": operation, "restoreReady": restore_ready, "bootId": state.boot_id })),
     )
       .into_response(),
-    None => Json(json!({"operation": null})).into_response(),
+    RestoreStatusRead::NotFound { restore_ready } if requested.is_some() => (
+      StatusCode::NOT_FOUND,
+      Json(json!({ "error": "Unknown restore operation", "restoreReady": restore_ready, "bootId": state.boot_id })),
+    )
+      .into_response(),
+    RestoreStatusRead::NotFound { restore_ready } => (
+      StatusCode::OK,
+      Json(json!({ "operation": null, "restoreReady": restore_ready, "bootId": state.boot_id })),
+    )
+      .into_response(),
+    RestoreStatusRead::Unavailable { detail } => (
+      StatusCode::SERVICE_UNAVAILABLE,
+      Json(json!({ "error": "Restore status is unavailable", "detail": detail })),
+    )
+      .into_response(),
   }
 }
 

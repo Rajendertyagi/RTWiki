@@ -19,11 +19,17 @@ pub(super) fn latch_write_failure(path: &Path, detail: &str) {
     .or_insert_with(|| detail.to_string());
 }
 
-pub(super) fn latched_write_failure(path: &Path) -> Option<String> {
+pub(crate) fn latched_write_failure(path: &Path) -> Option<String> {
   let guard = WRITE_FAILURES
     .lock()
     .unwrap_or_else(PoisonError::into_inner);
   guard.as_ref().and_then(|map| map.get(path).cloned())
+}
+
+/// Test-only fault injection: latches a ledger write failure for `path`.
+#[doc(hidden)]
+pub fn latch_write_failure_for_test(path: &Path, detail: &str) {
+  latch_write_failure(path, detail);
 }
 
 /// Shared connection factory: applies and verifies `busy_timeout`, WAL mode,

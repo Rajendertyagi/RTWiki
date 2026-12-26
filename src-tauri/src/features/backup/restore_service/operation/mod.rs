@@ -22,8 +22,11 @@ pub(crate) use recovery::reconcile_interrupted_restore_with_shutdown;
 #[cfg(test)]
 pub(crate) use registry::is_history_unavailable;
 pub(crate) use registry::record_completed_status;
-pub use registry::{disable_restores, ledger_restore_status, live_restore_status};
+pub use registry::{
+  admission_restore_ready, disable_restores, ledger_restore_status, live_restore_status,
+  read_restore_status_bounded,
+};
 pub use state::{
   BeginRestoreError, JournalWorkerState, RestoreOperation, RestoreOperationStatus,
-  RestoreSettlement, RestoreStage,
+  RestoreOperationWireStatus, RestoreSettlement, RestoreStage, RestoreStatusRead,
 };

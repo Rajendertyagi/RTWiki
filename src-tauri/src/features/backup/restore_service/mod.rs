@@ -66,6 +66,8 @@ pub use gate::{
   RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
+#[doc(hidden)]
+pub use ledger::latch_write_failure_for_test;
 pub use ledger::{
   control_ledger_path, inspect_control_ledger, open_control_connection, ControlLedger,
   ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, LedgerWriteError,
@@ -82,9 +84,11 @@ pub use native::{
 #[cfg(test)]
 pub use native::{spawn_native_restore_for_operation, start_native_restore_operation};
 pub use operation::{
-  accept_restore_operation, disable_restores, finish_restore_operation, ledger_restore_status,
-  live_restore_status, reconcile_interrupted_restore, BeginRestoreError, JournalWorkerState,
-  RestoreOperation, RestoreOperationStatus, RestoreSettlement, RestoreStage,
+  accept_restore_operation, admission_restore_ready, disable_restores, finish_restore_operation,
+  ledger_restore_status, live_restore_status, read_restore_status_bounded,
+  reconcile_interrupted_restore, BeginRestoreError, JournalWorkerState, RestoreOperation,
+  RestoreOperationStatus, RestoreOperationWireStatus, RestoreSettlement, RestoreStage,
+  RestoreStatusRead,
 };
 pub use reconciliation::{
   apply_startup_decision, decide_startup, reconcile_startup, StartupDecision,

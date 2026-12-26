@@ -223,6 +223,19 @@ impl RestoreGate {
     RestoreBlockingGuard { gate: self.clone() }
   }
 
+  pub fn try_begin_blocking(&self) -> Option<RestoreBlockingGuard> {
+    let state = self.lock_state();
+    if state.admission != RestoreAdmission::Running {
+      return None;
+    }
+    self
+      .inner
+      .blocking_active
+      .send_modify(|count| *count = count.saturating_add(1));
+    drop(state);
+    Some(RestoreBlockingGuard { gate: self.clone() })
+  }
+
   pub async fn wait_blocking_idle(&self) {
     let mut rx = self.inner.blocking_active.subscribe();
     loop {

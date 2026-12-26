@@ -76,6 +76,9 @@ pub struct AppState {
   /// diagnostics field before it reaches a log file. Never logged,
   /// never in a URL, never in the DB (`shutdown.ts:36`).
   pub shutdown_token: String,
+  /// Unique per running backend process, exposed by restore status so
+  /// frontend reconciliation can distinguish a fresh launch from a stale tab.
+  pub boot_id: String,
   /// The one shutdown signal (Phase 5 Round C): cancelling it is
   /// the Rust counterpart of `coordinator.requestShutdown()`
   /// (`shutdown.ts:60`). Replaced by [`Self::shutdown_intent`] in Group C
@@ -156,6 +159,7 @@ impl AppState {
     ));
     Self {
       shutdown_token: uuid::Uuid::new_v4().to_string(),
+      boot_id: uuid::Uuid::new_v4().to_string(),
       shutdown_signal: CancellationToken::new(),
       shutdown_intent: Arc::new(ShutdownIntent::new()),
       debug_event_sink,
