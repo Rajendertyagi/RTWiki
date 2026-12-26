@@ -285,14 +285,26 @@ pub fn run() {
                     let guard =
                       crate::desktop::navigation::RedirectGuard(state.redirect_in_flight.clone());
                     let app_for_nav = nav_app.clone();
-                    let _ = nav_app.run_on_main_thread(move || {
+                    let nav_result = nav_app.run_on_main_thread(move || {
                       let _guard = guard;
-                      if let Some(window) = app_for_nav.get_webview_window("main") {
-                        if let Ok(url) = "http://tauri.localhost/index.html".parse() {
-                          let _ = window.navigate(url);
+                      let Some(window) = app_for_nav.get_webview_window("main") else {
+                        log::warn!("Recovery redirect skipped: main window not found");
+                        return;
+                      };
+                      match "http://tauri.localhost/index.html".parse() {
+                        Ok(url) => {
+                          if let Err(err) = window.navigate(url) {
+                            log::warn!("Recovery redirect navigation failed: {err}");
+                          }
+                        }
+                        Err(err) => {
+                          log::warn!("Recovery redirect URL parse failed: {err}");
                         }
                       }
                     });
+                    if let Err(err) = nav_result {
+                      log::warn!("Recovery redirect dispatch failed: {err}");
+                    }
                   }
                 }
                 false
