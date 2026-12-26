@@ -293,6 +293,14 @@ describe('resolveStartupState', () => {
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'succeeded', stage: 'succeeded' }), undefined, { kind: 'found', operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' }, restoreReady: true, bootId: 'b2' })).toMatchObject({
       startupOutcome: 'ready', operation: null, restoreReady: true, clearSessionStorage: true, shouldReconcileById: false
     })
+    // unresolved stored + by-id found terminal -> MUST adopt terminal op (do not clear)
+    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting' }), undefined, { kind: 'found', operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' }, restoreReady: false, bootId: 'b2' })).toMatchObject({
+      startupOutcome: 'ready',
+      operation: { ...backendOp, state: 'succeeded', stage: 'succeeded' },
+      restoreReady: false,
+      clearSessionStorage: false,
+      shouldReconcileById: false
+    })
     // settled stored + by-id unknown
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'failed', stage: 'failed' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b2' })).toMatchObject({
       startupOutcome: 'ready', operation: null, restoreReady: true, clearSessionStorage: true
@@ -305,6 +313,10 @@ describe('resolveStartupState', () => {
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'b1' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
       startupOutcome: 'ready', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
     })
+    // unresolved null bootId by-id unknown -> never clear on 404 alone
+    expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: null }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
+      startupOutcome: 'ready', clearSessionStorage: false, shouldReconcileById: true, operation: { state: 'outcome-unknown' }
+    })
     // fresh boot by-id unknown
     expect(resolveStartupState({ kind: 'none', restoreReady: true, bootId: 'b1' }, stored({ state: 'starting', bootId: 'old' }), undefined, { kind: 'unknown', restoreReady: true, bootId: 'b1' })).toMatchObject({
       startupOutcome: 'ready', clearSessionStorage: true, shouldReconcileById: false, operation: null
@@ -315,12 +327,22 @@ describe('resolveStartupState', () => {
     })
   })
 
+  it('fetchRestoreStatus short-circuits when timeoutMs <= 0 without calling fetch', async () => {
+    let called = false
+    mockFetch(async () => {
+      called = true
+      return jsonResponse({ operation: null, restoreReady: true, bootId: 'b' }, 200)
+    })
+    await expect(fetchRestoreStatus(undefined, { timeoutMs: 0 })).resolves.toEqual({ kind: 'unreachable' })
+    expect(called).toBe(false)
+  })
+
   it('handles unreachable desktop/browser rows', () => {
     const payload: StartupRecoveryPayload = { kind: 'needs_recovery', detail: 'x', dataDir: 'D:/data', preservedFilename: null }
     expect(resolveStartupState({ kind: 'unreachable' }, stored(), { kind: 'startup_recovery', payload })).toMatchObject({ startupOutcome: 'blocked', startupRecovery: payload, restoreReady: false })
     expect(resolveStartupState({ kind: 'unreachable' }, stored(), { kind: 'status', status: { kind: 'found', operation: backendOp, restoreReady: false } })).toMatchObject({ startupOutcome: 'ready', operation: backendOp, restoreReady: false })
     expect(resolveStartupState({ kind: 'unreachable' }, stored(), { kind: 'status', status: { kind: 'not_found', restoreReady: true } })).toMatchObject({ startupOutcome: 'blocked', operation: null, restoreReady: false })
-    expect(resolveStartupState({ kind: 'unreachable' }, stored(), { kind: 'unavailable' })).toMatchObject({ startupOutcome: 'blocked', restoreReady: false })
+    expect(resolveStartupState({ kind: 'unreachable' }, stored(), { kind: 'unavailable' })).toMatchObject({ startupOutcome: 'blocked', operation: null, restoreReady: false })
     expect(resolveStartupState({ kind: 'unreachable' }, stored())).toMatchObject({
       startupOutcome: 'blocked',
       operation: { operationId: 'op-1', state: 'starting', stage: 'accepted' },

@@ -390,6 +390,9 @@ async function fetchWithTimeout(
   timerAdapter: TimerAdapter = defaultTimerAdapter,
   externalSignal?: AbortSignal
 ): Promise<Response> {
+  if (timeoutMs <= 0) {
+    throw new Error('timeout')
+  }
   const controller = new AbortController()
   let timedOut = false
   const onAbort = () => controller.abort()
@@ -600,6 +603,68 @@ function toRestoreFromStatusRead(status: RestoreStatusRead): RestoreOperation | 
   return status.operation
 }
 
+function resolveUnknownStatus(
+  res: { restoreReady: boolean; bootId: string },
+  storedOp: StoredRestoreOperation | null
+): StartupResolution {
+  if (storedOp === null) {
+    return {
+      startupOutcome: res.restoreReady ? 'ready' : 'blocked',
+      operation: null,
+      startupRecovery: null,
+      restoreReady: res.restoreReady,
+      clearSessionStorage: false,
+      shouldReconcileById: false
+    }
+  }
+  const isSettledStored = storedOp.state === 'succeeded' || storedOp.state === 'failed'
+  if (isSettledStored) {
+    return {
+      startupOutcome: res.restoreReady ? 'ready' : 'blocked',
+      operation: null,
+      startupRecovery: null,
+      restoreReady: res.restoreReady,
+      clearSessionStorage: res.restoreReady,
+      shouldReconcileById: false
+    }
+  }
+  const isFreshBoot =
+    res.restoreReady &&
+    storedOp.bootId !== null &&
+    storedOp.bootId !== res.bootId &&
+    storedOp.state !== 'needs_recovery'
+  if (isFreshBoot) {
+    return {
+      startupOutcome: 'ready',
+      operation: null,
+      startupRecovery: null,
+      restoreReady: true,
+      clearSessionStorage: true,
+      shouldReconcileById: false
+    }
+  }
+  return {
+    startupOutcome: 'ready',
+    operation:
+      storedOp.state === 'needs_recovery'
+        ? rehydrateStoredOp(storedOp)
+        : {
+            operationId: storedOp.operationId,
+            stage: 'unknown',
+            state: 'outcome-unknown',
+            candidateFilename: null,
+            preRestoreFilename: null,
+            workerState: 'unknown',
+            updatedAt: null,
+            detail: storedOp.detail
+          },
+    startupRecovery: null,
+    restoreReady: res.restoreReady,
+    clearSessionStorage: false,
+    shouldReconcileById: true
+  }
+}
+
 export function resolveStartupState(
   httpResult: StartupHttpResult,
   storedOp: StoredRestoreOperation | null,
@@ -645,8 +710,9 @@ export function resolveStartupState(
       const op = byId.operation
       const opReady = byId.restoreReady
       const terminal = op.state === 'succeeded' || op.state === 'failed'
-      if (terminal) {
-        // Settled terminal found by ID: clear only when opReady true.
+      const isSettledStored = storedOp.state === 'succeeded' || storedOp.state === 'failed'
+      if (terminal && isSettledStored) {
+        // Already-settled stored op confirmed terminal by ID: clear only when opReady true.
         return {
           startupOutcome: opReady ? 'ready' : 'blocked',
           operation: null,
@@ -656,7 +722,7 @@ export function resolveStartupState(
           shouldReconcileById: false
         }
       }
-      // Active or needs_recovery: adopt, do not clear.
+      // Unresolved stored op resolved to terminal, or active/needs_recovery: adopt, do not clear.
       return {
         startupOutcome: 'ready',
         operation: op,
@@ -667,52 +733,7 @@ export function resolveStartupState(
       }
     }
     if (byId.kind === 'unknown') {
-      const isSettledStored = storedOp.state === 'succeeded' || storedOp.state === 'failed'
-      if (isSettledStored) {
-        return {
-          startupOutcome: byId.restoreReady ? 'ready' : 'blocked',
-          operation: null,
-          startupRecovery: null,
-          restoreReady: byId.restoreReady,
-          clearSessionStorage: byId.restoreReady,
-          shouldReconcileById: false
-        }
-      }
-      const isFreshBoot =
-        byId.restoreReady &&
-        storedOp.bootId !== null &&
-        storedOp.bootId !== byId.bootId &&
-        storedOp.state !== 'needs_recovery'
-      if (isFreshBoot) {
-        return {
-          startupOutcome: 'ready',
-          operation: null,
-          startupRecovery: null,
-          restoreReady: true,
-          clearSessionStorage: true,
-          shouldReconcileById: false
-        }
-      }
-      return {
-        startupOutcome: 'ready',
-        operation:
-          storedOp.state === 'needs_recovery'
-            ? rehydrateStoredOp(storedOp)
-            : {
-                operationId: storedOp.operationId,
-                stage: 'unknown',
-                state: 'outcome-unknown',
-                candidateFilename: null,
-                preRestoreFilename: null,
-                workerState: 'unknown',
-                updatedAt: null,
-                detail: storedOp.detail
-              },
-        startupRecovery: null,
-        restoreReady: byId.restoreReady,
-        clearSessionStorage: false,
-        shouldReconcileById: true
-      }
+      return resolveUnknownStatus(byId, storedOp)
     }
     // byId unavailable/unreachable/invalid
     return {
@@ -737,62 +758,7 @@ export function resolveStartupState(
   }
 
   if (httpResult.kind === 'unknown') {
-    if (storedOp === null) {
-      return {
-        startupOutcome: httpResult.restoreReady ? 'ready' : 'blocked',
-        operation: null,
-        startupRecovery: null,
-        restoreReady: httpResult.restoreReady,
-        clearSessionStorage: false,
-        shouldReconcileById: false
-      }
-    }
-    const isSettledStored = storedOp.state === 'succeeded' || storedOp.state === 'failed'
-    if (isSettledStored) {
-      return {
-        startupOutcome: httpResult.restoreReady ? 'ready' : 'blocked',
-        operation: null,
-        startupRecovery: null,
-        restoreReady: httpResult.restoreReady,
-        clearSessionStorage: httpResult.restoreReady,
-        shouldReconcileById: false
-      }
-    }
-    const isFreshBoot =
-      httpResult.restoreReady &&
-      storedOp.bootId !== null &&
-      storedOp.bootId !== httpResult.bootId &&
-      storedOp.state !== 'needs_recovery'
-    if (isFreshBoot) {
-      return {
-        startupOutcome: 'ready',
-        operation: null,
-        startupRecovery: null,
-        restoreReady: true,
-        clearSessionStorage: true,
-        shouldReconcileById: false
-      }
-    }
-    return {
-      startupOutcome: 'ready',
-      operation:
-        storedOp.state === 'needs_recovery'
-          ? rehydrateStoredOp(storedOp)
-          : {
-              operationId: storedOp.operationId,
-              stage: 'unknown',
-              state: 'outcome-unknown',
-              candidateFilename: null,
-              preRestoreFilename: null,
-              workerState: 'unknown',
-              updatedAt: null,
-              detail: storedOp.detail
-            },
-      startupRecovery: null,
-      restoreReady: httpResult.restoreReady,
-      clearSessionStorage: false,
-      shouldReconcileById: true
-    }
+    return resolveUnknownStatus(httpResult, storedOp)
   }
 
   // unreachable
@@ -816,7 +782,7 @@ export function resolveStartupState(
       shouldReconcileById: false
     }
   }
-  if (ipcResult?.kind === 'status') {
+  if (ipcResult?.kind === 'status' || ipcResult?.kind === 'unavailable') {
     return {
       startupOutcome: 'blocked',
       operation: null,
