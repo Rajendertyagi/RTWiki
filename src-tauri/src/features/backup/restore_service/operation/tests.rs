@@ -338,7 +338,8 @@ async fn try_begin_blocking_blocks_shutdown_and_rejects_concurrent_callers() {
 async fn timed_out_status_read_retains_semaphore_and_blocking_guard_until_finished() {
   let _gate_guard = GLOBAL_GATE_TEST_LOCK.lock().await;
   let dir = TempDir::new("status-timeout");
-  let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+  let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+  let (timeout_tx, timeout_rx) = tokio::sync::oneshot::channel();
   let (release_tx, release_rx) = std::sync::mpsc::channel();
 
   super::registry::install_status_read_test_hook(Box::new(move || {
@@ -348,18 +349,20 @@ async fn timed_out_status_read_retains_semaphore_and_blocking_guard_until_finish
 
   let gate = super::super::gate::restore_gate();
   let baseline_blocking = gate.blocking_active();
-  let result = super::registry::read_restore_status_bounded_with_timeout(
-    dir.path(),
-    None,
-    || true,
-    None,
-    Duration::from_millis(40),
-  )
-  .await;
+  let dir_path = dir.path().to_path_buf();
+  let read_task = tokio::spawn(async move {
+    super::registry::read_restore_status_bounded_until(&dir_path, None, || true, None, async move {
+      let _ = timeout_rx.await;
+    })
+    .await
+  });
+
+  // Wait until the blocking task is guaranteed to be running and holding both guards.
+  entered_rx.await.expect("blocking task entered");
+  // Trigger the timeout branch deterministically (zero real-timer sensitivity).
+  timeout_tx.send(()).expect("trigger timeout");
+  let result = read_task.await.expect("read task");
   assert!(matches!(result, RestoreStatusRead::Unavailable { .. }));
-  entered_rx
-    .recv_timeout(Duration::from_secs(1))
-    .expect("blocking task entered");
 
   // Both the single-flight semaphore permit and RestoreBlockingGuard stay held.
   assert!(super::registry::status_read_semaphore_is_busy());
@@ -367,13 +370,13 @@ async fn timed_out_status_read_retains_semaphore_and_blocking_guard_until_finish
 
   // Unblock the task and verify both resources release cleanly.
   release_tx.send(()).expect("release blocking read");
-  for _ in 0..50 {
+  for _ in 0..200 {
     if !super::registry::status_read_semaphore_is_busy()
       && gate.blocking_active() == baseline_blocking
     {
       break;
     }
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
   }
   assert!(!super::registry::status_read_semaphore_is_busy());
   assert_eq!(gate.blocking_active(), baseline_blocking);

@@ -94,7 +94,6 @@ pub fn live_restore_status(requested_id: Option<&str>) -> Option<RestoreOperatio
   lock_registry()
     .completed
     .iter()
-    .rev()
     .find(|status| status.operation_id == requested_id)
     .cloned()
 }
@@ -168,7 +167,6 @@ fn matching_completed(requested_id: Option<&str>) -> Option<RestoreOperationStat
   registry
     .completed
     .iter()
-    .rev()
     .find(|op| op.operation_id == requested_id)
     .cloned()
 }
@@ -197,25 +195,26 @@ pub async fn read_restore_status_bounded<F>(
 where
   F: FnOnce() -> bool,
 {
-  read_restore_status_bounded_with_timeout(
+  read_restore_status_bounded_until(
     data_dir,
     requested_id,
     compute_restore_ready,
     fallback_terminal,
-    Duration::from_secs(5),
+    tokio::time::sleep(Duration::from_secs(5)),
   )
   .await
 }
 
-pub(super) async fn read_restore_status_bounded_with_timeout<F>(
+pub(super) async fn read_restore_status_bounded_until<F, D>(
   data_dir: &Path,
   requested_id: Option<&str>,
   compute_restore_ready: F,
   fallback_terminal: Option<RestoreOperationWireStatus>,
-  read_timeout: Duration,
+  deadline: D,
 ) -> RestoreStatusRead
 where
   F: FnOnce() -> bool,
+  D: std::future::Future<Output = ()>,
 {
   if requested_id.is_some_and(|id| !valid_restore_operation_id(id)) {
     return RestoreStatusRead::NotFound {
@@ -274,24 +273,24 @@ where
 
   let data_dir_owned = data_dir.to_path_buf();
   let requested_owned = requested_id.map(str::to_owned);
-  let read = tokio::time::timeout(
-    read_timeout,
-    tokio::task::spawn_blocking(move || {
-      let _permit = permit;
-      let _blocking = blocking;
-      #[cfg(test)]
-      if let Some(hook) = STATUS_READ_TEST_HOOK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-      {
-        hook();
-      }
-      let read = inspect_control_ledger(&data_dir_owned);
-      (requested_owned, read)
-    }),
-  )
-  .await;
+  let blocking_task = tokio::task::spawn_blocking(move || {
+    let _permit = permit;
+    let _blocking = blocking;
+    #[cfg(test)]
+    if let Some(hook) = STATUS_READ_TEST_HOOK
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .take()
+    {
+      hook();
+    }
+    let read = inspect_control_ledger(&data_dir_owned);
+    (requested_owned, read)
+  });
+  let read = tokio::select! {
+    res = blocking_task => Ok(res),
+    _ = deadline => Err(()),
+  };
 
   let (requested_owned, ledger_read) = match read {
     Ok(Ok(result)) => result,
@@ -300,7 +299,7 @@ where
         detail: format!("restore status read failed: {err}"),
       }
     }
-    Err(_) => {
+    Err(()) => {
       return RestoreStatusRead::Unavailable {
         detail: "restore status read timed out".to_string(),
       }
