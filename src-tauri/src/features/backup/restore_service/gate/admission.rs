@@ -1,10 +1,13 @@
-use super::super::operation::{reconcile_interrupted_restore, RestoreOperation, RestoreSettlement};
+use super::super::operation::{
+  reconcile_interrupted_restore_with_shutdown, RestoreOperation, RestoreSettlement,
+};
 use super::shutdown::RECONCILE_SLICE_BUDGET;
 use super::types::{
   capture_reconcile_target, GateInner, GatePhase, GateState, ReconcileTarget, RestoreAdmission,
   RestoreGate, RestoreGuard, RestoreRefused, RestoreStillRunning,
 };
 use crate::core::db::DbWorker;
+use crate::core::shutdown_intent::ShutdownIntent;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{watch, Notify};
@@ -71,6 +74,8 @@ impl RestoreGate {
           last_settled_generation: None,
           coordinator_attached: false,
           coordinator_observed_handle: true,
+          coordinator_shutdown_intent: None,
+          active_shutdown_intent: None,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
@@ -128,6 +133,26 @@ impl RestoreGate {
     worker: Arc<DbWorker>,
     operation: Arc<RestoreOperation>,
   ) -> Result<RestoreGuard<'_>, RestoreRefused> {
+    self.try_acquire_inner(worker, operation, None)
+  }
+
+  /// Production acquisition binding the shared `ShutdownIntent` so every
+  /// abnormal reconciliation path requests shutdown before ownership release.
+  pub fn try_acquire_with_shutdown(
+    &self,
+    worker: Arc<DbWorker>,
+    operation: Arc<RestoreOperation>,
+    shutdown_intent: Arc<ShutdownIntent>,
+  ) -> Result<RestoreGuard<'_>, RestoreRefused> {
+    self.try_acquire_inner(worker, operation, Some(shutdown_intent))
+  }
+
+  fn try_acquire_inner(
+    &self,
+    worker: Arc<DbWorker>,
+    operation: Arc<RestoreOperation>,
+    shutdown_intent: Option<Arc<ShutdownIntent>>,
+  ) -> Result<RestoreGuard<'_>, RestoreRefused> {
     let mut state = self.lock_state();
     if state.admission != RestoreAdmission::Running
       || state.in_restore
@@ -142,6 +167,7 @@ impl RestoreGate {
     state.settlement_owned = true;
     state.reconcile_pending = false;
     state.active_worker = Some(worker);
+    state.active_shutdown_intent = shutdown_intent;
     state.active_operation = Some(Arc::clone(&operation));
     state.last_operation = Some(operation);
     self.publish_locked(&state, GatePhase::Restoring);
@@ -387,7 +413,12 @@ impl RestoreGate {
     }
     let reconciled = timeout(
       budget,
-      reconcile_interrupted_restore(self, &operation, target.worker.as_ref()),
+      reconcile_interrupted_restore_with_shutdown(
+        self,
+        &operation,
+        target.worker.as_ref(),
+        target.shutdown_intent.as_ref(),
+      ),
     )
     .await;
     reconciled.is_ok() && !self.is_settlement_owned_by(&operation)
@@ -443,6 +474,7 @@ impl RestoreGate {
       state.in_restore = false;
       state.active_operation = None;
       state.active_worker = None;
+      state.active_shutdown_intent = None;
       let last = state.last_settlement.clone();
       self.publish_locked(&state, GatePhase::Idle { last });
     }

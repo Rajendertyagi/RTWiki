@@ -57,7 +57,9 @@ impl Drop for CoordinatorPanicGuard {
 
 /// Spawns the single persistent coordinator task for `inner`.
 pub(super) fn spawn_coordinator(inner: Arc<LifecycleInner>) {
-  inner.restore_gate.attach_coordinator();
+  inner
+    .restore_gate
+    .attach_coordinator_intent(Arc::clone(&inner.intent));
   tokio::spawn(async move {
     run_coordinator(inner).await;
   });

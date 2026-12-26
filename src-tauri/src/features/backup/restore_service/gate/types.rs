@@ -1,5 +1,6 @@
 use super::super::operation::{RestoreOperation, RestoreSettlement};
 use crate::core::db::DbWorker;
+use crate::core::shutdown_intent::ShutdownIntent;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, Notify};
 
@@ -81,6 +82,11 @@ pub(super) struct GateState {
   /// joined/reconciled the handle and applied its post-settlement decision
   /// (`H-01`), preventing concurrent routes from removing an unobserved handle.
   pub(super) coordinator_observed_handle: bool,
+  /// Shared shutdown intent attached by the lifecycle coordinator so every
+  /// coordinator-driven reconciliation requests shutdown before release.
+  pub(super) coordinator_shutdown_intent: Option<Arc<ShutdownIntent>>,
+  /// Shared shutdown intent bound to the currently active restore attempt.
+  pub(super) active_shutdown_intent: Option<Arc<ShutdownIntent>>,
 }
 
 /// Outcome of the persistent coordinator's cancel-safe restore handle wait
@@ -99,6 +105,7 @@ pub enum RestoreObserveResult {
 pub(super) struct ReconcileTarget {
   pub(super) operation: Option<Arc<RestoreOperation>>,
   pub(super) worker: Option<Arc<DbWorker>>,
+  pub(super) shutdown_intent: Option<Arc<ShutdownIntent>>,
   pub(super) settlement_owned: bool,
   pub(super) last_operation: Option<Arc<RestoreOperation>>,
   pub(super) last_settlement: Option<RestoreSettlement>,
@@ -114,9 +121,14 @@ pub(super) fn capture_reconcile_target(state: &GateState) -> ReconcileTarget {
       None
     }
   });
+  let shutdown_intent = state
+    .active_shutdown_intent
+    .clone()
+    .or_else(|| state.coordinator_shutdown_intent.clone());
   ReconcileTarget {
     operation: state.active_operation.clone(),
     worker: state.active_worker.clone(),
+    shutdown_intent,
     settlement_owned: state.settlement_owned,
     last_operation: state.last_operation.clone(),
     last_settlement,

@@ -399,3 +399,219 @@ async fn abnormal_reconciliation_requests_shutdown_before_releasing_ownership() 
   assert!(worker.is_shutdown());
   assert!(!gate.is_settlement_owned());
 }
+
+/// Coordinator-driven reconciliation (`await_registered_restore_or_cancel` ->
+/// `reconcile_captured_restore`) must pass the shared `ShutdownIntent` and
+/// request `StopServer` strictly BEFORE releasing restore ownership.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coordinator_reconciliation_requests_shutdown_before_releasing_ownership() {
+  use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+  use crate::features::backup::restore_service::gate::RestoreObserveResult;
+
+  let _guard = NATIVE_TEST_LOCK.lock().await;
+  let (dir, worker) = fixture("coord-reconcile-shutdown-order").await;
+  let gate = RestoreGate::new();
+  let shutdown_intent = Arc::new(ShutdownIntent::new());
+  gate.attach_coordinator_intent(Arc::clone(&shutdown_intent));
+
+  let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+  let observed_shutdown_on_idle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let mut phase_rx = gate.phase_rx();
+  let intent_watch = Arc::clone(&shutdown_intent);
+  let observed_watch = Arc::clone(&observed_shutdown_on_idle);
+  let watcher = tokio::spawn(async move {
+    while phase_rx.changed().await.is_ok() {
+      if matches!(*phase_rx.borrow(), GatePhase::Idle { .. }) {
+        observed_watch.store(
+          intent_watch.snapshot().action == Some(ShutdownAction::StopServer),
+          std::sync::atomic::Ordering::SeqCst,
+        );
+        break;
+      }
+    }
+  });
+
+  {
+    let mut slot = gate.handle_slot().try_lock().expect("free slot");
+    let task_gate = gate.clone();
+    let task_worker = Arc::clone(&worker);
+    let task_operation = Arc::clone(&operation);
+    let task_intent = Arc::clone(&shutdown_intent);
+    let data_dir = dir.path().to_path_buf();
+    gate
+      .spawn_registered_restore(&mut slot, || {
+        tokio::spawn(async move {
+          let _permit = task_gate
+            .try_acquire_with_shutdown(
+              Arc::clone(&task_worker),
+              Arc::clone(&task_operation),
+              task_intent,
+            )
+            .expect("admitted");
+          accept_restore_operation(
+            &task_gate,
+            &task_worker,
+            data_dir,
+            &task_operation,
+            Some("rtwiki-backup-daily".to_string()),
+          )
+          .await
+          .expect("accepted row persisted");
+          panic!("simulated abnormal task death after durable acceptance");
+        })
+      })
+      .expect("registered");
+  }
+
+  let observed = gate
+    .await_registered_restore_or_cancel(std::future::pending::<()>(), Duration::from_secs(10))
+    .await;
+  assert_eq!(observed, RestoreObserveResult::Completed);
+  watcher.await.expect("phase watcher");
+  assert!(
+    observed_shutdown_on_idle.load(std::sync::atomic::Ordering::SeqCst),
+    "coordinator-driven reconciliation must request StopServer before GatePhase::Idle"
+  );
+  assert!(worker.is_shutdown());
+  assert!(!gate.is_settlement_owned());
+  let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+  let record = ledger.find(operation.id()).expect("read").expect("record");
+  assert_eq!(record.stage, LedgerStage::NeedsRecovery);
+}
+
+/// Cancelling a registered restore task AFTER durable `Failed` is recorded
+/// while `DbWorker` is `FencedOpen` and BEFORE `enable_serving()` is called
+/// must adopt the durable `Failed` record without a second write, close the
+/// fenced worker without ever promoting it, and request shutdown before
+/// releasing restore ownership.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_cancelled_after_durable_failed_before_worker_promotion_requests_shutdown_and_closes_fence(
+) {
+  use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+  use crate::features::backup::restore_service::gate::RestoreObserveResult;
+
+  let _guard = NATIVE_TEST_LOCK.lock().await;
+  let (dir, worker) = fixture("cancel-after-durable-failed").await;
+  let gate = RestoreGate::new();
+  let shutdown_intent = Arc::new(ShutdownIntent::new());
+  gate.attach_coordinator_intent(Arc::clone(&shutdown_intent));
+
+  let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
+  let decided = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
+    detail: "simulated swap failure before worker promotion".to_string(),
+    reopen_error: None,
+  }));
+  let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+
+  {
+    let mut slot = gate.handle_slot().try_lock().expect("free slot");
+    let task_gate = gate.clone();
+    let task_worker = Arc::clone(&worker);
+    let task_operation = Arc::clone(&operation);
+    let task_intent = Arc::clone(&shutdown_intent);
+    let task_decided = decided.clone();
+    let data_dir = dir.path().to_path_buf();
+    gate
+      .spawn_registered_restore(&mut slot, || {
+        tokio::spawn(async move {
+          let _permit = task_gate
+            .try_acquire_with_shutdown(
+              Arc::clone(&task_worker),
+              Arc::clone(&task_operation),
+              task_intent,
+            )
+            .expect("admitted");
+          accept_restore_operation(
+            &task_gate,
+            &task_worker,
+            data_dir,
+            &task_operation,
+            Some("rtwiki-backup-daily".to_string()),
+          )
+          .await
+          .expect("accepted row persisted");
+          assert!(task_worker.close(Duration::from_secs(10)).await.closed);
+          task_worker
+            .reopen_fenced(Duration::from_secs(10))
+            .await
+            .expect("fenced reopen");
+          assert!(task_worker.is_fenced_open());
+          let effective =
+            finish_restore_operation_on(&task_gate, &task_operation, task_decided.clone()).await;
+          assert_eq!(effective, task_decided);
+          let _ = ready_tx.send(());
+          // Parked strictly before `DbWorker::enable_serving()` would run.
+          std::future::pending::<()>().await;
+        })
+      })
+      .expect("registered");
+  }
+
+  tokio::time::timeout(Duration::from_secs(10), ready_rx)
+    .await
+    .expect("task reached post-durable-Failed pre-promotion window")
+    .expect("ready signal");
+
+  let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+  let before = ledger
+    .find(operation.id())
+    .expect("read")
+    .expect("durable Failed record")
+    .clone();
+  assert_eq!(before.stage, LedgerStage::Failed);
+  drop(ledger);
+
+  let observed_shutdown_on_idle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let mut phase_rx = gate.phase_rx();
+  let intent_watch = Arc::clone(&shutdown_intent);
+  let observed_watch = Arc::clone(&observed_shutdown_on_idle);
+  let watcher = tokio::spawn(async move {
+    while phase_rx.changed().await.is_ok() {
+      if matches!(*phase_rx.borrow(), GatePhase::Idle { .. }) {
+        observed_watch.store(
+          intent_watch.snapshot().action == Some(ShutdownAction::StopServer),
+          std::sync::atomic::Ordering::SeqCst,
+        );
+        break;
+      }
+    }
+  });
+
+  // Cancel the registered task in the exact window before `enable_serving()`.
+  {
+    let slot = gate.handle_slot().lock().await;
+    slot.as_ref().expect("registered restore handle").abort();
+  }
+
+  let observed = gate
+    .await_registered_restore_or_cancel(std::future::pending::<()>(), Duration::from_secs(10))
+    .await;
+  assert_eq!(observed, RestoreObserveResult::Completed);
+  watcher.await.expect("phase watcher");
+  assert!(
+    observed_shutdown_on_idle.load(std::sync::atomic::Ordering::SeqCst),
+    "reconciliation after post-Failed cancellation must request StopServer before GatePhase::Idle"
+  );
+  assert!(!worker.is_fenced_open(), "fenced worker closed cleanly");
+  assert!(worker.is_shutdown(), "worker never promoted to serving");
+  assert!(matches!(
+    worker
+      .submit(|conn| Ok(conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?))
+      .await,
+    Err(crate::core::error::CoreError::WorkerShutdown)
+  ));
+  assert_eq!(operation.wait().await, decided);
+  assert!(!gate.is_settlement_owned());
+
+  let ledger = ControlLedger::open_existing(dir.path()).expect("ledger opens");
+  let after = ledger
+    .find(operation.id())
+    .expect("read")
+    .expect("durable Failed record")
+    .clone();
+  assert_eq!(after.stage, LedgerStage::Failed);
+  assert_eq!(
+    after.updated_at, before.updated_at,
+    "reconciliation must adopt durable Failed without a second write"
+  );
+}

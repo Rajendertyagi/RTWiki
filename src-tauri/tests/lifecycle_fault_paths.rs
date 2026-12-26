@@ -619,3 +619,124 @@ async fn concurrent_shutdown_requests_converge_and_upgrade_stop_server_to_quit()
   assert!(parser_pool.is_fully_retired());
   assert!(!data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
+  use rtwiki_lib::features::backup::restore_service::{
+    RestoreAdmission, RestoreFailure, RestoreOperation, RestoreOutcome, RestoreSettlement,
+  };
+  use std::sync::atomic::{AtomicUsize, Ordering};
+  use tokio::sync::Barrier;
+
+  let temp = common::TempDir::new();
+  let data_dir = temp.join("data");
+  let log_dir = temp.join("logs");
+  std::fs::create_dir_all(&data_dir).expect("data dir");
+  std::fs::create_dir_all(&log_dir).expect("log dir");
+
+  let db_path = data_dir.join("rtwiki.sqlite");
+  let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
+  let worker = Arc::new(
+    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+      .await
+      .expect("start real DbWorker"),
+  );
+  let parser_pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  let restore_gate = RestoreGate::new();
+
+  let mut opts = LifecycleOptions::new(data_dir.clone(), Arc::clone(&worker), logger, HOST, 0);
+  opts.existing_instance_probe = Some(ExistingInstanceProbe::Free);
+  opts.schedule_check_interval = Some(Duration::from_secs(60));
+  opts.schedule_kickoff = Some(Duration::from_secs(60));
+  opts.parser_in_flight_rx = Some(parser_pool.subscribe_in_flight());
+  opts.retire_parser_pool = Some({
+    let pool = Arc::clone(&parser_pool);
+    Arc::new(move |timeout| {
+      let pool = Arc::clone(&pool);
+      Box::pin(async move { pool.retire(timeout).await })
+    })
+  });
+  opts.backup_gate = Some(BackupGate::with_restore_gate(restore_gate.clone()));
+  opts.restore_gate = Some(restore_gate.clone());
+
+  let lifecycle = Arc::new(
+    match Lifecycle::start(opts).await.expect("lifecycle starts") {
+      StartupOutcome::Started { lifecycle, .. } => *lifecycle,
+      StartupOutcome::ExistingInstance { url } => panic!("unexpected existing instance: {url}"),
+    },
+  );
+  lifecycle.mark_listener_ready();
+
+  // Race 8 concurrent restore-admission attempts against shutdown admission
+  // closure (`Lifecycle::request_shutdown`) from a synchronized barrier.
+  let racers = 8usize;
+  let barrier = Arc::new(Barrier::new(racers + 1));
+  let admitted = Arc::new(AtomicUsize::new(0));
+  let mut tasks = Vec::with_capacity(racers);
+
+  for i in 0..racers {
+    let barrier = Arc::clone(&barrier);
+    let gate = restore_gate.clone();
+    let worker = Arc::clone(&worker);
+    let data_dir = data_dir.clone();
+    let admitted = Arc::clone(&admitted);
+    let intent = lifecycle.shutdown_intent();
+    tasks.push(tokio::spawn(async move {
+      let op = RestoreOperation::with_id(data_dir, format!("race-op-{i}"));
+      barrier.wait().await;
+      if let Ok(_permit) = gate.try_acquire_with_shutdown(worker, Arc::clone(&op), intent) {
+        admitted.fetch_add(1, Ordering::SeqCst);
+        // Yield briefly to overlap with shutdown's restore barrier, then
+        // settle cleanly as pre-acceptance refusal.
+        tokio::task::yield_now().await;
+        gate.release_to_idle(None, Some(&op));
+        op.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
+          RestoreFailure::AdmissionClosed,
+        )));
+      }
+    }));
+  }
+
+  let lifecycle_shutdown = Arc::clone(&lifecycle);
+  let shutdown_barrier = Arc::clone(&barrier);
+  let shutdown_task = tokio::spawn(async move {
+    shutdown_barrier.wait().await;
+    lifecycle_shutdown
+      .request_shutdown(ShutdownAction::Quit, Duration::from_secs(10))
+      .await
+  });
+
+  for t in tasks {
+    t.await.expect("racer task");
+  }
+  let wait = shutdown_task.await.expect("shutdown task");
+  match wait {
+    ShutdownWait::Finished(outcome) => {
+      assert_eq!(outcome.action, ShutdownAction::Quit);
+      assert_eq!(outcome.exit_class, ShutdownExitClass::Clean);
+    }
+    other => panic!("expected Finished(Quit, Clean), got {other:?}"),
+  }
+
+  assert!(
+    admitted.load(Ordering::SeqCst) <= 1,
+    "at most one restore may ever be admitted concurrently"
+  );
+  assert_eq!(restore_gate.admission(), RestoreAdmission::Stopped);
+  assert!(!restore_gate.is_restore_in_progress());
+
+  // Post-shutdown admission must always be refused as Stopped.
+  let late_op = RestoreOperation::with_id(data_dir.clone(), "late-op".to_string());
+  let Err(late_err) = restore_gate.try_acquire_with_shutdown(
+    Arc::clone(&worker),
+    late_op,
+    lifecycle.shutdown_intent(),
+  ) else {
+    panic!("post-shutdown restore admission must be refused");
+  };
+  assert_eq!(late_err.admission, RestoreAdmission::Stopped);
+  assert!(worker.is_shutdown());
+  assert!(parser_pool.is_reaper_terminated());
+  assert!(parser_pool.is_fully_retired());
+  assert!(!data_dir.join(CLEAN_EXIT_MARKER_FILENAME).exists());
+}

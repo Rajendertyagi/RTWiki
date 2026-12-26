@@ -3,6 +3,7 @@ use super::types::{
   capture_reconcile_target, GatePhase, GateState, RestoreAdmission, RestoreBlockingGuard,
   RestoreGate, RestoreObserveResult, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
+use crate::core::shutdown_intent::ShutdownIntent;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -61,6 +62,8 @@ impl RestoreGate {
     state.last_settled_generation = None;
     state.coordinator_attached = false;
     state.coordinator_observed_handle = false;
+    state.coordinator_shutdown_intent = None;
+    state.active_shutdown_intent = None;
     self.publish_locked(&state, GatePhase::Idle { last: None });
   }
 
@@ -146,6 +149,7 @@ impl RestoreGate {
       state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
+      state.active_shutdown_intent = None;
       let removed = state.active_operation.take();
       let cached_snapshot = removed
         .as_ref()
@@ -194,6 +198,7 @@ impl RestoreGate {
       state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
+      state.active_shutdown_intent = None;
       let removed = state.active_operation.take();
       self.publish_idle_locked(&state);
       // Only cache durable settlements; unaccepted/duplicate attempts must
@@ -343,6 +348,15 @@ impl RestoreGate {
   /// Marks this gate as owned by a persistent shutdown coordinator (`H-01`).
   pub fn attach_coordinator(&self) {
     self.lock_state().coordinator_attached = true;
+  }
+
+  /// Attaches the persistent shutdown coordinator and its shared
+  /// `ShutdownIntent` so coordinator-driven reconciliation always requests
+  /// shutdown before releasing restore ownership.
+  pub fn attach_coordinator_intent(&self, intent: Arc<ShutdownIntent>) {
+    let mut state = self.lock_state();
+    state.coordinator_attached = true;
+    state.coordinator_shutdown_intent = Some(intent);
   }
 
   /// Marks the most recently completed restore handle as observed by the
