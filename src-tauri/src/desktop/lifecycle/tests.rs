@@ -48,6 +48,9 @@ fn empty_shell_state() -> ShellState {
     window_revealed: AtomicBool::new(false),
     close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
     startup_recovery: Arc::new(StartupRecoveryGate::new()),
+    startup_recovery_payload: Arc::new(Mutex::new(None)),
+    last_terminal_restore: Mutex::new(None),
+    redirect_in_flight: Arc::new(AtomicBool::new(false)),
   }
 }
 

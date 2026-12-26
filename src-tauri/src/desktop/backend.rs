@@ -2,9 +2,7 @@ use super::health::{base_url, health_ok};
 use super::lifecycle::{quit_app, report_error, request_fatal_exit, BACKEND_STOPPED_EVENT};
 use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
-use super::window::{
-  main_window, refresh_close_behavior_from, resolve_close_behavior, reveal_main_window,
-};
+use super::window::{refresh_close_behavior_from, resolve_close_behavior, reveal_main_window};
 use crate::core::config::DEFAULT_HOST;
 use crate::core::config::DEFAULT_PORT;
 use crate::core::state::DesktopSettingsObserver;
@@ -13,9 +11,8 @@ use crate::geom::{self, GeometryFlush, WindowState};
 use crate::shell;
 use crate::shell::backend::{
   BackendOptions, BackendStart, EmbeddedBackend, StartupFailure, StartupFailureOwnership,
-  LISTENER_DRAIN_TIMEOUT,
 };
-use crate::shell::browser_mode::{loopback_url, open_in_browser, should_open_browser};
+use crate::shell::browser_mode::{open_in_browser, should_open_browser};
 use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownWait};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -116,7 +113,18 @@ fn start_embedded_backend(app: AppHandle) {
     }
     Err(StartupFailure { error, ownership }) => {
       let message = error.to_string();
-      report_error(&app, &message);
+      let payload =
+        super::restore_ipc::startup_recovery_payload_from_error(&error, &paths.data_dir);
+      let mut payload_set = false;
+      if let Some(state) = app.try_state::<ShellState>() {
+        if let Ok(mut slot) = state.startup_recovery_payload.lock() {
+          *slot = Some(payload);
+          payload_set = true;
+        }
+      }
+      if !payload_set {
+        report_error(&app, &message);
+      }
       match ownership {
         StartupFailureOwnership::Settled => BackendEntry::FailedSettled(message),
         StartupFailureOwnership::CoordinatorOwned(lifecycle) => {
@@ -223,6 +231,7 @@ fn startup_quit_settlement(wait: &ShutdownWait) -> StartupQuitSettlement {
 fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
   tauri::async_runtime::spawn(async move {
     let outcome = backend.wait_for_shutdown().await;
+    let action = outcome.action;
     log::info!(
       "Backend stopped ({:?}, {:?}, full save: {:?})",
       outcome.action,
@@ -230,6 +239,7 @@ fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
       outcome.full_save_ok
     );
     if emits_backend_stopped(&ShutdownWait::Finished(outcome)) {
+      super::restore_ipc::latch_last_terminal_restore(&app, action);
       let _ = app.emit(BACKEND_STOPPED_EVENT, ());
     }
   });
@@ -333,14 +343,33 @@ fn load_saved_geometry(app: &AppHandle) -> Option<WindowState> {
 
 /// Navigates the window to the app once the server is healthy and reveals it
 /// only after the frontend confirms it rendered. Runs after the window exists.
+pub(crate) fn should_enter_startup_recovery(browser_mode: bool, has_payload: bool) -> bool {
+  has_payload && !browser_mode
+}
+
 pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: bool) {
   let port = shell_port(&app);
-  // If the server never became healthy, show a clear message now that a window
-  // exists — never leave the window hidden with no explanation.
-  if let Err(message) = wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
-    request_fatal_exit(&app, message);
-    return;
-  }
+  // If the server never became healthy, check startup_recovery_payload AFTER
+  // waiting so a concurrent StartupFailure on the backend thread is never
+  // missed. Otherwise show a clear message and exit.
+  let startup_recovery_mode = match wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
+    Ok(()) => false,
+    Err(message) => {
+      let has_payload = app.try_state::<ShellState>().is_some_and(|state| {
+        state
+          .startup_recovery_payload
+          .lock()
+          .unwrap_or_else(|poisoned| poisoned.into_inner())
+          .is_some()
+      });
+      if should_enter_startup_recovery(browser_mode, has_payload) {
+        true
+      } else {
+        request_fatal_exit(&app, message);
+        return;
+      }
+    }
+  };
 
   // Read the saved geometry HERE, on the startup/background thread, before the
   // main-thread closure: the read goes through the DB worker, and the UI
@@ -352,6 +381,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
   };
 
   let ui_app = app.clone();
+  let recovery_mode = startup_recovery_mode;
   let _ = app.run_on_main_thread(move || {
     if browser_mode {
       if should_open_browser(browser_mode, no_open) {
@@ -365,9 +395,11 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       if let Some(saved) = &saved_geometry {
         geom::apply(&window, saved);
       }
-      // The server is healthy now. Navigate to the real app; the window stays
-      // hidden until the page-load handler confirms the app finished loading.
-      let url: tauri::Url = match base_url(shell_port(&ui_app)).parse() {
+      let url: tauri::Url = match if recovery_mode {
+        "http://tauri.localhost/index.html".parse()
+      } else {
+        base_url(shell_port(&ui_app)).parse()
+      } {
         Ok(url) => url,
         Err(err) => {
           log::error!("Invalid server URL: {err}");
@@ -388,8 +420,8 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
   // Fallback for the case where the frontend never calls `app_ready` (e.g. a
   // webview issue). It waits out the bounded timeout while polling
   // `window_revealed`, so a working `app_ready` ends it immediately instead of
-  // racing the FOUC guard, and it only force-reveals once the server is
-  // confirmed healthy — a connection-refused error page can never be shown.
+  // racing the FOUC guard. Recovery mode reveals even when backend health is
+  // unavailable because the bundled placeholder page is local.
   let fallback_app = app.clone();
   let fallback_port = shell_port(&app);
   std::thread::spawn(move || {
@@ -401,7 +433,12 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       FALLBACK_REVEAL_TIMEOUT,
       FALLBACK_REVEAL_POLL,
     );
-    match fallback_reveal(revealed, || health_ok(fallback_port)) {
+    let recovery_payload_present = state
+      .startup_recovery_payload
+      .lock()
+      .ok()
+      .is_some_and(|payload| payload.is_some());
+    match fallback_reveal_decision(revealed, recovery_payload_present, || health_ok(fallback_port)) {
       FallbackReveal::AlreadyRevealed => {}
       FallbackReveal::ForceReveal => reveal_main_window(&fallback_app),
       FallbackReveal::LeaveHidden => log::warn!(
@@ -410,7 +447,6 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
     }
   });
 }
-
 /// How long the reveal fallback waits for the frontend's `app_ready` before
 /// force-showing the window: bounded, so a broken webview is never stuck
 /// hidden forever.
@@ -426,7 +462,7 @@ fn arms_reveal_fallback(browser_mode: bool) -> bool {
 
 /// What the bounded reveal fallback does once its wait is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FallbackReveal {
+pub(crate) enum FallbackReveal {
   /// `app_ready` (or another reveal) already showed the window: never touch it
   /// again, which is exactly the FOUC guard `app_ready` owns.
   AlreadyRevealed,
@@ -451,6 +487,14 @@ fn fallback_reveal(revealed: bool, healthy: impl FnOnce() -> bool) -> FallbackRe
   }
 }
 
+pub(crate) fn fallback_reveal_decision(
+  revealed: bool,
+  recovery_payload_present: bool,
+  healthy: impl FnOnce() -> bool,
+) -> FallbackReveal {
+  fallback_reveal(revealed, || recovery_payload_present || healthy())
+}
+
 /// Waits up to `timeout` for `revealed` to become true, polling every `poll`.
 /// Returns true as soon as it is set, so a working `app_ready` ends the wait
 /// immediately; the deadline keeps the wait bounded.
@@ -466,72 +510,6 @@ fn wait_for_reveal(revealed: &AtomicBool, timeout: Duration, poll: Duration) -> 
     std::thread::sleep(poll);
   }
 }
-/// Restarts the backend this shell owns on a new port. The frontend calls this
-/// directly instead of writing a flag file. Guarded two ways: the port must be
-/// a valid user port, and the shell must actually own the current server (a
-/// borrowed server cannot be restarted). The capability system restricts this
-/// command to the app's own loopback origin, so no window parameter is needed.
-///
-/// Embedded mode rebinds the Axum listener in place (no process restart, the
-/// database stays open) and navigates the window to the new origin. On failure
-/// the old port is rebound and the error says where RTWiki is still reachable.
-#[tauri::command]
-pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), String> {
-  log::info!("restart_server invoked for port {port}");
-  if !(1024..=65535).contains(&port) {
-    return Err("Port must be between 1024 and 65535".to_string());
-  }
-  let state = app
-    .try_state::<ShellState>()
-    .ok_or_else(|| "Shell state unavailable".to_string())?;
-  // The startup slot is a condvar wait of up to 10 s: park a blocking thread
-  // instead of an async worker. The listener restart below stays async.
-  let slot = Arc::clone(&state.backend);
-  let entry = tokio::task::spawn_blocking(move || slot.wait(Duration::from_secs(10)))
-    .await
-    .map_err(|err| format!("The backend startup wait failed: {err}"))?
-    .ok_or_else(|| "The RTWiki server is still starting".to_string())?;
-  match entry {
-    BackendEntry::Running(backend) => {
-      let bound = backend
-        .restart_on_port(port, LISTENER_DRAIN_TIMEOUT)
-        .await
-        .map_err(|err| err.to_string())?;
-      if let Some(state) = app.try_state::<ShellState>() {
-        if let Ok(mut guard) = state.port.lock() {
-          *guard = bound;
-        }
-      }
-      // Reload the WebView on the new origin. The frontend also navigates
-      // after its own health check; doing it here covers a frontend that did
-      // not. A failure is reported explicitly: the listener has already moved,
-      // so the window is the only thing left on the old, dead port.
-      if let Some(window) = main_window(&app) {
-        let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
-          format!(
-            "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
-          )
-        })?;
-        window.navigate(url).map_err(|err| {
-          format!(
-            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err}). Reload the window or reopen RTWiki."
-          )
-        })?;
-      }
-      Ok(())
-    }
-    BackendEntry::Borrowed { .. } => {
-      Err("This server was started elsewhere and cannot be restarted here".to_string())
-    }
-    BackendEntry::FailedSettled(message)
-    | BackendEntry::FailedCoordinatorOwned { message, .. }
-    | BackendEntry::FailedUnsettled { message, .. } => {
-      Err(format!("The RTWiki server is not running: {message}"))
-    }
-    BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;

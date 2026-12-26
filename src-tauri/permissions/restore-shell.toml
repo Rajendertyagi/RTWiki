@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "restore-shell"
+description = "Allows restore/startup-recovery IPC and quit from RTWiki shell pages"
+commands.allow = ["quit_application", "get_restore_status", "get_startup_recovery_status", "app_ready"]

@@ -1,0 +1,275 @@
+use super::lifecycle::quit_app;
+use super::state::{BackendEntry, ShellState, StartupRecoveryKind, StartupRecoveryPayload};
+use super::window::main_window;
+use crate::features::backup::restore_service::{
+  admission_restore_ready, latest_completed_restore_status, read_restore_status_bounded,
+  RestoreStatusRead,
+};
+use crate::shell::backend::LISTENER_DRAIN_TIMEOUT;
+use crate::shell::browser_mode::loopback_url;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+
+#[tauri::command]
+pub(crate) fn quit_application(app: AppHandle) {
+  quit_app(&app);
+}
+
+#[tauri::command]
+pub(crate) fn get_startup_recovery_status(app: AppHandle) -> Option<StartupRecoveryPayload> {
+  let state = app.try_state::<ShellState>()?;
+  state
+    .startup_recovery_payload
+    .lock()
+    .ok()
+    .and_then(|payload| payload.clone())
+}
+
+#[tauri::command]
+pub(crate) async fn get_restore_status(
+  app: AppHandle,
+  operation_id: Option<String>,
+) -> RestoreStatusRead {
+  let Some(state) = app.try_state::<ShellState>() else {
+    return RestoreStatusRead::Unavailable {
+      detail: "Shell state unavailable".to_string(),
+    };
+  };
+  restore_status_for_state(state.inner(), operation_id).await
+}
+
+pub(crate) async fn restore_status_for_state(
+  state: &ShellState,
+  operation_id: Option<String>,
+) -> RestoreStatusRead {
+  if matches!(state.backend.try_get(), Some(BackendEntry::Borrowed { .. })) {
+    return RestoreStatusRead::Unavailable {
+      detail: "Backend is owned by another RTWiki instance".to_string(),
+    };
+  }
+
+  let data_dir = state.paths.data_dir.clone();
+  let fallback_terminal = state
+    .last_terminal_restore
+    .lock()
+    .ok()
+    .and_then(|latched| latched.clone());
+
+  let readiness = RestoreReadiness {
+    data_dir: data_dir.clone(),
+    startup_recovery: state.startup_recovery.clone(),
+    startup_recovery_payload: state.startup_recovery_payload.clone(),
+    backend: state.backend.clone(),
+    shutdown_intent: state.shutdown_intent.clone(),
+  };
+
+  read_restore_status_bounded(
+    &data_dir,
+    operation_id.as_deref(),
+    move || readiness.is_ready(),
+    fallback_terminal,
+  )
+  .await
+}
+
+struct RestoreReadiness {
+  data_dir: std::path::PathBuf,
+  startup_recovery: std::sync::Arc<crate::shell::lifecycle::StartupRecoveryGate>,
+  startup_recovery_payload: std::sync::Arc<std::sync::Mutex<Option<StartupRecoveryPayload>>>,
+  backend: std::sync::Arc<super::state::BackendSlot>,
+  shutdown_intent: std::sync::Arc<crate::core::shutdown_intent::ShutdownIntent>,
+}
+
+impl RestoreReadiness {
+  fn is_ready(&self) -> bool {
+    if self.startup_recovery.is_active() {
+      return false;
+    }
+    if self
+      .startup_recovery_payload
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .is_some()
+    {
+      return false;
+    }
+    let Some(BackendEntry::Running(backend)) = self.backend.try_get() else {
+      return false;
+    };
+    if matches!(
+      backend.shutdown_state(),
+      crate::shell::lifecycle::ShutdownState::Finished(..)
+    ) {
+      return false;
+    }
+    admission_restore_ready(
+      &self.data_dir,
+      &backend.database(),
+      self.shutdown_intent.is_requested(),
+    )
+  }
+}
+
+pub(crate) fn startup_recovery_payload_from_error(
+  error: &crate::shell::backend::BackendError,
+  data_dir: &std::path::Path,
+) -> StartupRecoveryPayload {
+  let detail = error.to_string();
+  let lower = detail.to_ascii_lowercase();
+  let kind = match error {
+    crate::shell::backend::BackendError::InterruptedRestore(_) => {
+      if lower.contains("needs recovery") || lower.contains("recovery required") {
+        StartupRecoveryKind::NeedsRecovery
+      } else if lower.contains("corrupt")
+        || lower.contains("integrity")
+        || lower.contains("not a sqlite database")
+        || lower.contains("malformed")
+        || lower.contains("unreadable")
+      {
+        StartupRecoveryKind::CorruptDatabase
+      } else {
+        StartupRecoveryKind::InterruptedRestore
+      }
+    }
+    crate::shell::backend::BackendError::Database(_) => {
+      if lower.contains("corrupt")
+        || lower.contains("integrity")
+        || lower.contains("not a sqlite database")
+        || lower.contains("malformed")
+        || lower.contains("unreadable")
+      {
+        StartupRecoveryKind::CorruptDatabase
+      } else {
+        StartupRecoveryKind::StartupFailed
+      }
+    }
+    _ => StartupRecoveryKind::StartupFailed,
+  };
+  StartupRecoveryPayload {
+    kind,
+    detail,
+    data_dir: data_dir.display().to_string(),
+    preserved_filename: None,
+  }
+}
+
+pub(crate) fn latch_last_terminal_restore_for_state(
+  state: &ShellState,
+  action: crate::core::shutdown_intent::ShutdownAction,
+) {
+  if action != crate::core::shutdown_intent::ShutdownAction::StopServer {
+    return;
+  }
+  if let Some(operation) = latest_completed_restore_status() {
+    let mut latched = state
+      .last_terminal_restore
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *latched = Some(operation);
+  }
+}
+
+pub(crate) fn latch_last_terminal_restore(
+  app: &AppHandle,
+  action: crate::core::shutdown_intent::ShutdownAction,
+) {
+  let Some(state) = app.try_state::<ShellState>() else {
+    return;
+  };
+  latch_last_terminal_restore_for_state(state.inner(), action);
+}
+
+/// Restarts the backend this shell owns on a new port. The frontend calls this
+/// directly instead of writing a flag file. Guarded two ways: the port must be
+/// a valid user port, and the shell must actually own the current server (a
+/// borrowed server cannot be restarted). The capability system restricts this
+/// command to the app's own loopback origin, so no window parameter is needed.
+///
+/// Embedded mode rebinds the Axum listener in place (no process restart, the
+/// database stays open) and navigates the window to the new origin. On failure
+/// the old port is rebound and the error says where RTWiki is still reachable.
+#[tauri::command]
+pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), String> {
+  log::info!("restart_server invoked for port {port}");
+  if !(1024..=65535).contains(&port) {
+    return Err("Port must be between 1024 and 65535".to_string());
+  }
+  let state = app
+    .try_state::<ShellState>()
+    .ok_or_else(|| "Shell state unavailable".to_string())?;
+  if state.startup_recovery.is_active() {
+    return Err("RTWiki is still recovering from a startup failure".to_string());
+  }
+  if state
+    .startup_recovery_payload
+    .lock()
+    .ok()
+    .is_some_and(|payload| payload.is_some())
+  {
+    return Err("RTWiki is waiting for startup recovery; restart is unavailable".to_string());
+  }
+  // The startup slot is a condvar wait of up to 10 s: park a blocking thread
+  // instead of an async worker. The listener restart below stays async.
+  let slot = Arc::clone(&state.backend);
+  let entry = tokio::task::spawn_blocking(move || slot.wait(Duration::from_secs(10)))
+    .await
+    .map_err(|err| format!("The backend startup wait failed: {err}"))?
+    .ok_or_else(|| "The RTWiki server is still starting".to_string())?;
+  if matches!(
+    entry,
+    BackendEntry::FailedCoordinatorOwned { .. } | BackendEntry::FailedUnsettled { .. }
+  ) {
+    return Err("The RTWiki server is not in a restartable state".to_string());
+  }
+  match entry {
+    BackendEntry::Running(backend) => {
+      let bound = backend
+        .restart_on_port(port, LISTENER_DRAIN_TIMEOUT)
+        .await
+        .map_err(|err| err.to_string())?;
+      if let Some(state) = app.try_state::<ShellState>() {
+        if let Ok(mut guard) = state.port.lock() {
+          *guard = bound;
+        }
+      }
+      // Reload the WebView on the new origin. The frontend also navigates
+      // after its own health check; doing it here covers a frontend that did
+      // not. A failure is reported explicitly: the listener has already moved,
+      // so the window is the only thing left on the old, dead port.
+      if let Some(window) = main_window(&app) {
+        let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
+          format!(
+            "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
+          )
+        })?;
+        window.navigate(url).map_err(|err| {
+          format!(
+            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err}). Reload the window or reopen RTWiki."
+          )
+        })?;
+      }
+      if let Some(state) = app.try_state::<ShellState>() {
+        if let Ok(mut payload) = state.startup_recovery_payload.lock() {
+          *payload = None;
+        }
+        if let Ok(mut latched) = state.last_terminal_restore.lock() {
+          *latched = None;
+        }
+      }
+      Ok(())
+    }
+    BackendEntry::Borrowed { .. } => {
+      Err("This server was started elsewhere and cannot be restarted here".to_string())
+    }
+    BackendEntry::FailedSettled(message)
+    | BackendEntry::FailedCoordinatorOwned { message, .. }
+    | BackendEntry::FailedUnsettled { message, .. } => {
+      Err(format!("The RTWiki server is not running: {message}"))
+    }
+    BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
+  }
+}
+
+#[cfg(test)]
+mod tests;

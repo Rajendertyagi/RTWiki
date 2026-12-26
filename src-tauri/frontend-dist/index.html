@@ -8,16 +8,13 @@
       :root { color-scheme: dark; }
       html, body {
         margin: 0;
-        height: 100%;
+        min-height: 100%;
         background: #1a1b1e;
         color: #c9cbd1;
-        font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        user-select: none;
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
       }
-      .status { text-align: center; }
+      body { display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
+      .status { text-align: center; max-width: 720px; width: 100%; }
       .spinner {
         width: 22px;
         height: 22px;
@@ -28,12 +25,142 @@
         animation: spin 0.8s linear infinite;
       }
       @keyframes spin { to { transform: rotate(360deg); } }
+      .panel { display: none; text-align: left; background: #23252a; border: 1px solid #3a3c42; border-radius: 10px; padding: 20px; }
+      .panel h1 { margin: 0 0 8px; font-size: 20px; color: #f3f4f6; }
+      .panel p { margin: 8px 0; white-space: pre-wrap; }
+      .meta { margin-top: 12px; font-size: 12px; color: #a7abb3; }
+      .meta div { margin-top: 4px; }
+      .actions { margin-top: 16px; }
+      button {
+        appearance: none;
+        border: 1px solid #5b6475;
+        background: #2d3139;
+        color: #f3f4f6;
+        border-radius: 8px;
+        padding: 10px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover { background: #353a44; }
+      .hidden { display: none !important; }
     </style>
   </head>
   <body>
     <div class="status">
-      <div class="spinner"></div>
-      <div>Starting RTWiki…</div>
+      <div id="loading">
+        <div class="spinner"></div>
+        <div>Starting RTWiki…</div>
+      </div>
+      <div id="panel" class="panel" role="status" aria-live="polite">
+        <h1 id="title"></h1>
+        <p id="detail"></p>
+        <p id="guidance"></p>
+        <div id="meta" class="meta"></div>
+        <div class="actions">
+          <button id="quit" type="button">Quit RTWiki</button>
+        </div>
+      </div>
     </div>
+    <script>
+      (function () {
+        var loading = document.getElementById('loading');
+        var panel = document.getElementById('panel');
+        var title = document.getElementById('title');
+        var detail = document.getElementById('detail');
+        var guidance = document.getElementById('guidance');
+        var meta = document.getElementById('meta');
+        var quit = document.getElementById('quit');
+
+        function invoke(cmd, args) {
+          var tauri = window.__TAURI__;
+          if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') {
+            return Promise.reject(new Error('Tauri IPC unavailable'));
+          }
+          return tauri.core.invoke(cmd, args || {});
+        }
+
+        function addMeta(label, value) {
+          if (value == null || value === '') return;
+          var row = document.createElement('div');
+          var strong = document.createElement('strong');
+          strong.textContent = label + ': ';
+          row.appendChild(strong);
+          row.appendChild(document.createTextNode(String(value)));
+          meta.appendChild(row);
+        }
+
+        function showPanel(titleText, detailText, guidanceText, fields) {
+          loading.classList.add('hidden');
+          panel.style.display = 'block';
+          title.textContent = titleText;
+          detail.textContent = detailText || '';
+          guidance.textContent = guidanceText || '';
+          meta.textContent = '';
+          (fields || []).forEach(function (field) { addMeta(field[0], field[1]); });
+          invoke('app_ready').catch(function () {});
+        }
+
+        function kindLabel(kind) {
+          switch (kind) {
+            case 'interrupted_restore': return 'Restore was interrupted';
+            case 'corrupt_database': return 'Database could not be opened';
+            case 'needs_recovery': return 'RTWiki needs recovery';
+            case 'startup_failed': return 'RTWiki could not start';
+            default: return 'RTWiki needs attention';
+          }
+        }
+
+        quit.addEventListener('click', function () {
+          invoke('quit_application').catch(function () {});
+        });
+
+        // Initial hidden boot loads `http://tauri.localhost/` as a pure FOUC
+        // placeholder; only probe recovery/restore IPC after the shell
+        // explicitly navigates to `/index.html` for recovery or a stopped
+        // backend, avoiding premature reveal or racing startup reconciliation.
+        if (window.location.pathname !== '/index.html') {
+          return;
+        }
+
+        invoke('get_startup_recovery_status')
+          .then(function (startup) {
+            if (startup && typeof startup === 'object') {
+              showPanel(
+                kindLabel(startup.kind),
+                startup.detail || 'RTWiki could not start safely.',
+                'Quit RTWiki and follow the recovery guidance before opening it again.',
+                [['Data folder', startup.dataDir], ['Preserved file', startup.preservedFilename]]
+              );
+              return null;
+            }
+            return invoke('get_restore_status', { operationId: null });
+          })
+          .then(function (status) {
+            if (!status || typeof status !== 'object') return;
+            if (status.kind === 'found' && status.operation) {
+              var op = status.operation;
+              var state = op.state || 'unknown';
+              if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
+                showPanel(
+                  'Restore ' + state.replace('_', ' '),
+                  op.detail || ('Restore operation ' + op.operationId + ' finished with state: ' + state + '.'),
+                  'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
+                  [['Operation', op.operationId], ['Stage', op.stage], ['Worker state', op.workerState]]
+                );
+              }
+            } else if (status.kind === 'unavailable') {
+              showPanel(
+                'Restore status unavailable',
+                status.detail || 'RTWiki stopped and restore status is unavailable.',
+                'Quit RTWiki before opening it again.',
+                []
+              );
+            }
+          })
+          .catch(function () {
+            // Keep the starting spinner when no recovery/terminal status is available.
+          });
+      })();
+    </script>
   </body>
 </html>

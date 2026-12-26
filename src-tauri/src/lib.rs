@@ -67,7 +67,7 @@ use crate::core::shutdown_intent::ShutdownIntent;
 use crate::shell::lifecycle::StartupRecoveryGate;
 use crate::shell::startup;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent};
@@ -108,15 +108,10 @@ fn install_shell_runtime() {
 /// because `restart_server` updates `ShellState.port` before navigating the
 /// window to the new origin. Every other host, port and scheme (https, file,
 /// javascript, ...) is refused so web content cannot steer the window.
+#[allow(dead_code)]
 fn is_allowed_navigation(url: &tauri::Url, expected_port: u16) -> bool {
-  if url.scheme() != "http" {
-    return false;
-  }
-  match url.host_str() {
-    Some("tauri.localhost") => true,
-    Some("127.0.0.1") => url.port() == Some(expected_port),
-    _ => false,
-  }
+  crate::desktop::navigation::evaluate_navigation(url, expected_port, false)
+    == crate::desktop::navigation::NavigationDecision::Allow
 }
 
 pub fn run() {
@@ -190,7 +185,10 @@ pub fn run() {
       close_dialog_ready,
       resolve_close_request,
       app_ready,
-      restart_server,
+      crate::desktop::restore_ipc::restart_server,
+      crate::desktop::restore_ipc::quit_application,
+      crate::desktop::restore_ipc::get_startup_recovery_status,
+      crate::desktop::restore_ipc::get_restore_status,
     ])
     .setup(move |app| {
       let paths = setup_paths.clone();
@@ -216,6 +214,9 @@ pub fn run() {
         window_revealed: AtomicBool::new(false),
         close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
         startup_recovery: Arc::new(StartupRecoveryGate::new()),
+        startup_recovery_payload: Arc::new(Mutex::new(None)),
+        last_terminal_restore: Mutex::new(None),
+        redirect_in_flight: Arc::new(AtomicBool::new(false)),
       });
       spawn_desktop_exit_executor(app.handle().clone());
       log::info!("Shell listening port: {port}");
@@ -260,9 +261,44 @@ pub fn run() {
           .inner_size(1280.0, 860.0)
           .min_inner_size(800.0, 600.0)
           .visible(false)
-          // The webview may only show RTWiki's own origin; any other
-          // navigation is cancelled so web content cannot steer the window.
-          .on_navigation(move |url| is_allowed_navigation(url, shell_port(&nav_app)));
+          // The webview may only show RTWiki's own origin; when the owned
+          // loopback backend is stopped/recovering, redirect to the bundled
+          // recovery placeholder via a single-flight main-thread navigation.
+          .on_navigation(move |url| {
+            let stopped_or_recovering = nav_app
+              .try_state::<ShellState>()
+              .is_some_and(|state| state.is_loopback_stopped_or_recovering());
+            match crate::desktop::navigation::evaluate_navigation(
+              url,
+              shell_port(&nav_app),
+              stopped_or_recovering,
+            ) {
+              crate::desktop::navigation::NavigationDecision::Allow => true,
+              crate::desktop::navigation::NavigationDecision::Deny => false,
+              crate::desktop::navigation::NavigationDecision::RedirectToShell => {
+                if let Some(state) = nav_app.try_state::<ShellState>() {
+                  if state
+                    .redirect_in_flight
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                  {
+                    let guard =
+                      crate::desktop::navigation::RedirectGuard(state.redirect_in_flight.clone());
+                    let app_for_nav = nav_app.clone();
+                    let _ = nav_app.run_on_main_thread(move || {
+                      let _guard = guard;
+                      if let Some(window) = app_for_nav.get_webview_window("main") {
+                        if let Ok(url) = "http://tauri.localhost/index.html".parse() {
+                          let _ = window.navigate(url);
+                        }
+                      }
+                    });
+                  }
+                }
+                false
+              }
+            }
+          });
         // Reveal is driven by the frontend's `app_ready` command, not by
         // PageLoadEvent::Finished: WebView2 fires Finished even for an
         // ERR_CONNECTION_REFUSED error page, which caused a connection-error

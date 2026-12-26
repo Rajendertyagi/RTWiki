@@ -18,6 +18,7 @@
     "autostart:allow-is-enabled",
     "notification:allow-notify",
     "notification:allow-request-permission",
-    "notification:allow-is-permission-granted"
+    "notification:allow-is-permission-granted",
+    "restore-shell"
   ]
 }

@@ -1,11 +1,13 @@
 use super::settings::CloseBehavior;
 use crate::core::config::{RuntimePaths, DEFAULT_PORT};
 use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+use crate::features::backup::restore_service::RestoreOperationWireStatus;
 use crate::geom::GeometrySaver;
 use crate::shell::backend::{EmbeddedBackend, StartupOwnedResources};
 use crate::shell::lifecycle::{
   Lifecycle, ShutdownExitClass, ShutdownOutcome, ShutdownState, StartupRecoveryGate,
 };
+use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -18,6 +20,26 @@ pub(crate) enum ClosePromptClaim {
   Duplicate,
   /// No state or a poisoned lock; fall back to the safe default.
   Unavailable,
+}
+
+/// Pre-bind startup failure surfaced by the desktop shell before HTTP exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartupRecoveryKind {
+  InterruptedRestore,
+  CorruptDatabase,
+  NeedsRecovery,
+  StartupFailed,
+}
+
+/// Structured startup-recovery payload for the bundled recovery page and IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StartupRecoveryPayload {
+  pub(crate) kind: StartupRecoveryKind,
+  pub(crate) detail: String,
+  pub(crate) data_dir: String,
+  pub(crate) preserved_filename: Option<String>,
 }
 
 /// What the backend startup thread published for the rest of the shell (`F3`).
@@ -221,9 +243,41 @@ pub(crate) struct ShellState {
   /// Shared startup-recovery gate: suspends readiness timeouts and holds the
   /// coordinator in `Pending(StartupRecovery)` with no deadline until ended.
   pub(crate) startup_recovery: Arc<StartupRecoveryGate>,
+  /// Pre-bind startup recovery payload surfaced when the backend cannot start.
+  pub(crate) startup_recovery_payload: Arc<Mutex<Option<StartupRecoveryPayload>>>,
+  /// Last terminal restore outcome latched before `backend:stopped` is emitted.
+  pub(crate) last_terminal_restore: Mutex<Option<RestoreOperationWireStatus>>,
+  /// Single-flight guard for the stopped-backend reload redirect.
+  pub(crate) redirect_in_flight: Arc<AtomicBool>,
 }
 
 impl ShellState {
+  /// True when the owned loopback backend is stopped/recovering and reloads
+  /// must be redirected to the bundled shell page. Never blocks the UI thread.
+  pub(crate) fn is_loopback_stopped_or_recovering(&self) -> bool {
+    if self.startup_recovery.is_active() {
+      return true;
+    }
+    if self
+      .startup_recovery_payload
+      .try_lock()
+      .ok()
+      .is_some_and(|payload| payload.is_some())
+    {
+      return true;
+    }
+    match self.backend.try_get() {
+      Some(BackendEntry::Stopped)
+      | Some(BackendEntry::FailedSettled(_))
+      | Some(BackendEntry::FailedCoordinatorOwned { .. })
+      | Some(BackendEntry::FailedUnsettled { .. }) => true,
+      Some(BackendEntry::Running(backend)) => {
+        matches!(backend.shutdown_state(), ShutdownState::Finished(..))
+      }
+      Some(BackendEntry::Borrowed { .. }) | None => false,
+    }
+  }
+
   /// Deterministic single source for whether this shell still holds unsettled
   /// owned backend resources (`GC-C1`, `F3`, `exit_policy`).
   ///
