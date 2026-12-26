@@ -119,7 +119,7 @@ async function poll(): Promise<void> {
     return
   }
   switch (result.kind) {
-    case 'operation': {
+    case 'found': {
       const next = result.operation
       publish({
         operation: next,
@@ -162,7 +162,7 @@ async function checkOnStartup(): Promise<void> {
   startupCheckInFlight = false
   // A restore started while the check was in flight wins.
   if (generation !== checkedGeneration || snapshot.operation !== null) return
-  if (result.kind === 'operation') adopt(result.operation)
+  if (result.kind === 'found') adopt(result.operation)
 }
 
 export interface RestoreOperationController {
