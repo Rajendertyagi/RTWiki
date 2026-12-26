@@ -171,7 +171,7 @@ async fn status_no_id_returns_null_for_absent_and_settled_ledgers() {
 }
 
 #[tokio::test]
-async fn restore_ready_false_for_unresolved_history_failure_latched_write_and_closed_worker() {
+async fn restore_ready_false_for_unresolved_history_failure_closed_worker_and_shutdown_intent() {
   let _guard = test_guard().await;
   let fx = make_fixture();
 
