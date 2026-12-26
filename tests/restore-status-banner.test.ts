@@ -454,4 +454,23 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       await m.cleanup()
     }
   })
+
+  it('shows statusUnavailable warning with Retry on failed op (F11)', async () => {
+    const m = await mountTogether({
+      operation: { ...baseOp, state: 'failed', stage: 'failed', workerState: 'open' },
+      startupOutcome: 'ready',
+      startupRecovery: null,
+      restoreReady: false,
+      statusUnavailable: true,
+      reconciling: false,
+      onRetry: () => {}
+    })
+    try {
+      const shown = visibleBannerIds(m.container)
+      expect(shown).toEqual(['restore-status-unavailable'])
+      expect(m.container.querySelector('[data-testid="restore-status-unavailable"]')?.textContent).toContain('Retry')
+    } finally {
+      await m.cleanup()
+    }
+  })
 })

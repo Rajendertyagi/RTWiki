@@ -69,6 +69,7 @@ export function BackupPanel(): JSX.Element {
   const [running, setRunning] = useState<BackupSlot | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<BackupSlotFile | null>(null)
+  const [submittingRestore, setSubmittingRestore] = useState(false)
   const restore = useRestoreOperation()
   /**
    * The last interval the server confirmed, per period.
@@ -173,24 +174,30 @@ export function BackupPanel(): JSX.Element {
    * pre-acceptance refusals that clear before polling begins.
    */
   async function handleConfirmRestore(): Promise<void> {
-    if (confirming === null) return
+    if (confirming === null || submittingRestore) return
+    const target = confirming
+    setSubmittingRestore(true)
     setProblem(null)
-    const token = await fetchShutdownToken()
-    if (token === null) {
-      setProblem(UI_TEXT.backupFailedUnavailable)
-      return
-    }
-    const refusal = await restore.start(confirming.filename, token)
-    setConfirming(null)
-    if (refusal === null || refusal === 'duplicate-operation') return
-    if (refusal === 'restore-in-progress') {
-      setProblem(UI_TEXT.backupRestoreAlreadyRunning)
-    } else if (refusal === 'restore-not-ready') {
-      setProblem(UI_TEXT.restoreBlocked)
-    } else if (refusal === 'invalid-shutdown-token' || refusal === 'restore-history-unavailable' || refusal === 'admission-closed') {
-      setProblem(UI_TEXT.backupFailedUnavailable)
-    } else {
-      setProblem(UI_TEXT.backupRestoreRefused)
+    try {
+      const token = await fetchShutdownToken()
+      if (token === null) {
+        setProblem(UI_TEXT.backupFailedUnavailable)
+        return
+      }
+      const refusal = await restore.start(target.filename, token)
+      setConfirming(null)
+      if (refusal === null || refusal === 'duplicate-operation') return
+      if (refusal === 'restore-in-progress') {
+        setProblem(UI_TEXT.backupRestoreAlreadyRunning)
+      } else if (refusal === 'restore-not-ready') {
+        setProblem(UI_TEXT.restoreBlocked)
+      } else if (refusal === 'invalid-shutdown-token' || refusal === 'restore-history-unavailable' || refusal === 'admission-closed') {
+        setProblem(UI_TEXT.backupFailedUnavailable)
+      } else {
+        setProblem(UI_TEXT.backupRestoreRefused)
+      }
+    } finally {
+      setSubmittingRestore(false)
     }
   }
 
@@ -203,6 +210,8 @@ export function BackupPanel(): JSX.Element {
   }
 
   const restoreDisabled =
+    submittingRestore ||
+    restore.reconciling ||
     restore.startupOutcome !== 'ready' ||
     restore.statusUnavailable ||
     !restore.restoreReady ||
@@ -339,8 +348,8 @@ export function BackupPanel(): JSX.Element {
         modifiedAt={confirming?.modifiedAt ?? null}
         byteSize={confirming?.byteSize ?? null}
         preRestorePath="data/rtwiki.pre-restore-<timestamp>.sqlite"
-        busy={restoreDisabled}
-        onCancel={() => setConfirming(null)}
+        busy={restoreDisabled || submittingRestore}
+        onCancel={() => { if (!submittingRestore) setConfirming(null) }}
         onConfirm={() => {
           void handleConfirmRestore()
         }}

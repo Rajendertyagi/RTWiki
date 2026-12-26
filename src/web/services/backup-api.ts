@@ -242,29 +242,23 @@ const BootIdSchema = NonEmptyString
 
 const RestoreReadySchema = z.boolean()
 
-const RestoreStatusFoundSchema = z
-  .object({
-    operation: BackendRestoreOperationSchema,
-    restoreReady: RestoreReadySchema,
-    bootId: BootIdSchema
-  })
-  .strip()
+const RestoreStatusFoundSchema = z.object({
+  operation: BackendRestoreOperationSchema,
+  restoreReady: RestoreReadySchema,
+  bootId: BootIdSchema
+})
 
-const RestoreStatusNoneSchema = z
-  .object({
-    operation: z.null(),
-    restoreReady: RestoreReadySchema,
-    bootId: BootIdSchema
-  })
-  .strip()
+const RestoreStatusNoneSchema = z.object({
+  operation: z.null(),
+  restoreReady: RestoreReadySchema,
+  bootId: BootIdSchema
+})
 
-const RestoreStatusUnknownSchema = z
-  .object({
-    error: z.string().optional(),
-    restoreReady: RestoreReadySchema,
-    bootId: BootIdSchema
-  })
-  .strip()
+const RestoreStatusUnknownSchema = z.object({
+  error: z.string().optional(),
+  restoreReady: RestoreReadySchema,
+  bootId: BootIdSchema
+})
 
 export const StartupRecoveryKindSchema = z.enum([
   'interrupted_restore',
@@ -275,27 +269,23 @@ export const StartupRecoveryKindSchema = z.enum([
 
 export type StartupRecoveryKind = z.infer<typeof StartupRecoveryKindSchema>
 
-export const StartupRecoveryPayloadSchema = z
-  .object({
-    kind: StartupRecoveryKindSchema,
-    detail: z.string(),
-    dataDir: z.string(),
-    preservedFilename: z.string().nullable()
-  })
-  .strip()
+export const StartupRecoveryPayloadSchema = z.object({
+  kind: StartupRecoveryKindSchema,
+  detail: z.string(),
+  dataDir: z.string(),
+  preservedFilename: z.string().nullable()
+})
 
 export type StartupRecoveryPayload = z.infer<typeof StartupRecoveryPayloadSchema>
 
 export const RestoreStatusReadSchema = z.discriminatedUnion('kind', [
-  z
-    .object({
-      kind: z.literal('found'),
-      operation: BackendRestoreOperationSchema,
-      restoreReady: RestoreReadySchema
-    })
-    .strip(),
-  z.object({ kind: z.literal('not_found'), restoreReady: RestoreReadySchema }).strip(),
-  z.object({ kind: z.literal('unavailable'), detail: z.string() }).strip()
+  z.object({
+    kind: z.literal('found'),
+    operation: BackendRestoreOperationSchema,
+    restoreReady: RestoreReadySchema
+  }),
+  z.object({ kind: z.literal('not_found'), restoreReady: RestoreReadySchema }),
+  z.object({ kind: z.literal('unavailable'), detail: z.string() })
 ])
 
 export type RestoreStatusRead = z.infer<typeof RestoreStatusReadSchema>
@@ -731,21 +721,29 @@ function resolveUnknownStatus(
       shouldReconcileById: false
     }
   }
+  if (storedOp.state === 'needs_recovery') {
+    return {
+      startupOutcome: 'ready',
+      operation: rehydrateStoredOp(storedOp),
+      startupRecovery: null,
+      restoreReady: false,
+      bootId: res.bootId,
+      clearSessionStorage: false,
+      shouldReconcileById: false
+    }
+  }
   return {
     startupOutcome: 'ready',
-    operation:
-      storedOp.state === 'needs_recovery'
-        ? rehydrateStoredOp(storedOp)
-        : {
-            operationId: storedOp.operationId,
-            stage: 'unknown',
-            state: 'outcome-unknown',
-            candidateFilename: null,
-            preRestoreFilename: null,
-            workerState: 'unknown',
-            updatedAt: null,
-            detail: storedOp.detail
-          },
+    operation: {
+      operationId: storedOp.operationId,
+      stage: 'unknown',
+      state: 'outcome-unknown',
+      candidateFilename: null,
+      preRestoreFilename: null,
+      workerState: 'unknown',
+      updatedAt: null,
+      detail: storedOp.detail
+    },
     startupRecovery: null,
     restoreReady: res.restoreReady,
     bootId: res.bootId,
@@ -841,13 +839,18 @@ export function resolveStartupState(
     }
   }
 
+  const unsettledStoredOp =
+    storedOp !== null && storedOp.state !== 'succeeded' && storedOp.state !== 'failed'
+      ? rehydrateStoredOp(storedOp)
+      : null
+
   if (httpResult.kind === 'unavailable' || httpResult.kind === 'invalid') {
     return {
       startupOutcome: 'blocked',
-      operation: null,
+      operation: unsettledStoredOp,
       startupRecovery: null,
       restoreReady: false,
-      bootId: null,
+      bootId: storedOp?.bootId ?? null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }
@@ -883,10 +886,10 @@ export function resolveStartupState(
   if (ipcResult?.kind === 'status' || ipcResult?.kind === 'unavailable') {
     return {
       startupOutcome: 'blocked',
-      operation: null,
+      operation: unsettledStoredOp,
       startupRecovery: null,
       restoreReady: false,
-      bootId: null,
+      bootId: storedOp?.bootId ?? null,
       clearSessionStorage: false,
       shouldReconcileById: false
     }

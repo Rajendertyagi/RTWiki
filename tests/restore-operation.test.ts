@@ -1003,4 +1003,295 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       mounted.cleanup()
     }
   })
+
+  it('preserves definite-refusal error after read-only refresh restores readiness (F5)', async () => {
+    const refreshAnswer = deferred<Response>()
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400))
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return refreshAnswer.promise
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    try {
+      const err = await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      expect(err).toBe('invalid-candidate')
+      expect(mounted.controller().restoreReady).toBe(false)
+      expect(mounted.controller().error).toBe('invalid-candidate')
+
+      refreshAnswer.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      await settle()
+      expect(mounted.controller().restoreReady).toBe(true)
+      expect(mounted.controller().error).toBe('invalid-candidate')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('preserves original stored bootId across unconfirmed reconciliation and recovers on manual Retry (A1 + A3)', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    globalThis.sessionStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        operationId: 'op-stale',
+        state: 'outcome-unknown',
+        stage: 'unknown',
+        workerState: 'unknown',
+        detail: null,
+        bootId: 'boot-original'
+      })
+    )
+
+    let freshBootReady = false
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, freshBootReady, 'boot-restarted')))
+      }
+      if (url === '/api/backup/restore/status?operationId=op-stale') {
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: freshBootReady, bootId: 'boot-restarted' }, 404)
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      // Exhaust all 6 reconciliation backoffs while backend reports boot-restarted with restoreReady: false.
+      await adapter.advanceBy(20_000)
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().reconciling).toBe(false)
+
+      // A1: stored bootId must still be 'boot-original', not overwritten by 'boot-restarted'.
+      const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persisted?.bootId).toBe('boot-original')
+
+      // A3: manual Retry runs full no-ID + by-ID resolution and clears stale op on fresh boot.
+      freshBootReady = true
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+      expect(mounted.controller().operation).toBeNull()
+      expect(mounted.controller().bootId).toBe('boot-restarted')
+      expect(globalThis.sessionStorage.getItem(STORAGE_KEY)).toBeNull()
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('deduplicates concurrent retryReadOnlyStatus calls at controller level (A4)', async () => {
+    const adapter = makeFakeAdapter()
+    __resetRestoreOperationForTests({ timer: adapter.timer, now: adapter.now })
+    let online = false
+    let retryFetches = 0
+    const pendingFetch = deferred<Response>()
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        if (!online) return Promise.reject(new Error('offline'))
+        retryFetches += 1
+        return pendingFetch.promise
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      await adapter.advanceBy(5_500)
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+
+      online = true
+      const first = mounted.controller().retryReadOnlyStatus()
+      const second = mounted.controller().retryReadOnlyStatus()
+      await settle()
+
+      // Only one retry HTTP fetch should be issued; concurrent call must be ignored.
+      expect(retryFetches).toBe(1)
+      pendingFetch.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
+      await Promise.all([first, second])
+      await settle()
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('handles idle backend shutdown without leaving restore disabled with no banner (A2)', async () => {
+    const adapter = makeFakeAdapter()
+    let stopCallback: (() => void) | null = null
+    __resetRestoreOperationForTests({
+      timer: adapter.timer,
+      now: adapter.now,
+      desktop: {
+        isNative: () => true,
+        listen: async (_event, cb) => {
+          stopCallback = cb
+          return () => {}
+        },
+        invoke: async <T,>(cmd: string): Promise<T> => {
+          if (cmd === 'get_startup_recovery_status') return null as T
+          if (cmd === 'get_restore_status') return { kind: 'unavailable', detail: 'backend exited' } as T
+          return null as T
+        }
+      }
+    })
+
+    let online = true
+    fetchHandler = ({ url }) => {
+      if (!online) return Promise.reject(new Error('offline'))
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+      expect(stopCallback).not.toBeNull()
+
+      // Backend stops while idle (operation === null) and IPC reports unavailable.
+      online = false
+      stopCallback!()
+      await settle()
+
+      // A2: must enter blocked state (so RestoreStatusBanner shows blocked + Retry), not ready + restoreReady:false.
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+      expect(mounted.controller().restoreReady).toBe(false)
+      expect(mounted.controller().operation).toBeNull()
+
+      // Manual Retry recovers once backend is back.
+      online = true
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('bounds async Tauri listener registration on unmount/remount and failure (F7)', async () => {
+    const firstListen = deferred<() => void>()
+    let listenCalls = 0
+    let unlistenCalls = 0
+    __resetRestoreOperationForTests({
+      desktop: {
+        isNative: () => true,
+        listen: () => {
+          listenCalls += 1
+          if (listenCalls === 1) return firstListen.promise
+          if (listenCalls === 2) return Promise.reject(new Error('ipc temporarily unavailable'))
+          return Promise.resolve(() => {
+            unlistenCalls += 1
+          })
+        },
+        invoke: async <T,>(): Promise<T> => null as T
+      }
+    })
+    fetchHandler = ({ url }) => {
+      if (url === '/api/backup/restore/status') {
+        return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-1')))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    // Mount and unmount before first listen() resolves.
+    const first = await mount()
+    first.cleanup()
+    firstListen.resolve(() => {
+      unlistenCalls += 1
+    })
+    await settle()
+    expect(listenCalls).toBe(1)
+    expect(unlistenCalls).toBe(1)
+
+    // Remount when listen() rejects: must NOT retry in an infinite loop.
+    const second = await mount()
+    await settle()
+    expect(listenCalls).toBe(2)
+    second.cleanup()
+
+    // Third mount (new epoch) registers cleanly once.
+    const third = await mount()
+    await settle()
+    expect(listenCalls).toBe(3)
+    third.cleanup()
+    expect(unlistenCalls).toBe(2)
+  })
+
+  it('handles backend shutdown during startup and during an in-flight POST cleanly', async () => {
+    const adapter = makeFakeAdapter()
+    let stopCallback: (() => void) | null = null
+    let ipcStatus: unknown = { kind: 'unavailable', detail: 'down' }
+    __resetRestoreOperationForTests({
+      timer: adapter.timer,
+      now: adapter.now,
+      desktop: {
+        isNative: () => true,
+        listen: async (_event, cb) => {
+          stopCallback = cb
+          return () => {}
+        },
+        invoke: async <T,>(cmd: string): Promise<T> => {
+          if (cmd === 'get_startup_recovery_status') return null as T
+          if (cmd === 'get_restore_status') return ipcStatus as T
+          return null as T
+        }
+      }
+    })
+
+    const startupPending = deferred<Response>()
+    const postPending = deferred<Response>()
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore/status') return startupPending.promise
+      if (url === '/api/backup/restore' && init?.method === 'POST') return postPending.promise
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    // 1. Backend stops during startup checking.
+    const mounted = await mount()
+    try {
+      expect(mounted.controller().startupOutcome).toBe('checking')
+      stopCallback!()
+      await settle()
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+      expect(mounted.controller().restoreReady).toBe(false)
+
+      // Recover to ready via Retry.
+      fetchHandler = ({ url, init }) => {
+        if (url === '/api/backup/restore/status') {
+          return Promise.resolve(jsonResponse(statusBody(null, true, 'boot-2')))
+        }
+        if (url === '/api/backup/restore' && init?.method === 'POST') return postPending.promise
+        return Promise.reject(new Error(`unexpected fetch: ${url}`))
+      }
+      await call(() => mounted.controller().retryReadOnlyStatus())
+      expect(mounted.controller().startupOutcome).toBe('ready')
+      expect(mounted.controller().restoreReady).toBe(true)
+
+      // 2. Backend stops during an in-flight POST.
+      ipcStatus = { kind: 'unavailable', detail: 'stopped mid-post' }
+      const startPromise = mounted.controller().start('rtwiki-backup-daily', 'token')
+      await settle()
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().restoreReady).toBe(false)
+
+      stopCallback!()
+      await settle()
+      expect(mounted.controller().reconciling).toBe(false)
+
+      // Late POST resolution is superseded and ignored.
+      postPending.resolve(jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400))
+      expect(await startPromise).toBe('superseded')
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+    } finally {
+      mounted.cleanup()
+    }
+  })
 })

@@ -1,10 +1,9 @@
-﻿import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import {
   fetchRestoreStatus,
   parseRestoreStatusRead,
   parseStartupRecoveryPayload,
-  rehydrateStoredOp,
   resolveStartupState,
   STAGE_STATE_ALLOWED,
   startRestore,
@@ -15,6 +14,7 @@ import {
   type RestoreStatusRead,
   type RestoreStatusResult,
   type StartupRecoveryPayload,
+  type StartupResolution,
   type StoredRestoreOperation,
   type TimerAdapter
 } from '../services/backup-api.js'
@@ -87,7 +87,9 @@ const StoredRestoreOperationSchema = z
   )
 
 function nowMs(): number {
-  return Date.now()
+  return typeof globalThis.performance?.now === 'function'
+    ? globalThis.performance.now()
+    : Date.now()
 }
 
 const defaultTimerAdapter: TimerAdapter = {
@@ -95,8 +97,27 @@ const defaultTimerAdapter: TimerAdapter = {
   clearTimeout: (id) => globalThis.clearTimeout(id)
 }
 
+export interface DesktopBridgeAdapter {
+  isNative: () => boolean
+  listen: (event: string, handler: () => void) => Promise<() => void>
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
+}
+
+const defaultDesktopAdapter: DesktopBridgeAdapter = {
+  isNative: isNativeMode,
+  listen: async (event, handler) => {
+    const { listen } = await import('@tauri-apps/api/event')
+    return await listen(event, handler)
+  },
+  invoke: async (command, args) => {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return await invoke<unknown>(command, args)
+  }
+}
+
 let timerAdapter: TimerAdapter = defaultTimerAdapter
 let now: () => number = nowMs
+let desktopAdapter: DesktopBridgeAdapter = defaultDesktopAdapter
 
 let snapshot: RestoreOperationStore = INITIAL
 const listeners = new Set<() => void>()
@@ -113,16 +134,6 @@ let backendStopListenPromise: Promise<void> | null = null
 
 function emit(): void {
   for (const listener of listeners) listener()
-}
-
-function publish(next: RestoreOperationStore): void {
-  snapshot = next
-  emit()
-}
-
-function update(patch: Partial<RestoreOperationStore>): void {
-  snapshot = { ...snapshot, ...patch }
-  emit()
 }
 
 function getSnapshot(): RestoreOperationStore {
@@ -148,10 +159,6 @@ function isTerminalState(state: string): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'needs_recovery'
 }
 
-export function isRestoreActive(operation: RestoreOperation | null): boolean {
-  return isActive(operation)
-}
-
 export function isRecoverableOpenFailed(
   operation: RestoreOperation | null,
   restoreReady: boolean
@@ -167,6 +174,26 @@ export function isRecoverableOpenFailed(
 function isUnresolved(op: RestoreOperation | null): boolean {
   if (op === null) return false
   return op.state !== 'succeeded' && op.state !== 'failed'
+}
+
+/**
+ * Single atomic state commit path. Replaces paired update()/publishOperation() calls
+ * so every transition emits once and respects explicit null clearing for nullable fields.
+ */
+function commitState(patch: Partial<Omit<RestoreOperationStore, 'unresolved'>>): void {
+  const nextOp = 'operation' in patch ? patch.operation ?? null : snapshot.operation
+  snapshot = {
+    operation: nextOp,
+    unresolved: isUnresolved(nextOp),
+    reconciling: patch.reconciling ?? snapshot.reconciling,
+    statusUnavailable: patch.statusUnavailable ?? snapshot.statusUnavailable,
+    startupOutcome: patch.startupOutcome ?? snapshot.startupOutcome,
+    startupRecovery: 'startupRecovery' in patch ? patch.startupRecovery ?? null : snapshot.startupRecovery,
+    restoreReady: patch.restoreReady ?? snapshot.restoreReady,
+    bootId: 'bootId' in patch ? patch.bootId ?? null : snapshot.bootId,
+    error: 'error' in patch ? patch.error ?? null : snapshot.error
+  }
+  emit()
 }
 
 function clearPollTimer(): void {
@@ -269,33 +296,13 @@ function isStale(gen: number): boolean {
   return gen !== generation
 }
 
-function publishOperation(
-  op: RestoreOperation | null,
-  patch: Partial<RestoreOperationStore> = {}
-): void {
-  const unresolved = isUnresolved(op)
-  publish({
-    ...snapshot,
-    operation: op,
-    unresolved,
-    reconciling: patch.reconciling ?? snapshot.reconciling,
-    statusUnavailable: patch.statusUnavailable ?? snapshot.statusUnavailable,
-    startupOutcome: patch.startupOutcome ?? snapshot.startupOutcome,
-    startupRecovery: 'startupRecovery' in patch ? patch.startupRecovery ?? null : snapshot.startupRecovery,
-    restoreReady: patch.restoreReady ?? snapshot.restoreReady,
-    bootId: 'bootId' in patch ? patch.bootId ?? null : snapshot.bootId,
-    error: patch.error ?? null
-  })
-}
-
 async function ensureBackendStopListener(): Promise<void> {
-  if (!isNativeMode() || listeners.size === 0 || backendStopUnlisten || backendStopListenPromise) return
+  if (!desktopAdapter.isNative() || listeners.size === 0 || backendStopUnlisten || backendStopListenPromise) return
   const epoch = listenerEpoch
   backendStopListenPromise = (async () => {
     try {
-      const { listen } = await import('@tauri-apps/api/event')
       if (listeners.size === 0 || epoch !== listenerEpoch) return
-      const unlisten = await listen('backend:stopped', () => {
+      const unlisten = await desktopAdapter.listen('backend:stopped', () => {
         void onBackendStopped()
       })
       if (listeners.size === 0 || epoch !== listenerEpoch) {
@@ -328,16 +335,15 @@ async function releaseBackendStopListener(): Promise<void> {
   }
 }
 
-async function invokeDesktop<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return await invoke<T>(command, args)
+async function invokeDesktop(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  return await desktopAdapter.invoke(command, args)
 }
 
 async function readDesktopStartupRecovery(deadlineMs: number): Promise<StartupRecoveryPayload | null> {
   const remaining = Math.max(0, deadlineMs - now())
   if (remaining === 0) return null
   try {
-    const raw = await withTimeout(invokeDesktop<unknown>('get_startup_recovery_status'), remaining, timerAdapter)
+    const raw = await withTimeout(invokeDesktop('get_startup_recovery_status'), remaining, timerAdapter)
     return parseStartupRecoveryPayload(raw)
   } catch {
     return null
@@ -352,7 +358,7 @@ async function readDesktopStatus(
   if (remaining === 0) return null
   try {
     const raw = await withTimeout(
-      invokeDesktop<unknown>('get_restore_status', { operationId }),
+      invokeDesktop('get_restore_status', { operationId }),
       remaining,
       timerAdapter
     )
@@ -382,41 +388,128 @@ function canAcceptAuthoritative(op: RestoreOperation): boolean {
 function adoptAuthoritative(
   op: BackendRestoreOperation,
   gen: number,
-  opts?: { stopPolling?: boolean; reconcile?: boolean; bootId?: string | null }
+  opts?: {
+    stopPolling?: boolean
+    reconcile?: boolean
+    restoreReady?: boolean
+    bootId?: string | null
+    startupOutcome?: StartupOutcome
+    startupRecovery?: StartupRecoveryPayload | null
+  }
 ): void {
   if (isStale(gen)) return
   if (!canAcceptAuthoritative(op)) return
   const terminal = isTerminalState(op.state)
-  const bootId = opts?.bootId ?? snapshot.bootId
-  if (opts?.bootId !== undefined) update({ bootId: opts.bootId })
-  safeWriteStoredOp(op, bootId)
-  publishOperation(op, {
+  const nextBootId = opts && 'bootId' in opts ? opts.bootId ?? null : snapshot.bootId
+  safeWriteStoredOp(op, nextBootId)
+  commitState({
+    operation: op,
     reconciling: opts?.reconcile ?? false,
     statusUnavailable: false,
-    startupOutcome: 'ready',
+    startupOutcome: opts?.startupOutcome ?? 'ready',
+    ...(opts && 'startupRecovery' in opts ? { startupRecovery: opts.startupRecovery ?? null } : {}),
+    ...(opts && 'restoreReady' in opts ? { restoreReady: opts.restoreReady } : {}),
+    bootId: nextBootId,
     error: op.state === 'failed' ? 'restore-failed' : null
   })
-  if (!opts?.stopPolling && isActive(op)) schedulePoll(POLL_INTERVAL_MS)
-  if (terminal) clearPollTimer()
+  if (terminal) {
+    clearPollTimer()
+  } else if (!opts?.stopPolling && isActive(op)) {
+    schedulePoll(POLL_INTERVAL_MS)
+  }
 }
 
-function adoptOutcomeUnknown(operationId: string, gen: number, detail: string | null, opts?: { reconcile?: boolean; error?: string | null }): void {
+function adoptOutcomeUnknown(
+  operationId: string,
+  gen: number,
+  detail: string | null,
+  opts?: {
+    reconcile?: boolean
+    restoreReady?: boolean
+    bootId?: string | null
+    startupOutcome?: StartupOutcome
+    error?: string | null
+  }
+): void {
   if (isStale(gen)) return
   const current = snapshot.operation
   if (current && current.operationId === operationId && current.state !== 'outcome-unknown') {
-    // do not overwrite confirmed backend op
+    // Never overwrite a confirmed backend op with synthetic outcome-unknown.
     return
   }
   const unknown = makeOutcomeUnknown(operationId, detail)
-  safeWriteStoredOp(unknown, snapshot.bootId)
-  publishOperation(unknown, {
+  // A1: preserve original stored bootId across unconfirmed reconciliation so fresh-boot detection works.
+  const preservedBootId = safeReadStoredOp()?.bootId ?? snapshot.bootId
+  safeWriteStoredOp(unknown, preservedBootId)
+  commitState({
+    operation: unknown,
     reconciling: opts?.reconcile ?? false,
     statusUnavailable: false,
+    ...(opts?.startupOutcome !== undefined ? { startupOutcome: opts.startupOutcome } : {}),
+    ...(opts?.restoreReady !== undefined ? { restoreReady: opts.restoreReady } : {}),
+    ...(opts && 'bootId' in opts ? { bootId: opts.bootId ?? null } : {}),
     error: opts?.error ?? null
   })
 }
 
-async function fetchStatusBounded(operationId: string | undefined, gen: number, timeoutMs: number): Promise<RestoreStatusResult | null> {
+/**
+ * Single owner for applying a StartupResolution across checkOnStartup(),
+ * definite-refusal refresh in start(), and manual fresh-boot recovery in retryReadOnlyStatus().
+ */
+function applyResolution(
+  resolution: StartupResolution,
+  gen: number,
+  stored: StoredRestoreOperation | null,
+  opts?: { fallbackError?: string | null }
+): void {
+  if (isStale(gen)) return
+
+  if (resolution.clearSessionStorage) {
+    safeClearStoredOp()
+  } else if (resolution.operation !== null) {
+    // A1: preserve original stored bootId whenever the adopted op is unconfirmed or rehydrated while blocked.
+    const isUnconfirmed =
+      resolution.operation.state === 'outcome-unknown' ||
+      resolution.startupOutcome === 'blocked' ||
+      (stored !== null && resolution.operation.state === 'needs_recovery' && resolution.bootId !== stored.bootId)
+    const persistedBootId = isUnconfirmed
+      ? (stored?.bootId ?? resolution.bootId)
+      : (resolution.bootId ?? stored?.bootId ?? null)
+    safeWriteStoredOp(resolution.operation, persistedBootId)
+  }
+
+  const nextError =
+    resolution.operation?.state === 'failed'
+      ? 'restore-failed'
+      : resolution.operation === null
+        ? (opts?.fallbackError ?? null)
+        : null
+
+  commitState({
+    operation: resolution.operation,
+    reconciling: resolution.shouldReconcileById,
+    statusUnavailable: false,
+    startupOutcome: resolution.startupOutcome,
+    startupRecovery: resolution.startupRecovery,
+    restoreReady: resolution.restoreReady,
+    bootId: resolution.bootId,
+    error: nextError
+  })
+
+  if (resolution.shouldReconcileById && resolution.operation) {
+    void reconcileById(resolution.operation.operationId, gen)
+  } else if (resolution.operation && isActive(resolution.operation)) {
+    schedulePoll(POLL_INTERVAL_MS)
+  } else {
+    clearPollTimer()
+  }
+}
+
+async function fetchStatusBounded(
+  operationId: string | undefined,
+  gen: number,
+  timeoutMs: number
+): Promise<RestoreStatusResult | null> {
   if (isStale(gen)) return null
   const controller = new AbortController()
   activeAbort = controller
@@ -438,26 +531,38 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
     const result = await fetchStatusBounded(operationId, gen, STATUS_TIMEOUT_MS)
     if (isStale(gen) || result === null) return
     if (result.kind === 'found') {
-      update({ restoreReady: result.restoreReady, bootId: result.bootId })
-      adoptAuthoritative(result.operation, gen)
+      adoptAuthoritative(result.operation, gen, {
+        restoreReady: result.restoreReady,
+        bootId: result.bootId
+      })
       return
     }
     if (result.kind === 'unknown') {
       const stored = safeReadStoredOp()
       const current = snapshot.operation
       const opId = current?.operationId ?? stored?.operationId ?? operationId
-      update({ restoreReady: result.restoreReady, bootId: result.bootId })
       if (current && current.state !== 'outcome-unknown') {
         // F3: never overwrite a confirmed backend operation with synthetic outcome-unknown.
-        publishOperation(current, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+        commitState({
+          operation: current,
+          reconciling: true,
+          statusUnavailable: false,
+          restoreReady: result.restoreReady,
+          bootId: result.bootId,
+          error: null
+        })
         continue
       }
-      // F4: do not clear on a single by-ID response; keep reconciling until consistent no-ID + by-ID check.
-      adoptOutcomeUnknown(opId, gen, current?.detail ?? null, { reconcile: true })
+      // F4 + A1: do not clear on a single by-ID response, and preserve original stored bootId.
+      adoptOutcomeUnknown(opId, gen, current?.detail ?? null, {
+        reconcile: true,
+        restoreReady: result.restoreReady,
+        bootId: result.bootId
+      })
       continue
     }
     if (result.kind === 'none') {
-      update({ restoreReady: result.restoreReady, bootId: result.bootId })
+      commitState({ restoreReady: result.restoreReady, bootId: result.bootId })
       // keep trying; no-id none is ambiguous during reconcile
       continue
     }
@@ -466,25 +571,27 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
       break
     }
     if (result.kind === 'unavailable' || result.kind === 'unreachable') {
-      if (result.kind === 'unreachable' && isNativeMode()) {
+      if (result.kind === 'unreachable' && desktopAdapter.isNative()) {
         const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
         const recovery = await readDesktopStartupRecovery(ipcDeadline)
         if (isStale(gen)) return
         if (recovery) {
-          publishOperation(snapshot.operation, {
+          commitState({
             startupOutcome: 'blocked',
             startupRecovery: recovery,
             restoreReady: false,
             reconciling: false,
-            statusUnavailable: false
+            statusUnavailable: false,
+            error: null
           })
           return
         }
         const ipcStatus = await readDesktopStatus(operationId, ipcDeadline)
         if (isStale(gen)) return
         if (ipcStatus && ipcStatus.kind === 'found') {
-          update({ restoreReady: ipcStatus.restoreReady })
-          adoptAuthoritative(ipcStatus.operation, gen)
+          adoptAuthoritative(ipcStatus.operation, gen, {
+            restoreReady: ipcStatus.restoreReady
+          })
           return
         }
       }
@@ -495,11 +602,22 @@ async function reconcileById(operationId: string, gen: number): Promise<void> {
   if (isStale(gen)) return
   const current = snapshot.operation
   if (current && current.state !== 'outcome-unknown') {
-    // preserve confirmed backend operation
-    publishOperation(current, { reconciling: false, statusUnavailable: true, restoreReady: false, error: null })
+    // Preserve confirmed backend operation and surface statusUnavailable with Retry.
+    commitState({
+      operation: current,
+      reconciling: false,
+      statusUnavailable: true,
+      restoreReady: false,
+      error: null
+    })
     return
   }
-  publishOperation(current ?? makeOutcomeUnknown(operationId, null), { reconciling: false, statusUnavailable: false, restoreReady: snapshot.restoreReady, error: null })
+  commitState({
+    operation: current ?? makeOutcomeUnknown(operationId, null),
+    reconciling: false,
+    statusUnavailable: false,
+    error: null
+  })
 }
 
 async function poll(gen = generation): Promise<void> {
@@ -509,82 +627,151 @@ async function poll(gen = generation): Promise<void> {
   const result = await fetchStatusBounded(op.operationId, gen, STATUS_TIMEOUT_MS)
   if (isStale(gen) || result === null) return
   if (result.kind === 'found') {
-    update({ restoreReady: result.restoreReady, bootId: result.bootId })
-    adoptAuthoritative(result.operation, gen)
-    if (isActive(result.operation)) schedulePoll(POLL_INTERVAL_MS)
+    // adoptAuthoritative schedules the next poll once when active.
+    adoptAuthoritative(result.operation, gen, {
+      restoreReady: result.restoreReady,
+      bootId: result.bootId
+    })
     return
   }
   if (result.kind === 'unknown' || result.kind === 'none') {
-    update({ restoreReady: result.restoreReady, bootId: result.bootId })
     // F3: preserve confirmed backend op while reconciling; never downgrade it to synthetic outcome-unknown.
-    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+    commitState({
+      operation: op,
+      reconciling: true,
+      statusUnavailable: false,
+      restoreReady: result.restoreReady,
+      bootId: result.bootId,
+      error: null
+    })
     void reconcileById(op.operationId, gen)
     return
   }
   if (result.kind === 'unavailable' || result.kind === 'unreachable') {
     // Transient/unavailable: preserve confirmed op and run bounded backoff reconciliation.
-    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: false, error: null })
+    commitState({
+      operation: op,
+      reconciling: true,
+      statusUnavailable: false,
+      restoreReady: false,
+      error: null
+    })
     void reconcileById(op.operationId, gen)
     return
   }
   if (result.kind === 'invalid') {
     // Invalid payload: stop immediately, preserve confirmed op, surface statusUnavailable.
-    publishOperation(op, { reconciling: false, statusUnavailable: true, restoreReady: false, error: null })
+    commitState({
+      operation: op,
+      reconciling: false,
+      statusUnavailable: true,
+      restoreReady: false,
+      error: null
+    })
     return
   }
 }
 
 async function onBackendStopped(): Promise<void> {
   const gen = nextGeneration()
+  if (startupCheckGen < gen) {
+    startupCheckInFlight = false
+    startupChecked = false
+  }
   clearPollTimer()
   abortActive()
-  update({ restoreReady: false })
+
+  const wasChecking = snapshot.startupOutcome === 'checking'
   const op = snapshot.operation
   const stored = safeReadStoredOp()
   const operationId = op?.operationId ?? stored?.operationId ?? null
 
   // F8: preserve a 202-accepted confirmed backend op (starting/accepted); only mark reconciling.
   if (op && op.state === 'starting' && op.stage === 'accepted') {
-    safeWriteStoredOp(op, snapshot.bootId)
-    publishOperation(op, { reconciling: true, statusUnavailable: false, restoreReady: false })
+    safeWriteStoredOp(op, stored?.bootId ?? snapshot.bootId)
+    commitState({
+      operation: op,
+      reconciling: true,
+      statusUnavailable: false,
+      restoreReady: false,
+      error: null
+    })
+  } else {
+    commitState({ restoreReady: false })
   }
 
-  if (!isNativeMode()) return
+  if (!desktopAdapter.isNative()) return
 
-  if (snapshot.startupOutcome === 'checking') {
-    const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
-    const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
-    if (isStale(gen)) return
-    if (startupRecovery) {
-      publishOperation(snapshot.operation, { startupOutcome: 'blocked', startupRecovery, restoreReady: false, reconciling: false })
-      return
-    }
-    const status = await readDesktopStatus(operationId, ipcDeadline)
-    if (isStale(gen)) return
-    if (status && status.kind === 'found') {
-      update({ startupOutcome: 'ready', startupRecovery: null, restoreReady: status.restoreReady, reconciling: false, statusUnavailable: false })
-      adoptAuthoritative(status.operation, gen)
-      return
-    }
-    publishOperation(snapshot.operation, { startupOutcome: 'blocked', startupRecovery: null, restoreReady: false, reconciling: false })
+  const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
+  const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
+  if (isStale(gen)) return
+  if (startupRecovery) {
+    commitState({
+      startupOutcome: 'blocked',
+      startupRecovery,
+      restoreReady: false,
+      reconciling: false,
+      statusUnavailable: false,
+      error: null
+    })
     return
   }
 
-  const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
   const status = await readDesktopStatus(operationId, ipcDeadline)
   if (isStale(gen)) return
   if (status && status.kind === 'found') {
-    update({ restoreReady: status.restoreReady, reconciling: false, statusUnavailable: false })
-    adoptAuthoritative(status.operation, gen)
+    adoptAuthoritative(status.operation, gen, {
+      startupOutcome: 'ready',
+      startupRecovery: null,
+      restoreReady: status.restoreReady,
+      reconcile: false
+    })
     return
   }
-  publishOperation(snapshot.operation, {
+
+  if (snapshot.operation === null) {
+    // A2: never leave an idle shutdown in ready + restoreReady:false with no banner or Retry.
+    if (status?.kind === 'not_found' && status.restoreReady) {
+      commitState({
+        startupOutcome: 'ready',
+        startupRecovery: null,
+        restoreReady: true,
+        reconciling: false,
+        statusUnavailable: false,
+        error: null
+      })
+    } else {
+      commitState({
+        startupOutcome: 'blocked',
+        startupRecovery: null,
+        restoreReady: false,
+        reconciling: false,
+        statusUnavailable: false,
+        error: null
+      })
+    }
+    return
+  }
+
+  if (wasChecking) {
+    commitState({
+      startupOutcome: 'blocked',
+      startupRecovery: null,
+      restoreReady: false,
+      reconciling: false,
+      error: null
+    })
+    return
+  }
+
+  // F14: ensure an unsuccessful IPC lookup does not leave a tracked op permanently stalled.
+  commitState({
     reconciling: false,
     statusUnavailable: true,
-    restoreReady: status?.kind === 'not_found' ? status.restoreReady : false
+    restoreReady: status?.kind === 'not_found' ? status.restoreReady : false,
+    error: null
   })
 }
-
 
 async function checkOnStartup(options?: { allowExistingOperation?: boolean }): Promise<void> {
   if (startupChecked || startupCheckInFlight) return
@@ -600,10 +787,17 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
   }
   clearPollTimer()
   abortActive()
-  update({ startupOutcome: 'checking', startupRecovery: null, restoreReady: false, bootId: null, statusUnavailable: false, reconciling: false, error: null })
+  commitState({
+    startupOutcome: 'checking',
+    startupRecovery: null,
+    restoreReady: false,
+    bootId: null,
+    statusUnavailable: false,
+    reconciling: false,
+    error: null
+  })
 
   const stored = safeReadStoredOp()
-  const storedOp = stored ? rehydrateStoredOp(stored) : null
   const httpDeadline = now() + STARTUP_HTTP_DEADLINE_MS
   const backoffs = [500, 1000]
   let httpResult: RestoreStatusResult | null = null
@@ -615,7 +809,10 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
       break
     }
     httpResult = await fetchStatusBounded(undefined, gen, Math.min(remaining, STARTUP_HTTP_ATTEMPT_TIMEOUT_MS))
-    if (isStale(gen) || httpResult === null) { abortStartupStale(); return }
+    if (isStale(gen) || httpResult === null) {
+      abortStartupStale()
+      return
+    }
     if (httpResult.kind !== 'unreachable') break
     const wait = backoffs[Math.min(attempt, backoffs.length - 1)]
     attempt += 1
@@ -623,11 +820,18 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     if (sleepMs <= 0) break
     await cancellableSleep(sleepMs)
   }
-  if (isStale(gen)) { abortStartupStale(); return }
+  if (isStale(gen)) {
+    abortStartupStale()
+    return
+  }
   if (httpResult === null) httpResult = { kind: 'unreachable' }
 
   let byIdResult: RestoreStatusResult | undefined
-  let ipcResult: { kind: 'startup_recovery'; payload: StartupRecoveryPayload } | { kind: 'status'; status: RestoreStatusRead } | { kind: 'unavailable' } | undefined
+  let ipcResult:
+    | { kind: 'startup_recovery'; payload: StartupRecoveryPayload }
+    | { kind: 'status'; status: RestoreStatusRead }
+    | { kind: 'unavailable' }
+    | undefined
 
   // If no-id says none and we have stored op, do by-id HTTP lookup bounded by remaining HTTP startup deadline.
   if (httpResult.kind === 'none' && stored) {
@@ -648,7 +852,7 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     }
   }
 
-  if (httpResult.kind === 'unreachable' && isNativeMode()) {
+  if (httpResult.kind === 'unreachable' && desktopAdapter.isNative()) {
     const ipcDeadline = now() + STARTUP_IPC_DEADLINE_MS
     const startupRecovery = await readDesktopStartupRecovery(ipcDeadline)
     if (isStale(gen)) {
@@ -675,51 +879,29 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     return
   }
 
-  if (resolution.clearSessionStorage) {
-    safeClearStoredOp()
-  } else if (resolution.operation !== null) {
-    // F2: persist every adopted startup operation (no-ID found, by-ID found, recovery, etc.)
-    safeWriteStoredOp(resolution.operation, resolution.bootId)
-  }
-
   if (startupCheckGen === gen) startupCheckInFlight = false
-  publish({
-    operation: resolution.operation,
-    unresolved: isUnresolved(resolution.operation),
-    reconciling: resolution.shouldReconcileById,
-    statusUnavailable: false,
-    startupOutcome: resolution.startupOutcome,
-    startupRecovery: resolution.startupRecovery,
-    restoreReady: resolution.restoreReady,
-    bootId: resolution.bootId,
-    error: resolution.operation?.state === 'failed' ? 'restore-failed' : null
-  })
-
-  if (resolution.shouldReconcileById && resolution.operation) {
-    void reconcileById(resolution.operation.operationId, gen)
-  } else if (resolution.operation && isActive(resolution.operation)) {
-    schedulePoll(POLL_INTERVAL_MS)
-  }
+  applyResolution(resolution, gen, stored)
 }
 
 export async function retryReadOnlyStatus(): Promise<void> {
+  // A4: reject concurrent Retry at controller level instead of relying only on UI disabling.
+  if (startupCheckInFlight || snapshot.reconciling) return
   const op = snapshot.operation
-  if (snapshot.startupOutcome === 'blocked' && snapshot.startupRecovery === null) {
+  // A3: route blocked startup, idle retry, and exhausted outcome-unknown through full no-ID + by-ID resolution.
+  if (
+    (snapshot.startupOutcome === 'blocked' && snapshot.startupRecovery === null) ||
+    !op ||
+    op.state === 'outcome-unknown'
+  ) {
     startupChecked = false
     startupCheckInFlight = false
     await checkOnStartup({ allowExistingOperation: true })
     return
   }
-  if (!op) {
-    startupChecked = false
-    startupCheckInFlight = false
-    await checkOnStartup()
-    return
-  }
   const gen = nextGeneration()
   clearPollTimer()
   abortActive()
-  update({ reconciling: true, statusUnavailable: false, error: null })
+  commitState({ reconciling: true, statusUnavailable: false, error: null })
   void reconcileById(op.operationId, gen)
 }
 
@@ -737,7 +919,11 @@ export interface RestoreOperationController {
   retryReadOnlyStatus: () => Promise<void>
 }
 
-export function __resetRestoreOperationForTests(adapter?: { timer?: TimerAdapter; now?: () => number }): void {
+export function __resetRestoreOperationForTests(adapter?: {
+  timer?: TimerAdapter
+  now?: () => number
+  desktop?: Partial<DesktopBridgeAdapter>
+}): void {
   clearPollTimer()
   abortActive()
   generation += 1
@@ -745,15 +931,14 @@ export function __resetRestoreOperationForTests(adapter?: { timer?: TimerAdapter
   snapshot = INITIAL
   startupChecked = false
   startupCheckInFlight = false
+  startupCheckGen = 0
   backendStopUnlisten = null
   backendStopListenPromise = null
   timerAdapter = adapter?.timer ?? defaultTimerAdapter
   now = adapter?.now ?? nowMs
-}
-
-export function __setRestoreOperationTestAdapter(adapter: { timer?: TimerAdapter; now?: () => number }): void {
-  if (adapter.timer) timerAdapter = adapter.timer
-  if (adapter.now) now = adapter.now
+  desktopAdapter = adapter?.desktop
+    ? { ...defaultDesktopAdapter, ...adapter.desktop }
+    : defaultDesktopAdapter
 }
 
 export function __setRestoreStartupReadyForTests(bootId = 'test-boot'): void {
@@ -771,7 +956,17 @@ export function useRestoreOperation(): RestoreOperationController {
 
   const start = useCallback(async (filename: string, token: string): Promise<string | null> => {
     const current = snapshot
-    if (current.startupOutcome !== 'ready' || current.statusUnavailable || !current.restoreReady) {
+    if (
+      startupCheckInFlight ||
+      current.startupOutcome !== 'ready' ||
+      current.statusUnavailable
+    ) {
+      return 'restore-not-ready'
+    }
+    if (current.operation?.state === 'outcome-unknown') {
+      return 'restore-in-progress'
+    }
+    if (current.reconciling || !current.restoreReady) {
       return 'restore-not-ready'
     }
     if (current.operation !== null && !isRecoverableOpenFailed(current.operation, current.restoreReady)) {
@@ -785,14 +980,16 @@ export function useRestoreOperation(): RestoreOperationController {
 
     // Synchronous pre-POST overwrite with OutcomeUnknownOperation + current bootId.
     const pending = makeOutcomeUnknown(operationId, null)
-    safeWriteStoredOp(pending, snapshot.bootId)
-    publishOperation(pending, {
+    const startBootId = snapshot.bootId
+    safeWriteStoredOp(pending, startBootId)
+    commitState({
+      operation: pending,
       reconciling: false,
       statusUnavailable: false,
       startupOutcome: 'ready',
       startupRecovery: null,
-      restoreReady: snapshot.restoreReady,
-      bootId: snapshot.bootId,
+      restoreReady: false,
+      bootId: startBootId,
       error: null
     })
 
@@ -810,59 +1007,55 @@ export function useRestoreOperation(): RestoreOperationController {
         updatedAt: null,
         detail: null
       }
-      safeWriteStoredOp(op, snapshot.bootId)
       adoptAuthoritative(op, gen)
       return null
     }
 
     if (result.ok === false && 'duplicate' in result && result.duplicate) {
       const unknown = makeOutcomeUnknown(operationId, 'duplicate-operation')
-      safeWriteStoredOp(unknown, snapshot.bootId)
-      publishOperation(unknown, { reconciling: true, statusUnavailable: false, error: null, startupOutcome: 'ready' })
+      safeWriteStoredOp(unknown, startBootId)
+      commitState({
+        operation: unknown,
+        reconciling: true,
+        statusUnavailable: false,
+        startupOutcome: 'ready',
+        error: null
+      })
       void reconcileById(operationId, gen)
       return 'duplicate-operation'
     }
 
     if (result.ok === false && 'definite' in result && result.definite) {
       safeClearStoredOp()
+      const refreshGen = nextGeneration()
       // F5: hold restoreReady false until the read-only refresh confirms readiness.
-      publishOperation(null, { reconciling: false, statusUnavailable: false, restoreReady: false, error: result.reason.kind, startupOutcome: snapshot.startupOutcome })
-      // Read-only status refresh routed through resolveStartupState() (no POST retry).
+      commitState({
+        operation: null,
+        reconciling: false,
+        statusUnavailable: false,
+        restoreReady: false,
+        error: result.reason.kind
+      })
+      // Read-only status refresh routed through resolveStartupState() + applyResolution().
       void (async () => {
-        const refreshGen = nextGeneration()
         const status = await fetchStatusBounded(undefined, refreshGen, STATUS_TIMEOUT_MS)
         if (isStale(refreshGen) || !status) return
-        const resolution = resolveStartupState(status, safeReadStoredOp())
-        if (isStale(refreshGen)) return
-        if (resolution.clearSessionStorage) {
-          safeClearStoredOp()
-        } else if (resolution.operation !== null) {
-          safeWriteStoredOp(resolution.operation, resolution.bootId)
-        }
-        publish({
-          operation: resolution.operation,
-          unresolved: isUnresolved(resolution.operation),
-          reconciling: resolution.shouldReconcileById,
-          statusUnavailable: false,
-          startupOutcome: resolution.startupOutcome,
-          startupRecovery: resolution.startupRecovery,
-          restoreReady: resolution.restoreReady,
-          bootId: resolution.bootId,
-          error: resolution.operation?.state === 'failed' ? 'restore-failed' : null
-        })
-        if (resolution.shouldReconcileById && resolution.operation) {
-          void reconcileById(resolution.operation.operationId, refreshGen)
-        } else if (resolution.operation && isActive(resolution.operation)) {
-          schedulePoll(POLL_INTERVAL_MS)
-        }
+        const resolution = resolveStartupState(status, null)
+        applyResolution(resolution, refreshGen, null, { fallbackError: result.reason.kind })
       })()
       return result.reason.kind
     }
 
     // outcomeUnknown (network/timeout/ambiguous 202/503/5xx/invalid/mismatched duplicate id)
     const unknown = makeOutcomeUnknown(operationId, ('detail' in result ? result.detail : null) ?? result.reason.kind)
-    safeWriteStoredOp(unknown, snapshot.bootId)
-    publishOperation(unknown, { reconciling: true, statusUnavailable: false, error: null, startupOutcome: 'ready' })
+    safeWriteStoredOp(unknown, startBootId)
+    commitState({
+      operation: unknown,
+      reconciling: true,
+      statusUnavailable: false,
+      startupOutcome: 'ready',
+      error: null
+    })
     void reconcileById(operationId, gen)
     return null
   }, [])
@@ -881,5 +1074,3 @@ export function useRestoreOperation(): RestoreOperationController {
     retryReadOnlyStatus
   }
 }
-
-
