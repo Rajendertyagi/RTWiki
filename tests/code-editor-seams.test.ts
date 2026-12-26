@@ -132,6 +132,8 @@ describe('CodeEditor extraExtensions seam', () => {
   })
 
   it('activates a passed extension and reconfigures it in place on identity change', async () => {
+    // Real CodeMirror + React mount/rerender in jsdom can exceed Bun's 5s
+    // default on slower Windows CI runners; the behavior below is unchanged.
     const { EditorView } = await import('@codemirror/view')
     const wrapping = [EditorView.lineWrapping]
     const mounted = await mount({ extraExtensions: wrapping })
@@ -155,7 +157,7 @@ describe('CodeEditor extraExtensions seam', () => {
     } finally {
       mounted.cleanup()
     }
-  })
+  }, 15000)
 })
 
 describe('CodeEditor extraKeys seam', () => {
