@@ -111,7 +111,10 @@ export function RestoreStatusBanner(props: RestoreStatusBannerProps): JSX.Elemen
 
   if (!operation) return null
 
-  if (statusUnavailable && (operation.state === 'starting' || operation.state === 'running')) {
+  if (
+    statusUnavailable &&
+    (operation.state === 'starting' || operation.state === 'running' || operation.state === 'failed')
+  ) {
     return (
       <Alert color="orange" data-testid="restore-status-unavailable">
         <Stack gap="xs">

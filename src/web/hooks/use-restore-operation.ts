@@ -107,6 +107,7 @@ let cancelSleep: (() => void) | null = null
 let activeAbort: AbortController | null = null
 let startupChecked = false
 let startupCheckInFlight = false
+let startupCheckGen = 0
 let backendStopUnlisten: (() => void) | null = null
 let backendStopListenPromise: Promise<void> | null = null
 
@@ -280,9 +281,9 @@ function publishOperation(
     reconciling: patch.reconciling ?? snapshot.reconciling,
     statusUnavailable: patch.statusUnavailable ?? snapshot.statusUnavailable,
     startupOutcome: patch.startupOutcome ?? snapshot.startupOutcome,
-    startupRecovery: patch.startupRecovery ?? snapshot.startupRecovery,
+    startupRecovery: 'startupRecovery' in patch ? patch.startupRecovery ?? null : snapshot.startupRecovery,
     restoreReady: patch.restoreReady ?? snapshot.restoreReady,
-    bootId: patch.bootId ?? snapshot.bootId,
+    bootId: 'bootId' in patch ? patch.bootId ?? null : snapshot.bootId,
     error: patch.error ?? null
   })
 }
@@ -306,7 +307,7 @@ async function ensureBackendStopListener(): Promise<void> {
       // ignore
     } finally {
       backendStopListenPromise = null
-      if (listeners.size > 0 && !backendStopUnlisten) {
+      if (epoch !== listenerEpoch && listeners.size > 0 && !backendStopUnlisten) {
         void ensureBackendStopListener()
       }
     }
@@ -577,10 +578,11 @@ async function onBackendStopped(): Promise<void> {
     adoptAuthoritative(status.operation, gen)
     return
   }
-  if (status && status.kind === 'not_found') {
-    update({ restoreReady: status.restoreReady })
-  }
-  // unavailable/invalid -> keep current op, restoreReady false already set
+  publishOperation(snapshot.operation, {
+    reconciling: false,
+    statusUnavailable: true,
+    restoreReady: status?.kind === 'not_found' ? status.restoreReady : false
+  })
 }
 
 
@@ -589,11 +591,13 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
   if (!options?.allowExistingOperation && snapshot.operation !== null) return
   startupCheckInFlight = true
   startupChecked = true
+  const gen = nextGeneration()
+  startupCheckGen = gen
   const abortStartupStale = (): void => {
+    if (startupCheckGen !== gen) return
     startupCheckInFlight = false
     startupChecked = false
   }
-  const gen = nextGeneration()
   clearPollTimer()
   abortActive()
   update({ startupOutcome: 'checking', startupRecovery: null, restoreReady: false, bootId: null, statusUnavailable: false, reconciling: false, error: null })
@@ -617,12 +621,7 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     attempt += 1
     const sleepMs = Math.min(wait, Math.max(0, httpDeadline - now()))
     if (sleepMs <= 0) break
-    await new Promise<void>((resolve) => {
-      pollTimer = timerAdapter.setTimeout(() => {
-        pollTimer = null
-        resolve()
-      }, sleepMs)
-    })
+    await cancellableSleep(sleepMs)
   }
   if (isStale(gen)) { abortStartupStale(); return }
   if (httpResult === null) httpResult = { kind: 'unreachable' }
@@ -683,7 +682,7 @@ async function checkOnStartup(options?: { allowExistingOperation?: boolean }): P
     safeWriteStoredOp(resolution.operation, resolution.bootId)
   }
 
-  startupCheckInFlight = false
+  if (startupCheckGen === gen) startupCheckInFlight = false
   publish({
     operation: resolution.operation,
     unresolved: isUnresolved(resolution.operation),
