@@ -191,32 +191,50 @@ fn loopback_stopped_or_recovering_tracks_owned_backend_state() {
 }
 
 #[tokio::test]
-async fn latch_last_terminal_restore_captures_completed_status_on_stop_server() {
+async fn latch_last_terminal_restore_captures_stop_server_outcomes_without_global_mutation() {
   use crate::core::shutdown_intent::ShutdownAction;
   use crate::features::backup::restore_service::{
-    JournalWorkerState, RestoreOperationStatus, RestoreStage, RestoreStatusRead,
+    JournalWorkerState, RestoreOperationWireStatus, RestoreStage, RestoreStatusRead,
   };
 
-  crate::features::backup::restore_service::record_completed_status(RestoreOperationStatus {
+  let recoverable_failed = RestoreOperationWireStatus {
+    operation_id: "op-open-failed".to_string(),
+    stage: RestoreStage::Failed,
+    state: "failed",
+    candidate_filename: Some("backup.sqlite".to_string()),
+    pre_restore_filename: None,
+    worker_state: JournalWorkerState::Reopened,
+    updated_at: None,
+    detail: Some("rollback succeeded".to_string()),
+  };
+  let succeeded = RestoreOperationWireStatus {
     operation_id: "op-stop-server-latch".to_string(),
     stage: RestoreStage::Succeeded,
+    state: "succeeded",
     candidate_filename: Some("backup.sqlite".to_string()),
     pre_restore_filename: Some("rtwiki.sqlite.pre-restore".to_string()),
     worker_state: JournalWorkerState::Closed,
     updated_at: Some("2026-12-26T00:00:00.000Z".to_string()),
     detail: None,
-    settlement: None,
-  });
+  };
 
   let state = shell_state();
   state.backend.publish(BackendEntry::Stopped);
 
   // Non-StopServer actions must not latch.
-  super::latch_last_terminal_restore_for_state(&state, ShutdownAction::Quit);
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::Quit, || Some(succeeded.clone()));
   assert!(state.last_terminal_restore.lock().unwrap().is_none());
 
-  // StopServer latches synchronously from the completed cache.
-  super::latch_last_terminal_restore_for_state(&state, ShutdownAction::StopServer);
+  // Recoverable open/reopened failures do not trigger StopServer and must not be latched.
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, || {
+    Some(recoverable_failed)
+  });
+  assert!(state.last_terminal_restore.lock().unwrap().is_none());
+
+  // StopServer latches synchronously for terminal stop-server outcomes.
+  super::latch_last_terminal_restore_with(&state, ShutdownAction::StopServer, || {
+    Some(succeeded.clone())
+  });
   let latched = state
     .last_terminal_restore
     .lock()
@@ -241,6 +259,48 @@ async fn latch_last_terminal_restore_captures_completed_status_on_stop_server() 
       other => panic!("expected Found, got {other:?}"),
     }
   }
+}
+
+#[test]
+fn restore_status_read_serializes_kind_tag_and_camel_case_fields() {
+  use crate::features::backup::restore_service::{
+    JournalWorkerState, RestoreOperationWireStatus, RestoreStage, RestoreStatusRead,
+  };
+
+  let found = serde_json::to_value(RestoreStatusRead::Found {
+    operation: RestoreOperationWireStatus {
+      operation_id: "op-wire".to_string(),
+      stage: RestoreStage::NeedsRecovery,
+      state: "needs_recovery",
+      candidate_filename: None,
+      pre_restore_filename: Some("rtwiki.pre-restore".to_string()),
+      worker_state: JournalWorkerState::Closed,
+      updated_at: None,
+      detail: Some("recovery required".to_string()),
+    },
+    restore_ready: false,
+  })
+  .expect("serialize found");
+  assert_eq!(found["kind"], "found");
+  assert_eq!(found["restoreReady"], false);
+  assert_eq!(found["operation"]["operationId"], "op-wire");
+  assert_eq!(found["operation"]["stage"], "needs_recovery");
+  assert_eq!(found["operation"]["state"], "needs_recovery");
+  assert_eq!(found["operation"]["workerState"], "closed");
+
+  let not_found = serde_json::to_value(RestoreStatusRead::NotFound {
+    restore_ready: true,
+  })
+  .expect("serialize");
+  assert_eq!(not_found["kind"], "not_found");
+  assert_eq!(not_found["restoreReady"], true);
+
+  let unavailable = serde_json::to_value(RestoreStatusRead::Unavailable {
+    detail: "busy".to_string(),
+  })
+  .expect("serialize");
+  assert_eq!(unavailable["kind"], "unavailable");
+  assert_eq!(unavailable["detail"], "busy");
 }
 
 #[test]

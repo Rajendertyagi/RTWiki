@@ -2,7 +2,8 @@ use super::lifecycle::quit_app;
 use super::state::{BackendEntry, ShellState, StartupRecoveryKind, StartupRecoveryPayload};
 use super::window::main_window;
 use crate::features::backup::restore_service::{
-  admission_restore_ready, latest_completed_restore_status, read_restore_status_bounded,
+  admission_restore_ready, assess_restore_leftovers, latest_completed_restore_status,
+  read_restore_status_bounded, JournalWorkerState, RestoreOperationWireStatus, RestoreStage,
   RestoreStatusRead,
 };
 use crate::shell::backend::LISTENER_DRAIN_TIMEOUT;
@@ -146,22 +147,46 @@ pub(crate) fn startup_recovery_payload_from_error(
     }
     _ => StartupRecoveryKind::StartupFailed,
   };
+  let preserved_filename = if matches!(
+    error,
+    crate::shell::backend::BackendError::InterruptedRestore(_)
+  ) {
+    assess_restore_leftovers(data_dir)
+      .and_then(|leftover| leftover.pre_restore().last().cloned())
+      .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+  } else {
+    None
+  };
   StartupRecoveryPayload {
     kind,
     detail,
     data_dir: data_dir.display().to_string(),
-    preserved_filename: None,
+    preserved_filename,
   }
 }
 
-pub(crate) fn latch_last_terminal_restore_for_state(
+fn is_stop_server_terminal_restore(operation: &RestoreOperationWireStatus) -> bool {
+  match operation.stage {
+    RestoreStage::Succeeded | RestoreStage::NeedsRecovery => true,
+    RestoreStage::Failed => !matches!(
+      operation.worker_state,
+      JournalWorkerState::Open | JournalWorkerState::Reopened
+    ),
+    _ => false,
+  }
+}
+
+pub(crate) fn latch_last_terminal_restore_with<F>(
   state: &ShellState,
   action: crate::core::shutdown_intent::ShutdownAction,
-) {
+  lookup: F,
+) where
+  F: FnOnce() -> Option<RestoreOperationWireStatus>,
+{
   if action != crate::core::shutdown_intent::ShutdownAction::StopServer {
     return;
   }
-  if let Some(operation) = latest_completed_restore_status() {
+  if let Some(operation) = lookup().filter(is_stop_server_terminal_restore) {
     let mut latched = state
       .last_terminal_restore
       .lock()
@@ -177,7 +202,7 @@ pub(crate) fn latch_last_terminal_restore(
   let Some(state) = app.try_state::<ShellState>() else {
     return;
   };
-  latch_last_terminal_restore_for_state(state.inner(), action);
+  latch_last_terminal_restore_with(state.inner(), action, latest_completed_restore_status);
 }
 
 /// Restarts the backend this shell owns on a new port. The frontend calls this
@@ -232,6 +257,12 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
         if let Ok(mut guard) = state.port.lock() {
           *guard = bound;
         }
+        if let Ok(mut payload) = state.startup_recovery_payload.lock() {
+          *payload = None;
+        }
+        if let Ok(mut latched) = state.last_terminal_restore.lock() {
+          *latched = None;
+        }
       }
       // Reload the WebView on the new origin. The frontend also navigates
       // after its own health check; doing it here covers a frontend that did
@@ -248,14 +279,6 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
             "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err}). Reload the window or reopen RTWiki."
           )
         })?;
-      }
-      if let Some(state) = app.try_state::<ShellState>() {
-        if let Ok(mut payload) = state.startup_recovery_payload.lock() {
-          *payload = None;
-        }
-        if let Ok(mut latched) = state.last_terminal_restore.lock() {
-          *latched = None;
-        }
       }
       Ok(())
     }

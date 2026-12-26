@@ -147,6 +147,7 @@
                   'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
                   [['Operation', op.operationId], ['Stage', op.stage], ['Worker state', op.workerState]]
                 );
+                return;
               }
             } else if (status.kind === 'unavailable') {
               showPanel(
@@ -155,10 +156,22 @@
                 'Quit RTWiki before opening it again.',
                 []
               );
+              return;
             }
+            showPanel(
+              'RTWiki has stopped',
+              'The RTWiki server is no longer running.',
+              'Quit RTWiki before opening it again.',
+              []
+            );
           })
           .catch(function () {
-            // Keep the starting spinner when no recovery/terminal status is available.
+            showPanel(
+              'RTWiki has stopped',
+              'The RTWiki server is no longer running.',
+              'Quit RTWiki before opening it again.',
+              []
+            );
           });
       })();
     </script>

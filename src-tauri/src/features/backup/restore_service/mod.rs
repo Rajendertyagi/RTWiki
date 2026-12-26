@@ -81,8 +81,6 @@ pub use native::{
 };
 #[cfg(test)]
 pub use native::{spawn_native_restore_for_operation, start_native_restore_operation};
-#[cfg(test)]
-pub(crate) use operation::record_completed_status;
 pub use operation::{
   accept_restore_operation, admission_restore_ready, disable_restores, finish_restore_operation,
   latest_completed_restore_status, ledger_restore_status, live_restore_status,
