@@ -80,7 +80,11 @@ pub struct RestoreRequest {
 fn restore_preflight_refusal(status: StatusCode, kind: &str, message: &str) -> Response {
   (
     status,
-    Json(json!({"ok": false, "reason": {"kind": kind, "message": message}})),
+    Json(json!({
+      "ok": false,
+      "error": message,
+      "reason": {"kind": kind, "message": message}
+    })),
   )
     .into_response()
 }

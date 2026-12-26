@@ -57,5 +57,12 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
     true,
     "POST /api/backup/restore (Phase 8)",
   );
-  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
+  assert_eq!(
+    json_body(&res),
+    json!({
+      "ok": false,
+      "error": "Invalid shutdown token",
+      "reason": { "kind": "invalid-shutdown-token", "message": "Invalid shutdown token" }
+    })
+  );
 }
