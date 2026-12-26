@@ -268,3 +268,203 @@ async fn cached_completed_does_not_mask_durable_ledger_and_unreadable_forces_rea
     other => panic!("expected Found, got {other:?}"),
   }
 }
+
+#[test]
+fn completed_cache_replaces_existing_entry_and_returns_newest() {
+  let id = format!("op-dup-{}", uuid::Uuid::new_v4());
+  super::registry::record_completed_status(RestoreOperationStatus {
+    operation_id: id.clone(),
+    stage: RestoreStage::NeedsRecovery,
+    candidate_filename: None,
+    pre_restore_filename: None,
+    worker_state: JournalWorkerState::Unknown,
+    updated_at: Some("2026-01-01T00:00:00.000Z".into()),
+    detail: Some("old".into()),
+    settlement: None,
+  });
+  super::registry::record_completed_status(RestoreOperationStatus {
+    operation_id: id.clone(),
+    stage: RestoreStage::Failed,
+    candidate_filename: None,
+    pre_restore_filename: None,
+    worker_state: JournalWorkerState::Reopened,
+    updated_at: Some("2026-01-01T00:00:05.000Z".into()),
+    detail: Some("newest".into()),
+    settlement: None,
+  });
+  let status = super::registry::live_restore_status(Some(&id)).expect("completed status");
+  assert_eq!(status.stage, RestoreStage::Failed);
+  assert_eq!(status.worker_state, JournalWorkerState::Reopened);
+  assert_eq!(status.detail.as_deref(), Some("newest"));
+}
+
+#[tokio::test]
+async fn try_begin_blocking_blocks_shutdown_and_rejects_concurrent_callers() {
+  let gate = super::super::gate::RestoreGate::default();
+  let guard = gate.try_begin_blocking().expect("initial blocking guard");
+  assert_eq!(gate.blocking_active(), 1);
+
+  let shutdown_gate = gate.clone();
+  let shutdown_task = tokio::spawn(async move {
+    let barrier = shutdown_gate
+      .begin_shutdown(Duration::from_secs(2))
+      .await
+      .expect("begin shutdown");
+    drop(barrier);
+  });
+
+  // Wait until begin_shutdown closes admission under GateState.
+  for _ in 0..50 {
+    if gate.admission() == super::super::gate::RestoreAdmission::Stopped {
+      break;
+    }
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+  assert_eq!(
+    gate.admission(),
+    super::super::gate::RestoreAdmission::Stopped
+  );
+  // Concurrent registration must fail while shutdown is waiting on the held guard.
+  assert!(gate.try_begin_blocking().is_none());
+  assert!(!shutdown_task.is_finished());
+
+  // Releasing the guard lets begin_shutdown finish cleanly.
+  drop(guard);
+  shutdown_task.await.expect("shutdown completes");
+  assert_eq!(gate.blocking_active(), 0);
+}
+
+#[tokio::test]
+async fn timed_out_status_read_retains_semaphore_and_blocking_guard_until_finished() {
+  let _gate_guard = GLOBAL_GATE_TEST_LOCK.lock().await;
+  let dir = TempDir::new("status-timeout");
+  let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+  let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+  super::registry::install_status_read_test_hook(Box::new(move || {
+    let _ = entered_tx.send(());
+    let _ = release_rx.recv();
+  }));
+
+  let gate = super::super::gate::restore_gate();
+  let baseline_blocking = gate.blocking_active();
+  let result = super::registry::read_restore_status_bounded_with_timeout(
+    dir.path(),
+    None,
+    || true,
+    None,
+    Duration::from_millis(40),
+  )
+  .await;
+  assert!(matches!(result, RestoreStatusRead::Unavailable { .. }));
+  entered_rx
+    .recv_timeout(Duration::from_secs(1))
+    .expect("blocking task entered");
+
+  // Both the single-flight semaphore permit and RestoreBlockingGuard stay held.
+  assert!(super::registry::status_read_semaphore_is_busy());
+  assert!(gate.blocking_active() > baseline_blocking);
+
+  // Unblock the task and verify both resources release cleanly.
+  release_tx.send(()).expect("release blocking read");
+  for _ in 0..50 {
+    if !super::registry::status_read_semaphore_is_busy()
+      && gate.blocking_active() == baseline_blocking
+    {
+      break;
+    }
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
+  assert!(!super::registry::status_read_semaphore_is_busy());
+  assert_eq!(gate.blocking_active(), baseline_blocking);
+}
+
+#[tokio::test]
+async fn durable_failed_status_preserves_same_process_worker_state_without_masking_stage() {
+  let _gate_guard = GLOBAL_GATE_TEST_LOCK.lock().await;
+  let dir = TempDir::new("status-worker-state");
+  let same_proc_id = format!("op-failed-same-{}", uuid::Uuid::new_v4());
+  let restart_id = format!("op-failed-restart-{}", uuid::Uuid::new_v4());
+
+  let ledger = super::super::ledger::ControlLedger::open(dir.path()).unwrap();
+  for id in [&same_proc_id, &restart_id] {
+    let mut rec = super::super::ledger::RestoreOperationRecord::accepted(
+      id.clone(),
+      "orig".into(),
+      "restored".into(),
+      Some("rtwiki-backup-daily.sqlite".into()),
+      Some("rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite".into()),
+      "2026-01-01T00:00:00.000Z",
+    );
+    rec.stage = super::super::ledger::LedgerStage::Failed;
+    rec.detail = Some("swap failed".into());
+    rec.updated_at = "2026-01-01T00:00:01.000Z".into();
+    ledger.record_accepted(&rec).unwrap();
+  }
+
+  super::registry::record_completed_status(RestoreOperationStatus {
+    operation_id: same_proc_id.clone(),
+    stage: RestoreStage::Failed,
+    candidate_filename: Some("rtwiki-backup-daily.sqlite".into()),
+    pre_restore_filename: None,
+    worker_state: JournalWorkerState::Reopened,
+    updated_at: Some("2026-01-01T00:00:01.000Z".into()),
+    detail: Some("swap failed".into()),
+    settlement: None,
+  });
+
+  let same_proc =
+    super::registry::read_restore_status_bounded(dir.path(), Some(&same_proc_id), || true, None)
+      .await;
+  match same_proc {
+    RestoreStatusRead::Found {
+      operation,
+      restore_ready,
+    } => {
+      assert_eq!(operation.stage, RestoreStage::Failed);
+      assert_eq!(operation.worker_state, JournalWorkerState::Reopened);
+      assert!(restore_ready);
+    }
+    other => panic!("expected Found, got {other:?}"),
+  }
+
+  let after_restart =
+    super::registry::read_restore_status_bounded(dir.path(), Some(&restart_id), || true, None)
+      .await;
+  match after_restart {
+    RestoreStatusRead::Found {
+      operation,
+      restore_ready,
+    } => {
+      assert_eq!(operation.stage, RestoreStage::Failed);
+      assert_eq!(operation.worker_state, JournalWorkerState::Unknown);
+      assert!(restore_ready);
+    }
+    other => panic!("expected Found, got {other:?}"),
+  }
+}
+
+#[tokio::test]
+async fn admission_restore_ready_flips_false_when_ledger_write_failure_is_latched() {
+  let _gate_guard = GLOBAL_GATE_TEST_LOCK.lock().await;
+  let dir = TempDir::new("latched-write-ready");
+  let db = crate::core::db::DbWorker::start_blocking(
+    dir.path().join("rtwiki.sqlite"),
+    dir.path().join("attachments"),
+    crate::core::logging::create_console_logger(),
+  )
+  .expect("db worker");
+  assert!(super::registry::admission_restore_ready(
+    dir.path(),
+    &db,
+    false
+  ));
+  let ledger_path = super::super::ledger::control_ledger_path(dir.path());
+  super::super::ledger::latch_write_failure_for_test(&ledger_path, "disk full");
+  assert!(!super::registry::admission_restore_ready(
+    dir.path(),
+    &db,
+    false
+  ));
+  db.begin_shutdown();
+}

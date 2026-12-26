@@ -2,9 +2,8 @@ use super::*;
 use axum::http::Method;
 
 use rtwiki_lib::features::backup::restore_service::{
-  control_ledger_path, disable_restores, latch_write_failure_for_test, read_restore_status_bounded,
-  restore_gate, ControlLedger, LedgerStage, RestoreOperationRecord, RestoreOperationStatus,
-  RestoreStage, RestoreStatusRead,
+  disable_restores, read_restore_status_bounded, restore_gate, ControlLedger, LedgerStage,
+  RestoreOperationRecord, RestoreOperationStatus, RestoreStage, RestoreStatusRead,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -142,6 +141,12 @@ async fn status_by_id_returns_durable_terminal_records_and_unknown_404() {
   assert_eq!(missing.json()["error"], "Unknown restore operation");
   assert!(missing.json()["bootId"].is_string());
   assert_eq!(missing.json()["restoreReady"], true);
+
+  let empty_id = get_status(&fx, Some("")).await;
+  assert_eq!(empty_id.status, StatusCode::NOT_FOUND);
+  assert_eq!(empty_id.json()["error"], "Unknown restore operation");
+  assert!(empty_id.json()["bootId"].is_string());
+  assert_eq!(empty_id.json()["restoreReady"], false);
 }
 
 #[tokio::test]
@@ -192,20 +197,6 @@ async fn restore_ready_false_for_unresolved_history_failure_latched_write_and_cl
   assert_eq!(res2.status, StatusCode::OK);
   assert_eq!(res2.json()["restoreReady"], false);
 
-  let fx3 = make_fixture();
-  let settled3 = seed_terminal_record(
-    &fx3.state.config.data_dir,
-    LedgerStage::Failed,
-    Some("failed"),
-  );
-  let before3 = get_status(&fx3, Some(&settled3.operation_id)).await;
-  assert_eq!(before3.json()["restoreReady"], true);
-  let ledger_path = control_ledger_path(&fx3.state.config.data_dir);
-  latch_write_failure_for_test(&ledger_path, "latched");
-  let res3 = get_status(&fx3, Some(&settled3.operation_id)).await;
-  assert_eq!(res3.status, StatusCode::OK);
-  assert_eq!(res3.json()["restoreReady"], false);
-
   let fx4 = make_fixture();
   fx4.worker.begin_shutdown();
   let res4 = get_status(&fx4, None).await;
@@ -246,8 +237,10 @@ async fn fallback_terminal_match_returns_latched_status() {
       restore_ready,
     } => {
       assert_eq!(operation.operation_id, "op-term");
-
-      assert!(restore_ready);
+      assert!(
+        !restore_ready,
+        "terminal latch must force restoreReady false"
+      );
     }
     other => panic!("expected Found, got {other:?}"),
   }

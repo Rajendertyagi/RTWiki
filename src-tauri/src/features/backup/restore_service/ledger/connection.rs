@@ -27,8 +27,8 @@ pub(crate) fn latched_write_failure(path: &Path) -> Option<String> {
 }
 
 /// Test-only fault injection: latches a ledger write failure for `path`.
-#[doc(hidden)]
-pub fn latch_write_failure_for_test(path: &Path, detail: &str) {
+#[cfg(test)]
+pub(crate) fn latch_write_failure_for_test(path: &Path, detail: &str) {
   latch_write_failure(path, detail);
 }
 

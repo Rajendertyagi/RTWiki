@@ -528,7 +528,7 @@ async fn get_restore_status(State(state): State<Arc<AppState>>, req: Request<Bod
   if data_dir_unavailable(&state) {
     return unavailable();
   }
-  let requested = query_first(req.uri().query(), "operationId").filter(|id| !id.is_empty());
+  let requested = query_first(req.uri().query(), "operationId");
   let state_for_ready = state.clone();
   let read = read_restore_status_bounded(
     &state.config.data_dir,

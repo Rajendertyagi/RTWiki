@@ -41,6 +41,9 @@ impl Registry {
   }
 
   pub(super) fn push_completed(&mut self, status: RestoreOperationStatus) {
+    self
+      .completed
+      .retain(|existing| existing.operation_id != status.operation_id);
     self.completed.push_back(status);
     while self.completed.len() > RETAINED_OPERATIONS {
       self.completed.pop_front();
@@ -91,6 +94,7 @@ pub fn live_restore_status(requested_id: Option<&str>) -> Option<RestoreOperatio
   lock_registry()
     .completed
     .iter()
+    .rev()
     .find(|status| status.operation_id == requested_id)
     .cloned()
 }
@@ -164,8 +168,24 @@ fn matching_completed(requested_id: Option<&str>) -> Option<RestoreOperationStat
   registry
     .completed
     .iter()
+    .rev()
     .find(|op| op.operation_id == requested_id)
     .cloned()
+}
+
+#[cfg(test)]
+static STATUS_READ_TEST_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn install_status_read_test_hook(hook: Box<dyn FnOnce() + Send>) {
+  *STATUS_READ_TEST_HOOK
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+}
+
+#[cfg(test)]
+pub(super) fn status_read_semaphore_is_busy() -> bool {
+  status_read_semaphore().try_acquire_owned().is_err()
 }
 
 pub async fn read_restore_status_bounded<F>(
@@ -173,6 +193,26 @@ pub async fn read_restore_status_bounded<F>(
   requested_id: Option<&str>,
   compute_restore_ready: F,
   fallback_terminal: Option<RestoreOperationWireStatus>,
+) -> RestoreStatusRead
+where
+  F: FnOnce() -> bool,
+{
+  read_restore_status_bounded_with_timeout(
+    data_dir,
+    requested_id,
+    compute_restore_ready,
+    fallback_terminal,
+    Duration::from_secs(5),
+  )
+  .await
+}
+
+pub(super) async fn read_restore_status_bounded_with_timeout<F>(
+  data_dir: &Path,
+  requested_id: Option<&str>,
+  compute_restore_ready: F,
+  fallback_terminal: Option<RestoreOperationWireStatus>,
+  read_timeout: Duration,
 ) -> RestoreStatusRead
 where
   F: FnOnce() -> bool,
@@ -203,10 +243,9 @@ where
       .map(|id| id == latched.operation_id)
       .unwrap_or(true);
     if matches {
-      let restore_ready = compute_restore_ready();
       return RestoreStatusRead::Found {
         operation: latched,
-        restore_ready,
+        restore_ready: false,
       };
     }
   }
@@ -236,10 +275,18 @@ where
   let data_dir_owned = data_dir.to_path_buf();
   let requested_owned = requested_id.map(str::to_owned);
   let read = tokio::time::timeout(
-    Duration::from_secs(5),
+    read_timeout,
     tokio::task::spawn_blocking(move || {
       let _permit = permit;
       let _blocking = blocking;
+      #[cfg(test)]
+      if let Some(hook) = STATUS_READ_TEST_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+      {
+        hook();
+      }
       let read = inspect_control_ledger(&data_dir_owned);
       (requested_owned, read)
     }),
@@ -279,8 +326,16 @@ where
       let restore_ready = compute_restore_ready() && snapshot.newest_unresolved().is_none();
       if let Some(id) = requested_id {
         if let Some(record) = snapshot.find(id).cloned() {
+          let mut status = restore_status_from_record(record);
+          if let Some(completed) = matching_completed(Some(id)) {
+            if completed.stage == status.stage
+              && completed.worker_state != JournalWorkerState::Unknown
+            {
+              status.worker_state = completed.worker_state;
+            }
+          }
           return RestoreStatusRead::Found {
-            operation: RestoreOperationWireStatus::from(&restore_status_from_record(record)),
+            operation: RestoreOperationWireStatus::from(&status),
             restore_ready,
           };
         }

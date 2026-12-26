@@ -66,8 +66,6 @@ pub use gate::{
   RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
-#[doc(hidden)]
-pub use ledger::latch_write_failure_for_test;
 pub use ledger::{
   control_ledger_path, inspect_control_ledger, open_control_connection, ControlLedger,
   ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, LedgerWriteError,
