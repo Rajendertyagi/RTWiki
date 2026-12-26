@@ -370,7 +370,9 @@ function adoptOutcomeUnknown(operationId: string, gen: number, detail: string | 
     // do not overwrite confirmed backend op
     return
   }
-  publishOperation(makeOutcomeUnknown(operationId, detail), {
+  const unknown = makeOutcomeUnknown(operationId, detail)
+  safeWriteStoredOp(unknown, snapshot.bootId)
+  publishOperation(unknown, {
     reconciling: opts?.reconcile ?? false,
     statusUnavailable: false,
     error: opts?.error ?? null
@@ -465,16 +467,11 @@ async function poll(gen = generation): Promise<void> {
     if (isActive(result.operation)) schedulePoll(POLL_INTERVAL_MS)
     return
   }
-  if (result.kind === 'unknown') {
+  if (result.kind === 'unknown' || result.kind === 'none') {
     update({ restoreReady: result.restoreReady, bootId: result.bootId })
-    // active op became unknown: reconcile
-    publishOperation(makeOutcomeUnknown(op.operationId, op.detail), { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
-    void reconcileById(op.operationId, gen)
-    return
-  }
-  if (result.kind === 'none') {
-    update({ restoreReady: result.restoreReady, bootId: result.bootId })
-    publishOperation(makeOutcomeUnknown(op.operationId, op.detail), { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
+    const unknown = makeOutcomeUnknown(op.operationId, op.detail)
+    safeWriteStoredOp(unknown, result.bootId)
+    publishOperation(unknown, { reconciling: true, statusUnavailable: false, restoreReady: result.restoreReady, bootId: result.bootId })
     void reconcileById(op.operationId, gen)
     return
   }
@@ -520,9 +517,8 @@ async function onBackendStopped(): Promise<void> {
     const status = await readDesktopStatus(operationId, ipcDeadline)
     if (isStale(gen)) return
     if (status && status.kind === 'found') {
+      update({ startupOutcome: 'ready', startupRecovery: null, restoreReady: status.restoreReady, reconciling: false, statusUnavailable: false })
       adoptAuthoritative(status.operation, gen)
-      update({ startupOutcome: 'ready', startupRecovery: null, restoreReady: status.restoreReady })
-      if (isActive(status.operation)) schedulePoll(POLL_INTERVAL_MS)
       return
     }
     publishOperation(snapshot.operation, { startupOutcome: 'blocked', startupRecovery: null, restoreReady: false, reconciling: false })

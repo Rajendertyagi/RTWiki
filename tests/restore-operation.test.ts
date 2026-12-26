@@ -777,6 +777,38 @@ describe('useRestoreOperation', () => {
       globals.sessionStorage = originalStorage
     }
   })
+
+  it('persists outcome-unknown to sessionStorage when active poll receives unknown', async () => {
+    let sentId: string | null = null
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        sentId = (JSON.parse(String(init.body)) as { operationId: string }).operationId
+        return Promise.resolve(
+          jsonResponse({ ok: true, operationId: sentId, stage: 'accepted', state: 'starting' }, 202)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return Promise.resolve(
+          jsonResponse({ error: 'not-found', restoreReady: false, bootId: 'boot-2' }, 404)
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    try {
+      await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      await advance(500)
+      expect(mounted.controller().operation?.state).toBe('outcome-unknown')
+      expect(mounted.controller().reconciling).toBe(true)
+      const persisted = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? 'null')
+      expect(persisted?.operationId).toBe(sentId)
+      expect(persisted?.state).toBe('outcome-unknown')
+      expect(persisted?.bootId).toBe('boot-2')
+    } finally {
+      mounted.cleanup()
+    }
+  })
 })
 
 describe('startRestore', () => {
