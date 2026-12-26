@@ -139,7 +139,10 @@ async fn settle_restore_stage(inner: &LifecycleInner) {
 
     publish_pending(inner, PendingReason::RestoreSettling);
     if has_handle || unresolved {
-      let _ = inner.restore_gate.join_restore_task(RESTORE_SLICE).await;
+      let _ = inner
+        .restore_gate
+        .join_restore_task_with_shutdown(RESTORE_SLICE, Some(&inner.intent))
+        .await;
     }
     if inner.restore_gate.blocking_active() > 0 {
       let _ = tokio::time::timeout(RESTORE_SLICE, inner.restore_gate.wait_blocking_idle()).await;

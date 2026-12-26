@@ -62,8 +62,6 @@ impl RestoreGate {
     state.last_settled_generation = None;
     state.coordinator_attached = false;
     state.coordinator_observed_handle = false;
-    state.coordinator_shutdown_intent = None;
-    state.active_shutdown_intent = None;
     self.publish_locked(&state, GatePhase::Idle { last: None });
   }
 
@@ -149,7 +147,6 @@ impl RestoreGate {
       state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
-      state.active_shutdown_intent = None;
       let removed = state.active_operation.take();
       let cached_snapshot = removed
         .as_ref()
@@ -198,7 +195,6 @@ impl RestoreGate {
       state.reconcile_pending = false;
       state.in_restore = false;
       state.active_worker = None;
-      state.active_shutdown_intent = None;
       let removed = state.active_operation.take();
       self.publish_idle_locked(&state);
       // Only cache durable settlements; unaccepted/duplicate attempts must
@@ -295,7 +291,7 @@ impl RestoreGate {
         }
       } else {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        self.reconcile_panicked_handle_slot(remaining).await;
+        self.reconcile_panicked_handle_slot(remaining, None).await;
         if self.barrier_ready() {
           continue;
         }
@@ -350,15 +346,6 @@ impl RestoreGate {
     self.lock_state().coordinator_attached = true;
   }
 
-  /// Attaches the persistent shutdown coordinator and its shared
-  /// `ShutdownIntent` so coordinator-driven reconciliation always requests
-  /// shutdown before releasing restore ownership.
-  pub fn attach_coordinator_intent(&self, intent: Arc<ShutdownIntent>) {
-    let mut state = self.lock_state();
-    state.coordinator_attached = true;
-    state.coordinator_shutdown_intent = Some(intent);
-  }
-
   /// Marks the most recently completed restore handle as observed by the
   /// persistent coordinator after its post-settlement decision has been applied.
   pub fn mark_restore_observed(&self) {
@@ -374,6 +361,7 @@ impl RestoreGate {
     &self,
     cancel: impl std::future::Future<Output = ()>,
     reconcile_budget: Duration,
+    shutdown_intent: Option<&Arc<ShutdownIntent>>,
   ) -> RestoreObserveResult {
     let mut slot = self.inner.handle_slot.lock().await;
     let Some(handle) = slot.as_mut() else {
@@ -396,7 +384,7 @@ impl RestoreGate {
     drop(slot);
     if needs_reconcile {
       let _ = self
-        .reconcile_captured_restore(target, reconcile_budget)
+        .reconcile_captured_restore(target, reconcile_budget, shutdown_intent)
         .await;
     } else {
       self.wake_completed_last_operation(target.last_operation, target.last_settlement);

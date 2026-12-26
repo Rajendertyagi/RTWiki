@@ -235,11 +235,7 @@ pub(crate) async fn native_restore_task(
 ) {
   // 1. First action: synchronous, non-blocking admission claim. Ownership
   //    survives unwind/cancel (RestoreGuard::Drop never clears it).
-  let _permit = match restore_gate().try_acquire_with_shutdown(
-    Arc::clone(&worker),
-    Arc::clone(&operation),
-    Arc::clone(&shutdown_intent),
-  ) {
+  let _permit = match restore_gate().try_acquire(Arc::clone(&worker), Arc::clone(&operation)) {
     Ok(permit) => permit,
     Err(_refused) => {
       let err = if restore_gate().admission() == RestoreAdmission::Stopped {

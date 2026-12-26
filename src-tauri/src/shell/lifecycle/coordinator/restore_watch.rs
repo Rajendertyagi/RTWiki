@@ -38,7 +38,7 @@ pub(super) async fn await_or_observe_restore(
     matches!(
       inner
         .restore_gate
-        .join_restore_task(OBSERVE_JOIN_SLICE)
+        .join_restore_task_with_shutdown(OBSERVE_JOIN_SLICE, Some(&inner.intent))
         .await,
       Ok(true)
     )
@@ -48,7 +48,7 @@ pub(super) async fn await_or_observe_restore(
     };
     match inner
       .restore_gate
-      .await_registered_restore_or_cancel(cancel, OBSERVE_JOIN_SLICE)
+      .await_registered_restore_or_cancel(cancel, OBSERVE_JOIN_SLICE, Some(&inner.intent))
       .await
     {
       crate::features::backup::RestoreObserveResult::Completed => true,

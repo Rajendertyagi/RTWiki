@@ -74,8 +74,6 @@ impl RestoreGate {
           last_settled_generation: None,
           coordinator_attached: false,
           coordinator_observed_handle: true,
-          coordinator_shutdown_intent: None,
-          active_shutdown_intent: None,
         }),
         changed: Notify::new(),
         handle_slot: tokio::sync::Mutex::new(None),
@@ -133,26 +131,6 @@ impl RestoreGate {
     worker: Arc<DbWorker>,
     operation: Arc<RestoreOperation>,
   ) -> Result<RestoreGuard<'_>, RestoreRefused> {
-    self.try_acquire_inner(worker, operation, None)
-  }
-
-  /// Production acquisition binding the shared `ShutdownIntent` so every
-  /// abnormal reconciliation path requests shutdown before ownership release.
-  pub fn try_acquire_with_shutdown(
-    &self,
-    worker: Arc<DbWorker>,
-    operation: Arc<RestoreOperation>,
-    shutdown_intent: Arc<ShutdownIntent>,
-  ) -> Result<RestoreGuard<'_>, RestoreRefused> {
-    self.try_acquire_inner(worker, operation, Some(shutdown_intent))
-  }
-
-  fn try_acquire_inner(
-    &self,
-    worker: Arc<DbWorker>,
-    operation: Arc<RestoreOperation>,
-    shutdown_intent: Option<Arc<ShutdownIntent>>,
-  ) -> Result<RestoreGuard<'_>, RestoreRefused> {
     let mut state = self.lock_state();
     if state.admission != RestoreAdmission::Running
       || state.in_restore
@@ -167,7 +145,6 @@ impl RestoreGate {
     state.settlement_owned = true;
     state.reconcile_pending = false;
     state.active_worker = Some(worker);
-    state.active_shutdown_intent = shutdown_intent;
     state.active_operation = Some(Arc::clone(&operation));
     state.last_operation = Some(operation);
     self.publish_locked(&state, GatePhase::Restoring);
@@ -297,6 +274,14 @@ impl RestoreGate {
     &self,
     budget: Duration,
   ) -> Result<bool, tokio::sync::TryLockError> {
+    self.join_restore_task_with_shutdown(budget, None).await
+  }
+
+  pub async fn join_restore_task_with_shutdown(
+    &self,
+    budget: Duration,
+    shutdown_intent: Option<&Arc<ShutdownIntent>>,
+  ) -> Result<bool, tokio::sync::TryLockError> {
     // Enforce one overall deadline across slot lock, handle join, and
     // reconciliation (`A-F4`).
     let deadline = Instant::now() + budget;
@@ -328,7 +313,11 @@ impl RestoreGate {
     await_post_slot_release_barrier().await;
     if needs_reconcile {
       let remaining = deadline.saturating_duration_since(Instant::now());
-      Ok(self.reconcile_captured_restore(target, remaining).await)
+      Ok(
+        self
+          .reconcile_captured_restore(target, remaining, shutdown_intent)
+          .await,
+      )
     } else {
       self.wake_completed_last_operation(target.last_operation, target.last_settlement);
       Ok(true)
@@ -339,7 +328,11 @@ impl RestoreGate {
   /// gate's settlement ownership was not cleanly released by the task (`C1`).
   /// Also retries pending reconciliation when a previous handle was already
   /// consumed and its first reconciliation timed out.
-  pub(crate) async fn reconcile_panicked_handle_slot(&self, budget: Duration) -> bool {
+  pub(crate) async fn reconcile_panicked_handle_slot(
+    &self,
+    budget: Duration,
+    shutdown_intent: Option<&Arc<ShutdownIntent>>,
+  ) -> bool {
     let deadline = Instant::now() + budget;
     let Ok(mut slot) = self.inner.handle_slot.try_lock() else {
       return false;
@@ -370,7 +363,9 @@ impl RestoreGate {
     drop(slot);
     if let Some(target) = target {
       let remaining = deadline.saturating_duration_since(Instant::now());
-      self.reconcile_captured_restore(target, remaining).await
+      self
+        .reconcile_captured_restore(target, remaining, shutdown_intent)
+        .await
     } else {
       false
     }
@@ -399,6 +394,7 @@ impl RestoreGate {
     &self,
     target: ReconcileTarget,
     budget: Duration,
+    shutdown_intent: Option<&Arc<ShutdownIntent>>,
   ) -> bool {
     if !target.settlement_owned {
       self.wake_completed_last_operation(target.last_operation, target.last_settlement);
@@ -417,7 +413,7 @@ impl RestoreGate {
         self,
         &operation,
         target.worker.as_ref(),
-        target.shutdown_intent.as_ref(),
+        shutdown_intent,
       ),
     )
     .await;
@@ -474,7 +470,6 @@ impl RestoreGate {
       state.in_restore = false;
       state.active_operation = None;
       state.active_worker = None;
-      state.active_shutdown_intent = None;
       let last = state.last_settlement.clone();
       self.publish_locked(&state, GatePhase::Idle { last });
     }

@@ -643,6 +643,7 @@ async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
   );
   let parser_pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
   let restore_gate = RestoreGate::new();
+  let backup_gate = BackupGate::with_restore_gate(restore_gate.clone());
 
   let mut opts = LifecycleOptions::new(data_dir.clone(), Arc::clone(&worker), logger, HOST, 0);
   opts.existing_instance_probe = Some(ExistingInstanceProbe::Free);
@@ -656,7 +657,7 @@ async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
       Box::pin(async move { pool.retire(timeout).await })
     })
   });
-  opts.backup_gate = Some(BackupGate::with_restore_gate(restore_gate.clone()));
+  opts.backup_gate = Some(backup_gate.clone());
   opts.restore_gate = Some(restore_gate.clone());
 
   let lifecycle = Arc::new(
@@ -667,32 +668,50 @@ async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
   );
   lifecycle.mark_listener_ready();
 
-  // Race 8 concurrent restore-admission attempts against shutdown admission
-  // closure (`Lifecycle::request_shutdown`) from a synchronized barrier.
-  let racers = 8usize;
-  let barrier = Arc::new(Barrier::new(racers + 1));
-  let admitted = Arc::new(AtomicUsize::new(0));
-  let mut tasks = Vec::with_capacity(racers);
+  // Race concurrent restore-admission and backup-admission attempts against
+  // shutdown admission closure (`Lifecycle::request_shutdown`) from one
+  // synchronized barrier, tracking peak concurrent restore admissions rather
+  // than sequential total admissions.
+  let restore_racers = 8usize;
+  let backup_racers = 4usize;
+  let barrier = Arc::new(Barrier::new(restore_racers + backup_racers + 1));
+  let active_restores = Arc::new(AtomicUsize::new(0));
+  let max_concurrent_restores = Arc::new(AtomicUsize::new(0));
+  let mut tasks = Vec::with_capacity(restore_racers + backup_racers);
 
-  for i in 0..racers {
+  for i in 0..restore_racers {
     let barrier = Arc::clone(&barrier);
     let gate = restore_gate.clone();
     let worker = Arc::clone(&worker);
     let data_dir = data_dir.clone();
-    let admitted = Arc::clone(&admitted);
-    let intent = lifecycle.shutdown_intent();
+    let active_restores = Arc::clone(&active_restores);
+    let max_concurrent_restores = Arc::clone(&max_concurrent_restores);
     tasks.push(tokio::spawn(async move {
       let op = RestoreOperation::with_id(data_dir, format!("race-op-{i}"));
       barrier.wait().await;
-      if let Ok(_permit) = gate.try_acquire_with_shutdown(worker, Arc::clone(&op), intent) {
-        admitted.fetch_add(1, Ordering::SeqCst);
+      if let Ok(_permit) = gate.try_acquire(worker, Arc::clone(&op)) {
+        let now_active = active_restores.fetch_add(1, Ordering::SeqCst) + 1;
+        max_concurrent_restores.fetch_max(now_active, Ordering::SeqCst);
         // Yield briefly to overlap with shutdown's restore barrier, then
-        // settle cleanly as pre-acceptance refusal.
+        // release cleanly as pre-acceptance refusal.
         tokio::task::yield_now().await;
+        active_restores.fetch_sub(1, Ordering::SeqCst);
         gate.release_to_idle(None, Some(&op));
         op.complete(RestoreSettlement::Finished(RestoreOutcome::Err(
           RestoreFailure::AdmissionClosed,
         )));
+      }
+    }));
+  }
+
+  for _ in 0..backup_racers {
+    let barrier = Arc::clone(&barrier);
+    let backup_gate = backup_gate.clone();
+    tasks.push(tokio::spawn(async move {
+      barrier.wait().await;
+      if let Some(guard) = backup_gate.try_admit_owner() {
+        tokio::task::yield_now().await;
+        drop(guard);
       }
     }));
   }
@@ -719,19 +738,25 @@ async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
   }
 
   assert!(
-    admitted.load(Ordering::SeqCst) <= 1,
-    "at most one restore may ever be admitted concurrently"
+    max_concurrent_restores.load(Ordering::SeqCst) <= 1,
+    "at most one restore may ever be active concurrently"
   );
+  assert_eq!(active_restores.load(Ordering::SeqCst), 0);
   assert_eq!(restore_gate.admission(), RestoreAdmission::Stopped);
   assert!(!restore_gate.is_restore_in_progress());
+  assert!(
+    backup_gate.is_closed(),
+    "backup admission must be closed after shutdown"
+  );
+  assert_eq!(backup_gate.admitted_owners(), 0);
+  assert!(
+    backup_gate.try_admit_owner().is_none(),
+    "post-shutdown backup admission must be refused"
+  );
 
-  // Post-shutdown admission must always be refused as Stopped.
+  // Post-shutdown restore admission must always be refused as Stopped.
   let late_op = RestoreOperation::with_id(data_dir.clone(), "late-op".to_string());
-  let Err(late_err) = restore_gate.try_acquire_with_shutdown(
-    Arc::clone(&worker),
-    late_op,
-    lifecycle.shutdown_intent(),
-  ) else {
+  let Err(late_err) = restore_gate.try_acquire(Arc::clone(&worker), late_op) else {
     panic!("post-shutdown restore admission must be refused");
   };
   assert_eq!(late_err.admission, RestoreAdmission::Stopped);

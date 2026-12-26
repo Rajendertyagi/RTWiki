@@ -412,7 +412,7 @@ async fn coordinator_reconciliation_requests_shutdown_before_releasing_ownership
   let (dir, worker) = fixture("coord-reconcile-shutdown-order").await;
   let gate = RestoreGate::new();
   let shutdown_intent = Arc::new(ShutdownIntent::new());
-  gate.attach_coordinator_intent(Arc::clone(&shutdown_intent));
+  gate.attach_coordinator();
 
   let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
   let observed_shutdown_on_idle = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -436,17 +436,12 @@ async fn coordinator_reconciliation_requests_shutdown_before_releasing_ownership
     let task_gate = gate.clone();
     let task_worker = Arc::clone(&worker);
     let task_operation = Arc::clone(&operation);
-    let task_intent = Arc::clone(&shutdown_intent);
     let data_dir = dir.path().to_path_buf();
     gate
       .spawn_registered_restore(&mut slot, || {
         tokio::spawn(async move {
           let _permit = task_gate
-            .try_acquire_with_shutdown(
-              Arc::clone(&task_worker),
-              Arc::clone(&task_operation),
-              task_intent,
-            )
+            .try_acquire(Arc::clone(&task_worker), Arc::clone(&task_operation))
             .expect("admitted");
           accept_restore_operation(
             &task_gate,
@@ -464,7 +459,11 @@ async fn coordinator_reconciliation_requests_shutdown_before_releasing_ownership
   }
 
   let observed = gate
-    .await_registered_restore_or_cancel(std::future::pending::<()>(), Duration::from_secs(10))
+    .await_registered_restore_or_cancel(
+      std::future::pending::<()>(),
+      Duration::from_secs(10),
+      Some(&shutdown_intent),
+    )
     .await;
   assert_eq!(observed, RestoreObserveResult::Completed);
   watcher.await.expect("phase watcher");
@@ -494,7 +493,7 @@ async fn task_cancelled_after_durable_failed_before_worker_promotion_requests_sh
   let (dir, worker) = fixture("cancel-after-durable-failed").await;
   let gate = RestoreGate::new();
   let shutdown_intent = Arc::new(ShutdownIntent::new());
-  gate.attach_coordinator_intent(Arc::clone(&shutdown_intent));
+  gate.attach_coordinator();
 
   let operation = RestoreOperation::with_id(dir.path().to_path_buf(), operation_id());
   let decided = RestoreSettlement::Finished(RestoreOutcome::Err(RestoreFailure::SwapFailed {
@@ -508,18 +507,13 @@ async fn task_cancelled_after_durable_failed_before_worker_promotion_requests_sh
     let task_gate = gate.clone();
     let task_worker = Arc::clone(&worker);
     let task_operation = Arc::clone(&operation);
-    let task_intent = Arc::clone(&shutdown_intent);
     let task_decided = decided.clone();
     let data_dir = dir.path().to_path_buf();
     gate
       .spawn_registered_restore(&mut slot, || {
         tokio::spawn(async move {
           let _permit = task_gate
-            .try_acquire_with_shutdown(
-              Arc::clone(&task_worker),
-              Arc::clone(&task_operation),
-              task_intent,
-            )
+            .try_acquire(Arc::clone(&task_worker), Arc::clone(&task_operation))
             .expect("admitted");
           accept_restore_operation(
             &task_gate,
@@ -584,7 +578,11 @@ async fn task_cancelled_after_durable_failed_before_worker_promotion_requests_sh
   }
 
   let observed = gate
-    .await_registered_restore_or_cancel(std::future::pending::<()>(), Duration::from_secs(10))
+    .await_registered_restore_or_cancel(
+      std::future::pending::<()>(),
+      Duration::from_secs(10),
+      Some(&shutdown_intent),
+    )
     .await;
   assert_eq!(observed, RestoreObserveResult::Completed);
   watcher.await.expect("phase watcher");
