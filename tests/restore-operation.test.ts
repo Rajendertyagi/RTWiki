@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from 'bun:test'
+import { subscribe as subscribeRestoreOperation } from '../src/web/hooks/restore-operation/lifecycle.js'
+import { getSnapshot as getRestoreSnapshot } from '../src/web/hooks/restore-operation/store.js'
 import type { RestoreOperationController } from '../src/web/hooks/use-restore-operation.js'
 import {
   __resetRestoreOperationForTests,
   __setRestoreStartupReadyForTests,
   useRestoreOperation
 } from '../src/web/hooks/use-restore-operation.js'
-import { subscribe as subscribeRestoreOperation } from '../src/web/hooks/restore-operation/lifecycle.js'
-import { getSnapshot as getRestoreSnapshot } from '../src/web/hooks/restore-operation/store.js'
 import { fetchRestoreStatus, startRestore } from '../src/web/services/backup-api.js'
 import { sharedDom } from './utils/dom-harness.js'
 
