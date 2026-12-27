@@ -86,7 +86,10 @@ pub async fn start_backend(
   })
   .await
   {
-    Ok(result) => result,
+    Ok(Ok(result)) => result,
+    Ok(Err(err)) => {
+      return Err(fail_startup(owned, None, &redaction, err).await);
+    }
     Err(err) => {
       return Err(
         fail_startup(

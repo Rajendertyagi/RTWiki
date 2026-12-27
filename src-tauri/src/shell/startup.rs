@@ -23,7 +23,7 @@ use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::features::backup::restore_service::{
   has_unresolved_restore_evidence, inspect_control_ledger_offline, ControlLedgerRead,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -326,24 +326,6 @@ pub(crate) fn should_skip_live_db_port_probe(data_dir: &Path) -> bool {
     ControlLedgerRead::Unusable(_) | ControlLedgerRead::Uninitialized(_) => true,
     ControlLedgerRead::Absent => false,
   }
-}
-
-/// Bounded read-only port lookup used solely for existing-instance `/health`
-/// discovery when `open_for_inspection` reports `IoOrLockError` because a
-/// running RTWiki instance already holds a writable handle on `rtwiki.sqlite`
-/// (`A06`). Never creates files or writes; returns `fallback` on any error.
-pub(crate) fn probe_port_from_locked_db_readonly(db_path: &Path, fallback: u16) -> u16 {
-  let Ok(conn) = Connection::open_with_flags(
-    db_path,
-    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-  ) else {
-    return fallback;
-  };
-  let _ = conn.busy_timeout(Duration::from_millis(250));
-  if conn.execute_batch("PRAGMA query_only = ON;").is_err() {
-    return fallback;
-  }
-  probe_port_from_connection(&conn)
 }
 
 /// The persisted port, read through the unified non-mutating offline inspector

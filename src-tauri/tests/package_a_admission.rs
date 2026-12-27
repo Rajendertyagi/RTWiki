@@ -480,12 +480,12 @@ fn unresolved_restore_artifact_skips_live_db_port_probe_without_ledger() {
   );
 }
 
-/// A06: when an existing RTWiki instance is running on a configured non-default
-/// port and owns `rtwiki.sqlite` (causing Windows `FILE_SHARE_READ` to report
-/// `IoOrLockError`), a second `start_backend` must still discover the configured
-/// port and return `BackendStart::ExistingInstance`.
+/// B02 / A06: when `rtwiki.sqlite` is locked by another writer, DB-based port
+/// resolution must fail closed with `BackendError::Database` (no unsafe
+/// read-only SQLite fallback). Known-port `/health` discovery remains intact
+/// for callers that already know the target port.
 #[tokio::test]
-async fn existing_instance_on_configured_non_default_port_is_detected_when_db_is_locked() {
+async fn locked_db_port_probe_fails_closed_while_known_port_health_detects_instance() {
   let temp = common::TempDir::new();
   let paths = make_paths(&temp);
   seed_baseline_db(&paths.database_path);
@@ -508,6 +508,7 @@ async fn existing_instance_on_configured_non_default_port_is_detected_when_db_is
   }
   let _ = std::fs::remove_file(format!("{}-wal", paths.database_path.display()));
   let _ = std::fs::remove_file(format!("{}-shm", paths.database_path.display()));
+  let db_before = sha256_file(&paths.database_path);
 
   // Start Instance 1 on the configured non-default port (it now owns `rtwiki.sqlite`).
   let first = match start_backend(&paths, test_options(8080, true))
@@ -519,11 +520,27 @@ async fn existing_instance_on_configured_non_default_port_is_detected_when_db_is
   };
   assert_eq!(first.current_port(), configured_port);
 
-  // Start Instance 2 with `resolve_port_from_db = true` and fallback `8080`.
-  let second = start_backend(&paths, test_options(8080, true))
+  // 1. DB-based port resolution (`resolve_port_from_db = true`) must fail closed.
+  let locked_err = match start_backend(&paths, test_options(8080, true)).await {
+    Ok(_) => panic!("locked DB port probe must fail closed instead of opening SQLite again"),
+    Err(failure) => failure,
+  };
+  assert!(
+    matches!(locked_err.error, BackendError::Database(_)),
+    "expected BackendError::Database on locked DB, got {:?}",
+    locked_err.error
+  );
+  assert_eq!(
+    sha256_file(&paths.database_path),
+    db_before,
+    "failed port probe must not mutate the locked database"
+  );
+
+  // 2. Known-port `/health` discovery (`resolve_port_from_db = false`) still works.
+  let detected = start_backend(&paths, test_options(configured_port, false))
     .await
-    .expect("instance 2 must detect running instance 1 rather than failing on lock");
-  match second {
+    .expect("known-port /health probe must still detect running instance 1");
+  match detected {
     BackendStart::ExistingInstance { url } => {
       assert!(
         url.ends_with(&format!(":{configured_port}/")),
@@ -531,7 +548,7 @@ async fn existing_instance_on_configured_non_default_port_is_detected_when_db_is
       );
     }
     BackendStart::Running(_) => {
-      panic!("instance 2 must not start a second server when instance 1 is running");
+      panic!("known-port probe must not start a second server when instance 1 is running");
     }
   }
 

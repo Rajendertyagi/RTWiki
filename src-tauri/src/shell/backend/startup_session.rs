@@ -37,18 +37,11 @@ impl StartupInspectionSession {
     self.open.as_ref().expect("session open initialized")
   }
 
-  pub(super) fn probe_port(&mut self, fallback: u16) -> u16 {
+  pub(super) fn probe_port(&mut self, fallback: u16) -> Result<u16, BackendError> {
     match self.get_or_open() {
-      InspectOpen::Ready(inspect) => startup::probe_port_from_connection(inspect.conn()),
-      // When a running RTWiki instance owns `rtwiki.sqlite`, Windows
-      // `FILE_SHARE_READ` reports `IoOrLockError`. Do a bounded read-only
-      // lookup solely so `/health` probes the configured non-default port
-      // (`A06`), while keeping `self.open` as `IoOrLockError` so startup
-      // still fails closed if no RTWiki instance answers on `/health`.
-      InspectOpen::IoOrLockError(_) => {
-        startup::probe_port_from_locked_db_readonly(&self.db_path, fallback)
-      }
-      InspectOpen::Missing | InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => fallback,
+      InspectOpen::Ready(inspect) => Ok(startup::probe_port_from_connection(inspect.conn())),
+      InspectOpen::IoOrLockError(detail) => Err(BackendError::Database(detail.clone())),
+      InspectOpen::Missing | InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => Ok(fallback),
     }
   }
 
@@ -109,16 +102,16 @@ pub(super) fn run_startup_port_and_instance_probe(
   probe_db_path: PathBuf,
   resolve_port_from_db: bool,
   fallback_port: u16,
-) -> (u16, ExistingInstanceProbe, StartupInspectionSession) {
+) -> Result<(u16, ExistingInstanceProbe, StartupInspectionSession), BackendError> {
   let _ = cleanup_stale_inspect_dirs();
   let mut session = StartupInspectionSession::new(probe_db_path);
   let port = if resolve_port_from_db && !startup::should_skip_live_db_port_probe(probe_data_dir) {
-    session.probe_port(fallback_port)
+    session.probe_port(fallback_port)?
   } else {
     fallback_port
   };
   let probe = startup::probe_existing_instance(probe_host, port);
-  (port, probe, session)
+  Ok((port, probe, session))
 }
 
 /// Runs generation reconciliation + pre-ledger baseline admission inside the
