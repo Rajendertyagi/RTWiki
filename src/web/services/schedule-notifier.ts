@@ -253,6 +253,7 @@ export class ScheduleNotifier {
 
   stop(): void {
     this.flushCheckpoint()
+    this.flushFired()
     if (this.timer) {
       clearInterval(this.timer)
       this.timer = null
@@ -269,6 +270,11 @@ export class ScheduleNotifier {
     if (this.hasSweepCheckpoint && this.lastWall !== null) {
       this.persistCheckpoint(this.lastWall, true)
     }
+  }
+
+  /** Flushes any dirty fired-ledger entries independently of sweep checkpoints. */
+  flushFired(): void {
+    this.persistFired(this.nowFn())
   }
 
   refresh(): void {
@@ -347,6 +353,7 @@ export class ScheduleNotifier {
       entries = e
       reminders = r
     } catch {
+      controller.abort()
       return
     } finally {
       clearTimeout(fetchTimer)

@@ -741,6 +741,98 @@ describe('ScheduleNotifier fired ledger & resilience', () => {
     notifier.stop()
   })
 
+  it('aborts the sibling schedule HTTP request when the other request fails', async () => {
+    let remindersSignal: AbortSignal | undefined
+    fetchHandler = (url, init) => {
+      if (url.includes('/api/schedule/entries')) {
+        return Promise.reject(new Error('entries failed'))
+      }
+      if (url.includes('/api/schedule/reminders')) {
+        remindersSignal = init?.signal ?? undefined
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    }
+
+    const notifier = makeNotifier({
+      timeZone: 'UTC',
+      now: () => Date.UTC(2026, 0, 15, 10, 0),
+      perfNow: () => 1_000,
+      fetchTimeoutMs: 5_000
+    })
+    notifier.start()
+    await flushTicks()
+
+    expect(remindersSignal?.aborted).toBe(true)
+    expect(showSpy).toHaveBeenCalledTimes(0)
+    expect(storedCheckpoint()).toBeNull()
+    notifier.stop()
+  })
+
+  it('flushes dirty fired ledger on stop() during mid-sweep delivery so restart does not repeat accepted notifications', async () => {
+    const emittedTitles: string[] = []
+    osNotifySpy.mockImplementation(async (title: string) => {
+      emittedTitles.push(title)
+      if (title === 'First') return true
+      return new Promise<boolean>(() => {})
+    })
+
+    const nowWall = Date.UTC(2026, 0, 15, 9, 30)
+    currentEntries = [
+      makeEntry({ id: 'entry-first', title: 'First', date: '2026-01-15', startTime: '09:00' }),
+      makeEntry({ id: 'entry-second', title: 'Second', date: '2026-01-15', startTime: '09:00' })
+    ]
+
+    const first = new notifierModule.ScheduleNotifier({
+      timeZone: 'UTC',
+      now: () => nowWall,
+      perfNow: () => 1_000,
+      osNotifyTimeoutMs: 5_000
+    })
+    first.applyPreferences({
+      inAppEnabled: false,
+      browserEnabled: true,
+      quietStart: null,
+      quietEnd: null
+    })
+    first.start()
+    await flushTicks()
+
+    expect(emittedTitles).toEqual(['First', 'Second'])
+    // Sweep is still stalled on Second, so stop() must flush First without writing a sweep checkpoint.
+    first.stop()
+    expect(storedRecords()).toEqual([{ key: 'entry-first:2026-01-15:0', at: nowWall }])
+    expect(storedCheckpoint()).toBeNull()
+
+    // Restart: First must not repeat; only Second is attempted again.
+    emittedTitles.length = 0
+    osNotifySpy.mockImplementation(async (title: string) => {
+      emittedTitles.push(title)
+      return true
+    })
+    const second = new notifierModule.ScheduleNotifier({
+      timeZone: 'UTC',
+      now: () => nowWall + 5_000,
+      perfNow: () => 6_000,
+      osNotifyTimeoutMs: 5_000
+    })
+    second.applyPreferences({
+      inAppEnabled: false,
+      browserEnabled: true,
+      quietStart: null,
+      quietEnd: null
+    })
+    second.start()
+    await flushTicks()
+
+    expect(emittedTitles).toEqual(['Second'])
+    second.stop()
+  })
+
   it('passes a live generation guard to OS dispatch so stop() cancels late native emission', async () => {
     let capturedGuard: (() => boolean) | undefined
     osNotifySpy.mockImplementation(

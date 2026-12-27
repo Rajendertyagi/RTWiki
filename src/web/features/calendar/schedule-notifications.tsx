@@ -26,6 +26,7 @@ export function ScheduleNotifierHost(): JSX.Element {
     }
     const onPageHide = (): void => {
       scheduleNotifier.flushCheckpoint()
+      scheduleNotifier.flushFired()
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onWake)
