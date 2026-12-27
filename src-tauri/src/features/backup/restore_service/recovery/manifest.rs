@@ -99,6 +99,16 @@ fn unique_preserved_name(directory: &Path, source: &Path) -> Result<String, Stri
 /// everything preserved. Nothing is deleted: a file that cannot be moved
 /// refuses the recovery, and a crash between a move and the record is adopted
 /// by identity on the next attempt.
+///
+/// **Preservation-sink contract:** Unlike `quarantine/` itself (which rejects
+/// unexpected files), `quarantine/live-path/` is a preservation sink so files
+/// moved before a crash but not yet recorded remain recoverable on resume.
+/// Entries in `quarantine/live-path/` never influence recovery-source
+/// selection (which reads `preserved_*` strictly from the control ledger) and
+/// never overwrite existing files (`unique_preserved_name`) or existing
+/// recorded identities (`record_recovery` aborts on any identity mismatch).
+/// Post-persistence verification (`verify_preserved_files`) runs after every
+/// merge.
 pub(super) fn preserve_live_path_files(
   ledger: &ControlLedger,
   operation_id: &str,

@@ -33,7 +33,16 @@ fn prune_retained_operations(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 impl ControlLedger {
-  /// the read contract refuses the same row.
+  /// Records the exceptional-recovery phase and merges `quarantine/live-path`
+  /// entries into `recovery_manifest` inside one immediate transaction.
+  ///
+  /// **Preservation-sink & immutability contract:** Unrecorded files in
+  /// `quarantine/live-path/` are adopted so files moved before a crash remain
+  /// recoverable. An already-recorded filename with identical `(size, sha256)`
+  /// is a no-op; any mismatch aborts and rolls back the transaction so
+  /// existing recorded identities remain immutable.
+  ///
+  /// The merged result goes through the same validator the read contract uses.
   pub fn record_recovery(
     &self,
     operation_id: &str,

@@ -339,3 +339,109 @@ async fn several_operations_with_recovery_evidence_are_refused_as_ambiguous() {
   assert_eq!(exact.operation_id, OPERATION_ID);
   assert_eq!(exact.preserved_filename, "rtwiki.pre-restore-first.sqlite");
 }
+
+#[tokio::test]
+async fn interrupted_recovery_adopts_unrecorded_live_path_file_and_restores_ledger_source() {
+  let dir = TempDir::new("adopt-unrecorded-live-path");
+  let preserved = dir.path().join("rtwiki.pre-restore-authoritative.sqlite");
+  make_preserved(dir.path(), "Authoritative", "generation-orig", &preserved).await;
+
+  let quarantine_name = "rtwiki.restore-quarantine-adopt";
+  let quarantine_dir = dir.path().join(quarantine_name);
+  let live_path_dir = quarantine_dir.join("live-path");
+  std::fs::create_dir_all(&live_path_dir).expect("live-path dir");
+
+  // Simulate a crash after moving a live-path file into quarantine/live-path
+  // but before `record_recovery` persisted it.
+  let unrecorded_name = "rtwiki.sqlite.moved-before-crash";
+  let unrecorded_path = live_path_dir.join(unrecorded_name);
+  let unrecorded_bytes = b"preserved-bytes-moved-before-crash";
+  std::fs::write(&unrecorded_path, unrecorded_bytes).expect("write unrecorded file");
+  let (expected_size, expected_sha256) =
+    crate::features::backup::restore_service::file_size_and_sha256(&unrecorded_path)
+      .expect("hash unrecorded file");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  let mut rec = unresolved_record(&preserved, "generation-orig", "generation-target");
+  rec.operation_id = OPERATION_ID.to_string();
+  ledger.record_accepted(&rec).expect("record accepted");
+  ledger
+    .record_quarantine(OPERATION_ID, quarantine_name, &[], "t")
+    .expect("record quarantine");
+
+  let log = crate::core::logging::create_console_logger();
+  let restored_from =
+    recover_recorded_database(dir.path(), OPERATION_ID, log.as_ref()).expect("recovery succeeds");
+  assert_eq!(restored_from, preserved);
+
+  // The unrecorded file was adopted into recovery_manifest with its exact
+  // identity and left untouched on disk.
+  let stored = ledger
+    .find(OPERATION_ID)
+    .expect("find")
+    .expect("record exists");
+  let manifest = stored
+    .recovery_manifest
+    .expect("recovery manifest recorded");
+  assert!(
+    manifest.iter().any(|entry| {
+      entry.name == unrecorded_name
+        && entry.size == expected_size
+        && entry.sha256 == expected_sha256
+    }),
+    "unrecorded live-path file must be adopted into recovery_manifest: {manifest:?}"
+  );
+  assert_eq!(
+    std::fs::read(&unrecorded_path).expect("read preserved"),
+    unrecorded_bytes
+  );
+}
+
+#[tokio::test]
+async fn resumable_recovery_refuses_tampered_recorded_live_path_evidence_by_identity_mismatch() {
+  let dir = TempDir::new("tampered-live-path-evidence");
+  let preserved = dir.path().join("rtwiki.pre-restore-orig.sqlite");
+  make_preserved(dir.path(), "Original", "generation-orig", &preserved).await;
+
+  let quarantine_name = "rtwiki.restore-quarantine-tamper";
+  let quarantine_dir = dir.path().join(quarantine_name);
+  let live_path_dir = quarantine_dir.join("live-path");
+  std::fs::create_dir_all(&live_path_dir).expect("live-path dir");
+
+  let evidence_name = "rtwiki.sqlite";
+  let evidence_path = live_path_dir.join(evidence_name);
+  std::fs::write(&evidence_path, b"original-recorded-evidence").expect("write evidence");
+  let (recorded_size, recorded_sha256) =
+    crate::features::backup::restore_service::file_size_and_sha256(&evidence_path)
+      .expect("hash evidence");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  let mut rec = unresolved_record(&preserved, "generation-orig", "generation-target");
+  rec.operation_id = OPERATION_ID.to_string();
+  ledger.record_accepted(&rec).expect("record accepted");
+  ledger
+    .record_quarantine(OPERATION_ID, quarantine_name, &[], "t")
+    .expect("record quarantine");
+  ledger
+    .record_recovery(
+      OPERATION_ID,
+      &[ManifestEntry {
+        name: evidence_name.to_string(),
+        size: recorded_size,
+        sha256: recorded_sha256,
+      }],
+      "t1",
+    )
+    .expect("record recovery");
+
+  // Tamper with the already-recorded evidence on disk (same byte size).
+  std::fs::write(&evidence_path, b"TAMPERED-recorded-evidence").expect("tamper evidence");
+
+  let log = crate::core::logging::create_console_logger();
+  let err = recover_recorded_database(dir.path(), OPERATION_ID, log.as_ref())
+    .expect_err("tampered recorded evidence must be refused");
+  assert!(
+    err.contains("different identity"),
+    "expected identity mismatch refusal, got: {err}"
+  );
+}
