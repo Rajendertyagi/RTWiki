@@ -26,8 +26,8 @@ describe('browser-mode restart message', () => {
 })
 
 describe('restart command guards', () => {
-  // The restart command lives in the split desktop backend module.
-  const backend = readFileSync('src-tauri/src/desktop/backend.rs', 'utf8')
+  // The restart command lives in the desktop restore/IPC module.
+  const backend = readFileSync('src-tauri/src/desktop/restore_ipc.rs', 'utf8')
 
   it('validates the port is a user port', () => {
     expect(backend).toContain('(1024..=65535).contains(&port)')

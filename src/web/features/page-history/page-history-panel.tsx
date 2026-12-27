@@ -10,7 +10,6 @@ import {
   Stack,
   Table,
   Text,
-  Title,
   Tooltip
 } from '@mantine/core'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'

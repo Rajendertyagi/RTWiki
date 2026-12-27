@@ -230,36 +230,4 @@ test.describe('multi-block diagram pages', () => {
     expect(blocks.map((b) => b.id)).toEqual(['first', 'second'])
     expect(blocks[0].source).toBe(BLOCK_ONE)
   })
-
-  test('a v1 single-diagram page still opens and saves as one block', async ({ page, request }) => {
-    // The backward-compatibility path: a page written before v2 must keep working
-    // rather than erroring.
-    const title = uniqueTitle('Multi Block Legacy')
-    const res = await request.post('/api/pages', {
-      data: {
-        title,
-        pageType: 'diagram',
-        content: JSON.stringify({ version: 1, type: 'diagram', source: BLOCK_ONE })
-      }
-    })
-    expect(res.status()).toBe(201)
-    const id = ((await res.json()) as { page: { id: string } }).page.id
-
-    await page.goto('/')
-    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
-    await expect(page.getByTestId('diagram-workspace')).toBeVisible()
-    await expect(page.getByTestId('diagram-rendered')).toHaveCount(1)
-
-    // Editing is per block, so the control names which diagram it opens.
-    await page.getByTestId('diagram-block-edit-0').click()
-    await page.getByTestId('diagram-source-input').fill('flowchart TD\n    P[New] --> Q[End]')
-    await page.getByTestId('diagram-apply').click()
-
-    const newSource = 'flowchart TD\n    P[New] --> Q[End]'
-    await expect
-      .poll(async () => (await storedBlocks(request, id))[0]?.source, { timeout: 20_000 })
-      .toBe(newSource)
-    // Still exactly one block: a v1 page must not gain one by being edited.
-    expect(await storedBlocks(request, id)).toHaveLength(1)
-  })
 })

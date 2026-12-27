@@ -42,7 +42,7 @@
         cursor: pointer;
       }
       button:hover { background: #353a44; }
-      .hidden { display: none !important; }
+      #loading.hidden { display: none; }
     </style>
   </head>
   <body>
@@ -52,7 +52,7 @@
         <div>Starting RTWiki…</div>
       </div>
       <div id="panel" class="panel" role="status" aria-live="polite">
-        <h1 id="title"></h1>
+        <h1 id="title">RTWiki</h1>
         <p id="detail"></p>
         <p id="guidance"></p>
         <div id="meta" class="meta"></div>
@@ -62,18 +62,18 @@
       </div>
     </div>
     <script>
-      (function () {
-        var loading = document.getElementById('loading');
-        var panel = document.getElementById('panel');
-        var title = document.getElementById('title');
-        var detail = document.getElementById('detail');
-        var guidance = document.getElementById('guidance');
-        var meta = document.getElementById('meta');
-        var quit = document.getElementById('quit');
+      (() => {
+        const loading = document.getElementById('loading');
+        const panel = document.getElementById('panel');
+        const title = document.getElementById('title');
+        const detail = document.getElementById('detail');
+        const guidance = document.getElementById('guidance');
+        const meta = document.getElementById('meta');
+        const quit = document.getElementById('quit');
 
         function invoke(cmd, args) {
-          var tauri = window.__TAURI__;
-          if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') {
+          const tauri = window.__TAURI__;
+          if (typeof tauri?.core?.invoke !== 'function') {
             return Promise.reject(new Error('Tauri IPC unavailable'));
           }
           return tauri.core.invoke(cmd, args || {});
@@ -81,9 +81,9 @@
 
         function addMeta(label, value) {
           if (value == null || value === '') return;
-          var row = document.createElement('div');
-          var strong = document.createElement('strong');
-          strong.textContent = label + ': ';
+          const row = document.createElement('div');
+          const strong = document.createElement('strong');
+          strong.textContent = `${label}: `;
           row.appendChild(strong);
           row.appendChild(document.createTextNode(String(value)));
           meta.appendChild(row);
@@ -96,22 +96,29 @@
           detail.textContent = detailText || '';
           guidance.textContent = guidanceText || '';
           meta.textContent = '';
-          (fields || []).forEach(function (field) { addMeta(field[0], field[1]); });
-          invoke('app_ready').catch(function () {});
+          for (const field of fields || []) {
+            addMeta(field[0], field[1]);
+          }
+          invoke('app_ready').catch(() => {});
         }
 
         function kindLabel(kind) {
           switch (kind) {
-            case 'interrupted_restore': return 'Restore was interrupted';
-            case 'corrupt_database': return 'Database could not be opened';
-            case 'needs_recovery': return 'RTWiki needs recovery';
-            case 'startup_failed': return 'RTWiki could not start';
-            default: return 'RTWiki needs attention';
+            case 'interrupted_restore':
+              return 'Restore was interrupted';
+            case 'corrupt_database':
+              return 'Database could not be opened';
+            case 'needs_recovery':
+              return 'RTWiki needs recovery';
+            case 'startup_failed':
+              return 'RTWiki could not start';
+            default:
+              return 'RTWiki needs attention';
           }
         }
 
-        quit.addEventListener('click', function () {
-          invoke('quit_application').catch(function () {});
+        quit.addEventListener('click', () => {
+          invoke('quit_application').catch(() => {});
         });
 
         // Initial hidden boot loads `http://tauri.localhost/` as a pure FOUC
@@ -126,16 +133,16 @@
           if (ms <= 0) {
             return Promise.reject(new Error('IPC deadline expired'));
           }
-          return new Promise(function (resolve, reject) {
-            var timer = setTimeout(function () {
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
               reject(new Error('IPC deadline expired'));
             }, ms);
             promise.then(
-              function (value) {
+              (value) => {
                 clearTimeout(timer);
                 resolve(value);
               },
-              function (err) {
+              (err) => {
                 clearTimeout(timer);
                 reject(err);
               }
@@ -144,7 +151,7 @@
         }
 
         function nowMs() {
-          return window.performance && typeof window.performance.now === 'function'
+          return typeof window.performance?.now === 'function'
             ? window.performance.now()
             : Date.now();
         }
@@ -153,16 +160,19 @@
           return Math.max(0, deadline - nowMs());
         }
 
-        var ipcDeadline = nowMs() + 5000;
+        const ipcDeadline = nowMs() + 5000;
 
         withTimeout(invoke('get_startup_recovery_status'), remainingMs(ipcDeadline))
-          .then(function (startup) {
+          .then((startup) => {
             if (startup && typeof startup === 'object') {
               showPanel(
                 kindLabel(startup.kind),
                 startup.detail || 'RTWiki could not start safely.',
                 'Quit RTWiki and follow the recovery guidance before opening it again.',
-                [['Data folder', startup.dataDir], ['Preserved file', startup.preservedFilename]]
+                [
+                  ['Data folder', startup.dataDir],
+                  ['Preserved file', startup.preservedFilename]
+                ]
               );
               return null;
             }
@@ -171,17 +181,22 @@
               remainingMs(ipcDeadline)
             );
           })
-          .then(function (status) {
+          .then((status) => {
             if (!status || typeof status !== 'object') return;
             if (status.kind === 'found' && status.operation) {
-              var op = status.operation;
-              var state = op.state || 'unknown';
+              const op = status.operation;
+              const state = op.state || 'unknown';
               if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
                 showPanel(
-                  'Restore ' + state.replace('_', ' '),
-                  op.detail || ('Restore operation ' + op.operationId + ' finished with state: ' + state + '.'),
+                  `Restore ${state.replace('_', ' ')}`,
+                  op.detail ||
+                    `Restore operation ${op.operationId} finished with state: ${state}.`,
                   'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
-                  [['Operation', op.operationId], ['Stage', op.stage], ['Worker state', op.workerState]]
+                  [
+                    ['Operation', op.operationId],
+                    ['Stage', op.stage],
+                    ['Worker state', op.workerState]
+                  ]
                 );
                 return;
               }
@@ -201,7 +216,7 @@
               []
             );
           })
-          .catch(function () {
+          .catch(() => {
             showPanel(
               'RTWiki has stopped',
               'The RTWiki server is no longer running.',

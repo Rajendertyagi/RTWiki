@@ -177,19 +177,12 @@ jobs:
         run: cargo test --profile release-test --locked
         working-directory: src-tauri
 
-  browser-tests:
-    name: Browser tests (Playwright, embedded Rust backend)
-    # The product is a portable Windows artifact, so the suite runs where the
-    # application actually runs: against the embedded Rust backend in the
-    # packaged Tauri shell, the only backend runtime.
-    #
-    # scripts/serve-browser-tests.ts stages RTWiki.exe + web/ in a temp
-    # directory and launches it with `--browser --no-open` (no window) on the
-    # Playwright port with a throwaway data directory, exactly as
-    # verify-compiled-e2e.ts stages the shell.
+  build-desktop:
+    name: Build desktop shell for browser tests (Tauri release)
+    # Build the frontend + embedded-Rust Tauri shell once and fan the artifact
+    # out to parallel Playwright shards so each shard skips Rust compilation.
     runs-on: windows-latest
-    # 90 min for the suite plus headroom for the Rust release build it needs.
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -233,24 +226,72 @@ jobs:
         run: bun run build:desktop
       - name: Measure web bundle (informational, no threshold)
         run: bun scripts/measure-bundle.ts
+      - name: Upload desktop bundle for browser-test shards
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-test-bundle
+          path: |
+            src-tauri/target/release/rtwiki.exe
+            build/web/
+          if-no-files-found: error
+          retention-days: 1
+
+  browser-tests:
+    name: Browser tests (Playwright shard ${{ matrix.shard }}/4)
+    # The product is a portable Windows artifact, so the suite runs where the
+    # application actually runs: against the embedded Rust backend in the
+    # packaged Tauri shell, the only backend runtime.
+    #
+    # scripts/serve-browser-tests.ts stages RTWiki.exe + web/ in a temp
+    # directory and launches it with `--browser --no-open` (no window) on the
+    # Playwright port with a throwaway data directory, exactly as
+    # verify-compiled-e2e.ts stages the shell. Sharding 4 ways cuts wall time
+    # ~4x and gives each shard its own clean SQLite DB.
+    needs: build-desktop
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+      - name: Download desktop bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-test-bundle
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: playwright-${{ runner.os }}-1.65.1
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         # No `--with-deps`: that flag installs Linux system packages and is
         # meaningless on a Windows runner. The Windows image already carries
         # everything Chromium needs.
         run: bunx playwright install chromium
-      - name: Run browser tests against the embedded Rust backend
+      - name: Run browser tests shard ${{ matrix.shard }}/4
         # Playwright's CLI carries a `#!/usr/bin/env node` shebang. On a runner
         # with Node on PATH (windows-latest has it), bunx honours that shebang
         # and Playwright spawns Node workers, whose ESM loader cannot resolve
         # the `bun:sqlite` import in tests/browser/rich-note.pwspec.ts.
         # `bun --help` documents `x` as the package-binary runner (bunx) and
         # `--bun` as forcing Bun's runtime, so this runs the suite under Bun.
-        run: bun --bun x playwright test
+        run: bun --bun x playwright test --shard=${{ matrix.shard }}/4
       - name: Upload browser-test failure diagnostics
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-diagnostics
+          name: playwright-diagnostics-shard-${{ matrix.shard }}
           path: |
             test-results/
           if-no-files-found: ignore

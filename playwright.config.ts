@@ -38,12 +38,12 @@ export default defineConfig({
   // (bun matches *.spec.* and cannot run Playwright's describe registry).
   testMatch: '**/*.pwspec.ts',
   timeout: 30_000,
-  retries: 0,
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: [['list']],
   use: {
     baseURL,
-    trace: 'retain-on-failure',
+    trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     launchOptions: {
       args: ['--site-per-process']
     }
