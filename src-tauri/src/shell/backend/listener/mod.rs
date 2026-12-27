@@ -163,6 +163,7 @@ impl ListenerControl {
   /// Returns false (dropping the prepared listener, never served) when a
   /// predecessor from an earlier timed-out swap could not be settled first:
   /// the current listener keeps serving instead of accumulating tasks.
+  #[cfg(test)]
   pub(super) async fn install(
     &self,
     prepared: PreparedListener,

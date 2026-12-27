@@ -219,7 +219,15 @@ export function SettingsWorkspace({
   const loadSeqRef = useRef(0)
   useEffect(() => {
     if (!nativeMode) return
-    void getAutostartState().then(setAutostart)
+    void getAutostartState().then((state) => {
+      if (!settingsMounted.current) return
+      setAutostart(state)
+      if (!state.available && state.reason === 'failed' && state.message) {
+        setAutostartError(state.message)
+      } else if (state.available) {
+        setAutostartError(null)
+      }
+    })
   }, [nativeMode])
 
   /**
@@ -385,6 +393,7 @@ export function SettingsWorkspace({
     setRestarting(true)
     setPortMessage(null)
     void restartServerOnPort(targetPort).catch((err: unknown) => {
+      if (!settingsMounted.current) return
       setRestarting(false)
       setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopRestartFailed)
     })

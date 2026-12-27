@@ -57,6 +57,9 @@ pub(crate) fn navigate_with_retry(
         log::warn!(
           "Window navigation to {url} failed on attempt {attempt}/{max_attempts}: {last_error}"
         );
+        if attempt < max_attempts {
+          std::thread::sleep(std::time::Duration::from_millis(50));
+        }
       }
     }
   }

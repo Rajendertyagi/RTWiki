@@ -478,3 +478,67 @@ async fn startup_failure_halts_on_coordinator_failed_and_returns_coordinator_own
   let _ = worker.close(Duration::from_secs(5)).await;
   let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_restart_refuses_immediately_when_locked_and_shutdown_waits_for_lock() {
+  use super::{start_backend, BackendError, BackendOptions, BackendStart};
+  use crate::core::config::RuntimePaths;
+  use crate::core::shutdown_intent::ShutdownAction;
+  use crate::shell::lifecycle::ShutdownWait;
+
+  let base = std::env::temp_dir().join(format!(
+    "rtwiki-embedded-restart-lock-{}",
+    uuid::Uuid::new_v4()
+  ));
+  let paths = RuntimePaths::from_base(&base, true);
+  let web_dir = base.join("web");
+  std::fs::create_dir_all(&web_dir).expect("create web_dir");
+  std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>")
+    .expect("write dummy index.html");
+  let options = BackendOptions {
+    host: "127.0.0.1".to_string(),
+    port: 0,
+    resolve_port_from_db: false,
+    schedule_check_interval: Some(Duration::from_secs(3600)),
+    schedule_kickoff: Some(Duration::from_secs(3600)),
+    ..BackendOptions::default()
+  };
+
+  let backend = match start_backend(&paths, options).await {
+    Ok(BackendStart::Running(backend)) => backend,
+    Ok(BackendStart::ExistingInstance { .. }) => panic!("unexpected existing instance"),
+    Err(failure) => panic!("start_backend failed: {}", failure.error),
+  };
+
+  // Holding the shared restart mutex causes a concurrent restart to refuse immediately.
+  let restart_guard = backend.restart.lock().await;
+  let err = backend
+    .restart_on_port(0, Duration::from_secs(1))
+    .await
+    .expect_err("concurrent restart must refuse immediately");
+  assert!(
+    matches!(err, BackendError::RestartRefused { ref reason, .. } if reason.contains("already in progress")),
+    "unexpected error: {err:?}"
+  );
+
+  // Coordinator shutdown must wait for the restart mutex before finishing.
+  let shutdown_wait = backend
+    .shutdown_with_action(ShutdownAction::Quit, Duration::from_millis(400))
+    .await;
+  assert_eq!(
+    shutdown_wait,
+    ShutdownWait::TimedOut,
+    "shutdown must stay pending while restart lock is held"
+  );
+
+  drop(restart_guard);
+  let finished = backend
+    .wait_for_finished(ShutdownAction::Quit, 1, Duration::from_secs(10))
+    .await;
+  assert!(
+    matches!(finished, ShutdownWait::Finished(_)),
+    "shutdown must finish once restart lock is released, got {finished:?}"
+  );
+
+  let _ = std::fs::remove_dir_all(&base);
+}

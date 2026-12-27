@@ -60,6 +60,7 @@ let serverRead: Stubbed<ServerPortSettings>
 let desktopRead: Stubbed<DesktopSettings>
 let serverCalls = 0
 let desktopCalls = 0
+let serverReadOverride: ((signal?: AbortSignal) => Promise<ServerPortSettings>) | null = null
 
 const realConsoleError = console.error
 const realFetch = globalThis.fetch
@@ -106,8 +107,9 @@ beforeAll(async () => {
   const actual = await import('../src/web/services/server-settings-api.js')
   mock.module('../src/web/services/server-settings-api.js', () => ({
     ...actual,
-    getServerSettings: (): Promise<ServerPortSettings> => {
+    getServerSettings: (signal?: AbortSignal): Promise<ServerPortSettings> => {
       serverCalls += 1
+      if (serverReadOverride) return serverReadOverride(signal)
       return serverRead.ok
         ? Promise.resolve(serverRead.value)
         : Promise.reject(new Error(serverRead.message))
@@ -160,6 +162,7 @@ beforeEach(() => {
   desktopRead = { ok: true, value: DESKTOP_OK }
   serverCalls = 0
   desktopCalls = 0
+  serverReadOverride = null
   // A fresh debug session per test, so assertions cannot pass on another
   // test's events.
   setDebugLoggingEnabled(false)
@@ -406,6 +409,40 @@ describe('A failed settings read is visible in the panel, not swallowed', () => 
     const retry = ui.byTestId('settings-load-retry')
     expect(retry).not.toBeNull()
     expect(retry?.textContent?.trim()).toBe(UI_TEXT.retry)
+
+    await ui.cleanup()
+  })
+
+  it('aborts an earlier in-flight retry and ignores its stale response', async () => {
+    serverRead = { ok: false, message: 'server down' }
+    const ui = await mount()
+    expect(ui.byTestId('settings-load-error')).not.toBeNull()
+
+    const pending: Array<{
+      signal: AbortSignal | undefined
+      resolve: (value: ServerPortSettings) => void
+    }> = []
+    serverReadOverride = (signal) =>
+      new Promise<ServerPortSettings>((resolve) => {
+        pending.push({ signal, resolve })
+      })
+
+    // Fire two rapid retries before either resolves.
+    await ui.click('settings-load-retry')
+    await ui.click('settings-load-retry')
+    expect(pending).toHaveLength(2)
+    expect(pending[0]?.signal?.aborted).toBe(true)
+    expect(pending[1]?.signal?.aborted).toBe(false)
+
+    // Newer retry finishes first with port 6002; stale retry finishes later with port 6001.
+    pending[1]?.resolve({ ...SERVER_OK, configuredPort: 6002 })
+    await ui.settle()
+    pending[0]?.resolve({ ...SERVER_OK, configuredPort: 6001 })
+    await ui.settle()
+
+    await ui.selectSection(UI_TEXT.settingsDesktop)
+    expect(ui.portValue()).toBe('6002')
+    expect(ui.byTestId('settings-load-error')).toBeNull()
 
     await ui.cleanup()
   })

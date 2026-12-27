@@ -462,6 +462,24 @@ async fn install_probed_timeout_with_unsettled_candidate_retains_handle_until_st
     }),
   );
   let prepared = control.bind(0).await.expect("bind slow candidate");
+  let candidate_port = prepared
+    .listener
+    .local_addr()
+    .expect("candidate addr")
+    .port();
+
+  // Keep a separate client connection open on the candidate so graceful shutdown
+  // remains genuinely unsettled even after probe_loopback_health drops its socket.
+  let hold_client = tokio::spawn(async move {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", candidate_port)).await {
+      let _ = stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await;
+      let mut buf = [0u8; 64];
+      let _ = stream.read(&mut buf).await;
+    }
+  });
 
   let err = control
     .install_probed(
@@ -478,10 +496,72 @@ async fn install_probed_timeout_with_unsettled_candidate_retains_handle_until_st
     matches!(err, InstallError::ReplacementNotReady(_)),
     "unexpected error: {err:?}"
   );
-  // Wait briefly until handler noticed (it may still be open on the timed-out socket).
-  let _ = probe_entered_rx.try_recv();
+  // Wait until at least one slow handler is confirmed active.
+  tokio::time::timeout(Duration::from_millis(500), probe_entered_rx.recv())
+    .await
+    .expect("timeout waiting for handler")
+    .expect("handler entered");
   assert_eq!(control.current_port(), Some(first));
-  // Candidate stays owned (never detached) until released and stopped.
+  // Candidate stays owned (never detached) while unsettled, before release and stop.
+  assert_eq!(control.owned_handles().await, 2);
+  let _ = probe_release_tx.send(true);
+  let _ = hold_client.await;
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+  assert_eq!(control.owned_handles().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_cancelled_future_keeps_probing_slot_owned() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = ShutdownIntent::new();
+  let (good_router, _entered, _release) = gated_router();
+  let first = control.start(0, good_router).await.expect("first");
+
+  let (probe_entered_tx, mut probe_entered_rx) = mpsc::channel(2);
+  let (probe_release_tx, probe_release_rx) = watch::channel(false);
+  let slow_health = Router::new().route(
+    "/health",
+    get(move || {
+      let entered = probe_entered_tx.clone();
+      let mut release = probe_release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let prepared = control.bind(0).await.expect("bind candidate");
+
+  let installing = {
+    let control = Arc::clone(&control);
+    tokio::spawn(async move {
+      control
+        .install_probed(
+          prepared,
+          slow_health,
+          Duration::from_secs(5),
+          Duration::from_secs(10),
+          &intent,
+        )
+        .await
+    })
+  };
+
+  probe_entered_rx
+    .recv()
+    .await
+    .expect("probe reached /health");
+  installing.abort();
+  let join_err = installing
+    .await
+    .expect_err("install task should be aborted");
+  assert!(join_err.is_cancelled());
+
+  // Aborting the caller future must leave the probing candidate owned, not leaked.
+  assert_eq!(control.current_port(), Some(first));
+  assert_eq!(control.owned_handles().await, 2);
+
   let _ = probe_release_tx.send(true);
   assert!(control.stop(Duration::from_secs(5)).await.settled);
   assert_eq!(control.owned_handles().await, 0);
