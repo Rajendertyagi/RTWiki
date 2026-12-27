@@ -112,7 +112,7 @@ pub fn commit_prepared_import_core(
       extracted_text: prepared.attachment.extracted_text.clone(),
       original_name: Some(prepared.attachment.original_name.clone()),
       checksum: Some(prepared.attachment.checksum.clone()),
-      data: Some(prepared.attachment.data.clone()),
+      data: prepared.attachment.data.clone(),
       deleted_at: None,
     },
   )
@@ -135,7 +135,7 @@ pub fn commit_prepared_import_core(
           extracted_text: None,
           original_name: Some(image.original_name.clone()),
           checksum: Some(image.checksum.clone()),
-          data: Some(image.data.clone()),
+          data: image.data.clone(),
           deleted_at: None,
         },
       )

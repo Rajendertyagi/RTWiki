@@ -41,7 +41,7 @@ const PROSE_PROP_NAMES: [&str; 1] = ["caption"];
 /// applying the per-type policy for ONE level. The preservation marker
 /// is checked first and returns outright (before any caption is read):
 /// a codeBlock holding the marker is `containUnknownBlocks()` output
-/// and none of its payload is prose. Formula/diagram/mind-map source
+/// and none of its payload is prose. Formula/diagram source
 /// and unknown types contribute nothing beyond a caption prop.
 fn collect_own_block_text(block: &Value, out: &mut Vec<String>, depth: usize) {
   let Some(obj) = block.as_object() else {
@@ -152,7 +152,7 @@ fn collect_own_block_text(block: &Value, out: &mut Vec<String>, depth: usize) {
         }
       }
     }
-    // mathBlock / diagram / retired mindMap / any unknown type: skip source.
+    // mathBlock / diagram / any unknown type: skip source.
     _ => {}
   }
 }

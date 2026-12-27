@@ -35,14 +35,14 @@ fn diagram_extraction_pure_cases() {
   .expect("extract join");
   assert_eq!(result[0].source, "graph TD\n  A --> B!");
 
-  // Nested children + mindMap alias, addressed by index.
+  // Nested children, addressed by index.
   let result = extract_diagrams(
     &PageType::Rich,
     &json!([{
       "type":"bulletListItem","content":[],
       "children":[
         {"type":"diagram","content":"first"},
-        {"type":"mindMap","id":"m1","content":"second"}
+        {"type":"diagram","id":"m1","content":"second"}
       ]
     }])
     .to_string(),

@@ -3,21 +3,8 @@ import { createReactBlockSpec } from '@blocknote/react'
 import { type DiagramLanguage, isDiagramLanguage } from './diagram-render.js'
 import { MermaidBlockView } from './mermaid-block-view.js'
 
-/**
- * The two registered Mermaid block type names.
- *
- * `diagram` is the one RTWiki offers. `mindMap` is retained for READING only: it
- * was the Mind Map block, and documents written while it was offered still carry
- * it. Both names resolve to the same block — same plain-text source, same props,
- * same secure render pipeline — which is why there is one file and one view.
- *
- * The distinction that survives is presentational only: the caption (and the
- * edit field's label) reads "Mind Map" for `mindMap` and "Diagram" for
- * `diagram`. Both render through the same `MermaidBlockView`, zoom controls
- * included (`DiagramView` wraps the committed preview for either type).
- * Keeping the alias keeps those documents rendering under their own name.
- */
-export type MermaidBlockType = 'diagram' | 'mindMap'
+/** The registered Mermaid/diagram block type name. */
+export type MermaidBlockType = 'diagram'
 
 /**
  * Container dimensions persist as pixel strings ('' = auto) so reload and
@@ -107,30 +94,4 @@ export const createReactDiagramSpec = () =>
     }
   )()
 
-/**
- * Read-compatibility alias for documents that already contain a Mind Map block.
- * Nothing offers this type any more: the toolbar inserts `diagram` with a chosen
- * template, and Mermaid's `mindmap` is one of those templates.
- */
-export const createReactMindMapSpec = () =>
-  createReactBlockSpec(
-    { type: 'mindMap', propSchema: SIZE_PROPS, content: 'plain' },
-    {
-      render: ({ block, editor, contentRef }) => (
-        <MermaidBlockSurface
-          blockId={block.id}
-          content={block.content}
-          props={block.props as { width: string; height: string; language: string }}
-          blockType="mindMap"
-          editor={editor}
-          contentRef={contentRef}
-          onCommitSize={(width, height) =>
-            editor.updateBlock(block, { props: { ...block.props, width, height } })
-          }
-          onCommitLanguage={(language) =>
-            editor.updateBlock(block, { props: { ...block.props, language } })
-          }
-        />
-      )
-    }
-  )()
+

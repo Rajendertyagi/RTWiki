@@ -29,7 +29,7 @@ pub fn parse_diagram_index(raw: &str) -> Option<usize> {
 /// revision capture, search reindex) stays with the normal page-update
 /// service path in the caller. Rich pages are walked with the same
 /// traversal and caps as extraction; diagram pages go through the
-/// versioned schema, so a v1 page serialises back as v2. Malformed
+/// versioned schema (v2). Malformed
 /// stored content is [`PageError::DiagramMalformed`], distinctly from
 /// an out-of-range index ([`PageError::DiagramNotFound`]), so the route
 /// can answer 422 vs 404.

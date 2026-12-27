@@ -518,7 +518,7 @@ pub struct NewAttachment {
   pub checksum: Option<String>,
   /// Shared upload bytes: the ingest path moves one buffer here instead of
   /// copying the file again.
-  pub data: Option<Bytes>,
+  pub data: Bytes,
   /// New rows are living unless a caller explicitly seeds a trashed fixture.
   pub deleted_at: Option<String>,
 }
@@ -530,7 +530,7 @@ pub fn insert_attachment_core(
   conn: &mut Connection,
   record: &NewAttachment,
 ) -> AttachmentResult<()> {
-  let bytes_stored: i64 = if record.data.is_none() { 0 } else { 1 };
+  let bytes_stored: i64 = 1;
   conn.execute(
     "INSERT INTO attachments (id, mime_type, byte_size, kind, extracted_text, original_name, checksum, data, bytes_stored, deleted_at) \
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -543,7 +543,7 @@ pub fn insert_attachment_core(
       record.original_name,
       record.checksum,
       // rusqlite binds slices; `Bytes` derefs to `&[u8]` without copying.
-      record.data.as_deref(),
+      record.data.as_ref(),
       bytes_stored,
       record.deleted_at,
     ],
@@ -601,7 +601,7 @@ mod tests {
       extracted_text: extracted.map(str::to_string),
       original_name: Some(format!("{id}.txt")),
       checksum: None,
-      data: Some(Bytes::from_static(b"hello")),
+      data: Bytes::from_static(b"hello"),
       deleted_at: deleted_at.map(str::to_string),
     }
   }
@@ -685,13 +685,12 @@ mod tests {
     .await
     .expect("seed");
     run(&env.worker, |conn| {
-      insert_attachment_core(
-        conn,
-        &NewAttachment {
-          data: None,
-          ..attachment("no-bytes", None, None)
-        },
-      )
+      conn.execute(
+        "INSERT INTO attachments (id, mime_type, byte_size, kind, extracted_text, original_name, checksum, data, bytes_stored, deleted_at) \
+         VALUES (?, 'text/plain', 5, 'document', NULL, 'no-bytes.txt', NULL, NULL, 0, NULL)",
+        params!["no-bytes"],
+      )?;
+      Ok(())
     })
     .await
     .expect("seed null-data row");
@@ -771,7 +770,7 @@ mod tests {
           extracted_text: None,
           original_name: Some("chunked.png".to_string()),
           checksum: None,
-          data: Some(Bytes::from(stored)),
+          data: Bytes::from(stored),
           deleted_at: None,
         },
       )

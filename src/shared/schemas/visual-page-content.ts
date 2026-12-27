@@ -35,7 +35,7 @@ export const VISUAL_PAGE_DIAGRAM_LANGUAGES = ['mermaid', 'plantuml', 'graphviz']
 
 export type VisualPageDiagramLanguage = (typeof VISUAL_PAGE_DIAGRAM_LANGUAGES)[number]
 
-/** One diagram or mind map on a page. */
+/** One diagram on a page. */
 export const VisualPageBlockSchema = z.object({
   id: z.string().min(1).max(64),
   source: z.string().max(MAX_VISUAL_SOURCE_LENGTH),

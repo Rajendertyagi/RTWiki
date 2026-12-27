@@ -157,10 +157,7 @@ export default function MermaidPageWorkspace({
   pageTitle,
   onFullscreenChange
 }: MermaidPageWorkspaceProps): JSX.Element {
-  // The secure Mermaid pipeline keys its render IDs by block type. The Mind Map
-  // page is retired, so a Diagram page is always the `diagram` token. The
-  // `mindMap` token still exists further down for reading a Mind Map block
-  // inside a rich note (blocks/diagram.tsx), which is a different surface.
+  // The secure Mermaid pipeline keys its render IDs by block type (`diagram`).
   const MERMAID_BLOCK_TYPE = 'diagram' as const
   // Parsed once per stored document rather than per render, so the block list
   // below is referentially stable while `storedContent` is unchanged.

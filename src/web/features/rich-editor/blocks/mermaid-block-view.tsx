@@ -35,7 +35,7 @@ import classes from './mermaid-block.module.css'
 import type { renderMermaidSvg } from './mermaid-render.js'
 
 /**
- * Shared preview-first view for Mermaid-backed blocks (Diagram, Mind Map).
+ * Shared preview-first view for diagram blocks.
  *
  * Normal view: the rendered (sanitized) SVG only, with a compact toolbar
  * (Edit and Fit/Actual). Edit view: a source editor on
@@ -50,7 +50,7 @@ export interface MermaidBlockViewProps {
   blockId: string
   /** The block's current plain-text Mermaid source. */
   source: string
-  blockType: 'diagram' | 'mindMap'
+  blockType: 'diagram'
   editor: BlockNoteEditor
   /**
    * ProseMirror content binding for the plain-text source. Must stay mounted
@@ -380,28 +380,26 @@ export function MermaidBlockView({
               minRows={6}
               autosize
               maxRows={18}
-              aria-label={blockType === 'diagram' ? UI_TEXT.diagramLabel : UI_TEXT.mindMapLabel}
+              aria-label={UI_TEXT.diagramLabel}
               data-testid={`${blockType}-source-input`}
             />
-            {blockType === 'diagram' ? (
-              /* The same bar the Diagram page uses, rather than a second,
-                 different picker. Two ways to choose a template in one
-                 application is the kind of inconsistency that has to be
-                 remembered rather than discovered, and this way the block also
-                 gets the variants (Flowchart's four directions) for free.
-                 Filtered to the block's own language, so a PlantUML block is
-                 offered PlantUML templates and never Mermaid ones. */
-              <DiagramTemplateBar
-                language={language}
-                onPick={(source) => {
-                  setDraft(source)
-                  debugLog('ui', 'ui_context_menu_action', {
-                    targetId: blockId,
-                    code: 'diagram-template-pick'
-                  })
-                }}
-              />
-            ) : null}
+            {/* The same bar the Diagram page uses, rather than a second,
+               different picker. Two ways to choose a template in one
+               application is the kind of inconsistency that has to be
+               remembered rather than discovered, and this way the block also
+               gets the variants (Flowchart's four directions) for free.
+               Filtered to the block's own language, so a PlantUML block is
+               offered PlantUML templates and never Mermaid ones. */}
+            <DiagramTemplateBar
+              language={language}
+              onPick={(source) => {
+                setDraft(source)
+                debugLog('ui', 'ui_context_menu_action', {
+                  targetId: blockId,
+                  code: 'diagram-template-pick'
+                })
+              }}
+            />
             <div className={classes.editActions}>
               <Button
                 size="compact-xs"
@@ -518,7 +516,7 @@ export function MermaidBlockView({
     >
       {sourceHost}
       <Text size="xs" fw={600} className={classes.caption} data-testid={`${blockType}-caption`}>
-        {blockType === 'diagram' ? UI_TEXT.diagramLabel : UI_TEXT.mindMapLabel}
+        {UI_TEXT.diagramLabel}
       </Text>
       <Group gap={4} wrap="nowrap" className={classes.previewToolbar}>
         {fitToggle}
@@ -551,10 +549,8 @@ export function MermaidBlockView({
              * the corner handle changes the box, and neither affects the other.
              *
              * Its test ids are prefixed `note-view` rather than the block type so they
-             * cannot collide with the block's own `diagram-` prefixed controls. It used
-             * to matter more than that: a retired `mindMap` block carried a second,
-             * toolbar zoom addressed as `mindMap-zoom-in`, and the two sets landed on
-             * one id. That second zoom is gone — `DiagramView` is the only view. */}
+             * cannot collide with the block's own `diagram-` prefixed controls.
+             * `DiagramView` is the only view. */}
             <DiagramView testIdPrefix="note-view">
               {renderSvg(committedSvg, committedRenderKey, errorCode !== null)}
             </DiagramView>

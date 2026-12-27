@@ -12,8 +12,8 @@ pub struct DiagramEntry {
   pub truncated: bool,
 }
 
-/// Block types carrying diagram source. `mindMap` is a read-only alias.
-const DIAGRAM_BLOCK_TYPES: [&str; 2] = ["diagram", "mindMap"];
+/// Block type carrying diagram source.
+const DIAGRAM_BLOCK_TYPE: &str = "diagram";
 
 /// Joins inline content to plain text with no separator. Text nodes are
 /// taken verbatim and a bare string is already plain content. Depth is
@@ -106,7 +106,7 @@ pub(super) fn walk_diagram_blocks(
       let is_diagram = obj
         .get("type")
         .and_then(Value::as_str)
-        .map(|t| DIAGRAM_BLOCK_TYPES.contains(&t))
+        .map(|t| t == DIAGRAM_BLOCK_TYPE)
         .unwrap_or(false);
       if is_diagram {
         let index = *count;

@@ -259,7 +259,7 @@ export async function renderMermaidSvg(
   options: {
     theme: MermaidTheme
     blockId: string
-    blockType: 'diagram' | 'mindMap'
+    blockType: 'diagram'
     /** Aborts a queued or in-flight render whose caller no longer wants it. */
     signal?: AbortSignal
   }

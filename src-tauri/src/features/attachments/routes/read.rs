@@ -329,7 +329,7 @@ mod tests {
           extracted_text: None,
           original_name: Some("chunked.png".to_string()),
           checksum: None,
-          data: Some(Bytes::from(stored)),
+          data: Bytes::from(stored),
           deleted_at: None,
         },
       )
@@ -366,7 +366,7 @@ mod tests {
           extracted_text: None,
           original_name: Some("big.png".to_string()),
           checksum: None,
-          data: Some(Bytes::from(stored)),
+          data: Bytes::from(stored),
           deleted_at: None,
         },
       )

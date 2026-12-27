@@ -1,7 +1,7 @@
 import { type BlockNoteEditor, BlockNoteSchema, type PartialBlock } from '@blocknote/core'
 import { createReactInlineMathSpec, createReactMathBlockSpec } from '@blocknote/math-block'
 import { createReactCalloutSpec } from './blocks/callout.js'
-import { createReactDiagramSpec, createReactMindMapSpec } from './blocks/diagram.js'
+import { createReactDiagramSpec } from './blocks/diagram.js'
 import { createReactDocumentSpec } from './blocks/document-block.js'
 import { createReactIncludeSpec } from './blocks/include-block.js'
 import { createReactLinkedPageSpec } from './blocks/linked-page-block.js'
@@ -21,10 +21,8 @@ import { createReactLinkedPageSpec } from './blocks/linked-page-block.js'
  *   because BlockNote's built-in `file` block renders the name in a `div` rather
  *   than an anchor, so an attached document was not clickable at all. See ADR-016
  *   for why the view route is separate and what it costs.
- * - `diagram` / `mindMap`: one Mermaid block under two registered names. Only
- *   `diagram` is offered; `mindMap` is a read alias so documents written before
- *   the Mind Map block was retired still load as live diagrams. Both come from
- *   the single implementation in blocks/diagram.tsx.
+ * - `diagram`: the Mermaid/PlantUML/Graphviz block implemented in
+ *   blocks/diagram.tsx.
  *
  * - `linkedPage`: a navigation card storing only a target page ID.
  * - `include`: a distinct read-only embedding of a referenced page, resolved
@@ -36,8 +34,7 @@ export const rtwikiBlockSchema = BlockNoteSchema.create().extend({
     mathBlock: createReactMathBlockSpec(),
     callout: createReactCalloutSpec(),
     diagram: createReactDiagramSpec(),
-    // Read alias only. Nothing inserts or offers this type; see blocks/diagram.tsx.
-    mindMap: createReactMindMapSpec(),
+
     linkedPage: createReactLinkedPageSpec(),
     include: createReactIncludeSpec(),
     documentBlock: createReactDocumentSpec()

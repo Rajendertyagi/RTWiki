@@ -252,44 +252,7 @@ test.describe('diagram view controls', () => {
     await expect.poll(state).toEqual({ x: '0px', scale: '1' })
   })
 
-  test('a note block that still holds a mindMap uses the one shared view', async ({
-    page,
-    request
-  }) => {
-    // The retired `mindMap` block used to carry a SECOND zoom in its toolbar,
-    // addressed `mindMap-zoom-in`, beside the shared cluster's `note-view-zoom-in`.
-    // Two zooms meant a legacy block's scale depended on which control the reader
-    // pressed, and the two sets could collide on one id. `DiagramView` is now the
-    // only view, so this asserts exactly that: the shared control is present and the
-    // old one is gone.
-    const title = `VC mindmap ${Date.now()}`
-    await seedNote(request, title, {
-      id: 'mm',
-      type: 'mindMap',
-      content: 'mindmap\n  root((R))\n    A'
-    })
-    await page.goto('/')
-    await page.getByRole('button', { name: `Open ${title}`, exact: true }).click()
-    await expect(page.locator('[data-testid="mindMap-svg"] svg').first()).toBeVisible({
-      timeout: 20_000
-    })
 
-    // One view, resolving to one element.
-    await expect(page.getByTestId('note-view-zoom-in')).toHaveCount(1)
-    await expect(page.getByTestId('note-view-pan-up')).toHaveCount(1)
-    // The removed width-based zoom leaves nothing behind.
-    await expect(page.getByTestId('mindMap-zoom-in')).toHaveCount(0)
-    await expect(page.getByTestId('mindMap-zoom-out')).toHaveCount(0)
-
-    // And it is the working one: pressing it scales the picture.
-    const state = () => readViewState(page, '[data-testid="mindMap-svg"]')
-    await expect.poll(state).toEqual({ x: '0px', scale: '1' })
-    // The preview pane is `${blockType}-preview`, so a `mindMap` block's is not
-    // `diagram-preview`.
-    await page.locator('[data-testid="mindMap-preview"]').hover()
-    await page.getByTestId('note-view-zoom-in').click()
-    await expect.poll(state).toEqual({ x: '0px', scale: '1.25' })
-  })
 
   // The three tests below each guard one reported fault. Every one was reproduced
   // on screen first and the measurement is in the comment, because a fault that

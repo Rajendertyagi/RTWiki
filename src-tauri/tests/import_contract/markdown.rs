@@ -92,7 +92,7 @@ async fn markdown_route_envelope_and_refusals() {
           extracted_text: Some("broken".to_string()),
           original_name: Some("broken.docx".to_string()),
           checksum: Some("broken".to_string()),
-          data: Some(broken_docx.into()),
+          data: broken_docx.into(),
           deleted_at: None,
         },
       )

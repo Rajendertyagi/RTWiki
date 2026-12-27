@@ -35,7 +35,7 @@ fn diagram_update_pure_cases() {
     &PageType::Rich,
     &json!([
       {"type":"diagram","content":"first"},
-      {"type":"bulletListItem","content":[],"children":[{"type":"diagram","content":"second"},{"type":"mindMap","content":"third"}]}
+      {"type":"bulletListItem","content":[],"children":[{"type":"diagram","content":"second"},{"type":"diagram","content":"third"}]}
     ])
     .to_string(),
     2,
@@ -104,7 +104,7 @@ fn diagram_update_pure_cases() {
     Err(PageError::DiagramMalformed(_))
   ));
 
-  // Diagram pages: v2 entry update + v1 rewritten as v2.
+  // Diagram pages: v2 entry update + v1 rejected as malformed.
   let updated = update_diagram_source(
     &PageType::Diagram,
     &json!({"version":2,"type":"diagram","blocks":[{"id":"a","source":"first"},{"id":"b","source":"second","language":"graphviz"}]})

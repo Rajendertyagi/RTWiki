@@ -107,7 +107,7 @@ describe('search/preview extraction for visual knowledge blocks', () => {
       richPage([
         { id: 'm', type: 'mathBlock', content: 'E=mc^2' },
         { id: 'd', type: 'diagram', content: 'graph TD\n A-->B' },
-        { id: 'mm', type: 'mindMap', content: 'mindmap\n root((X))' },
+
         {
           id: 'p',
           type: 'paragraph',
@@ -117,7 +117,7 @@ describe('search/preview extraction for visual knowledge blocks', () => {
     )
     expect(text).toContain('visible prose')
     expect(text).not.toContain('graph TD')
-    expect(text).not.toContain('mindmap')
+
     expect(text).not.toContain('{')
   })
 })

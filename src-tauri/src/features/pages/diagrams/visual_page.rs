@@ -64,7 +64,7 @@ pub(super) fn normalize_language(value: Option<&Value>) -> VisualPageDiagramLang
 }
 
 // ---------------------------------------------------------------------------
-// Visual-page content (v1/v2 schema, `visual-page-content.ts`)
+// Visual-page content (v2 schema, `visual-page-content.ts`)
 // ---------------------------------------------------------------------------
 
 /// One diagram block on a dedicated Diagram page, normalised on read:
@@ -79,9 +79,7 @@ pub struct VisualPageBlock {
   pub height: Option<String>,
 }
 
-/// The normalised shape every caller works with, whichever version was
-/// stored. The stored `type` marker (including retired `mindmap`) always
-/// normalises to the canonical Diagram page type.
+/// The normalised shape every caller works with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalisedVisualPage {
   pub blocks: Vec<VisualPageBlock>,

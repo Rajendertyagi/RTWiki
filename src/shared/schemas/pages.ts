@@ -16,9 +16,8 @@ import { VISUAL_PAGE_DIAGRAM_LANGUAGES } from './visual-page-content.js'
  * type cannot be added to one without the others (AGENTS.md §5 — one source of
  * truth).
  *
- * `mindmap` is deliberately absent: migration 010 rewrites any surviving row to
- * `diagram`, so a row that still holds it is a corrupted database and is
- * rejected rather than silently coerced.
+ * `mindmap` is deliberately absent: Mermaid `mindmap` diagrams are stored under
+ * `diagram`, so a row with `page_type = 'mindmap'` is rejected.
  */
 export const PAGE_TYPES = ['rich', 'html', 'diagram', 'markdown', 'code', 'file', 'render'] as const
 

@@ -68,7 +68,7 @@ pub async fn replace_file_note_attachment(
             extracted_text: prepared.attachment.extracted_text.clone(),
             original_name: Some(prepared.attachment.original_name.clone()),
             checksum: Some(prepared.attachment.checksum.clone()),
-            data: Some(prepared.attachment.data.clone()),
+            data: prepared.attachment.data.clone(),
             deleted_at: None,
           },
         )

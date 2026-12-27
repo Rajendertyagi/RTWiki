@@ -12,7 +12,7 @@
 //! each): HTML pages index body text only, excluding `script`/`style`/
 //! `template` subtrees, comments and head metadata, with entities
 //! decoded by the parser; rich pages index prose/code/captions/tables
-//! at every nesting level but never formula/diagram/mind-map source,
+//! at every nesting level but never formula/diagram source,
 //! unknown block types, or the unsupported-block preservation payload;
 //! Markdown pages index the source with `%%…%%` comments stripped
 //! *before* the cap; diagram pages index nothing; code/render pages

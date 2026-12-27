@@ -69,7 +69,7 @@ export async function renderDiagramSvg(
   opts: {
     blockId: string
     theme: MermaidTheme
-    blockType: 'diagram' | 'mindMap'
+    blockType: 'diagram'
     /** Aborts a queued or in-flight render whose caller no longer wants it. */
     signal?: AbortSignal
   }
@@ -486,7 +486,7 @@ async function renderGraphvizSvg(
   opts: {
     blockId: string
     theme: MermaidTheme
-    blockType: 'diagram' | 'mindMap'
+    blockType: 'diagram'
     signal?: AbortSignal
   }
 ): Promise<MermaidRenderResult> {
@@ -936,7 +936,7 @@ async function renderPlantumlSvg(
   opts: {
     blockId: string
     theme: MermaidTheme
-    blockType: 'diagram' | 'mindMap'
+    blockType: 'diagram'
     signal?: AbortSignal
   }
 ): Promise<MermaidRenderResult> {

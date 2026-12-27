@@ -649,7 +649,7 @@ export const UI_TEXT = {
   newAfterCodePage: 'New Code Note after',
   newAfterFilePage: 'New Document after',
   newAfterRenderPage: 'New Render Note after',
-  newAfterMindMapPage: 'New Mind Map Page after',
+
   newRichPage: 'New Rich Note',
   newMarkdownPage: 'New Markdown Page',
   newHtmlRootPage: 'New HTML Page',
@@ -835,7 +835,7 @@ export const UI_TEXT = {
   diagramLanguageGraphviz: 'Graphviz',
   diagramInsertPlantuml: 'PlantUML diagram',
   diagramInsertGraphviz: 'Graphviz diagram',
-  mindMapLabel: 'Mind map',
+
   calloutLabel: 'Callout',
   calloutInfoLabel: 'Info callout',
   calloutNoteLabel: 'Note callout',
@@ -870,27 +870,26 @@ export const UI_TEXT = {
   diagramDownloadPngSuccess: 'PNG downloaded',
   diagramDownloadPngFailed: 'Could not download PNG',
   diagramTemplateLabel: 'Starter template',
-  mindMapFitLabel: 'Fit width',
-  mindMapActualSizeLabel: 'Actual size',
+
   calloutChangeTypeLabel: 'Change callout type',
   resizeHandleLabel: 'Resize block',
   sizePresetLabel: 'Size',
   diagramPage: 'Diagram',
-  mindMapPage: 'Mind map',
+
   newDiagramPage: 'Diagram page',
-  newMindMapPage: 'Mind map page',
+
   createDiagramPage: 'Create Diagram Page',
   createMarkdownPage: 'Create Markdown Page',
-  createMindMapPage: 'Create Mind Map Page',
+
   diagramWorkspaceEditLabel: 'Edit diagram',
-  mindMapWorkspaceEditLabel: 'Edit mind map',
+
   markdownWorkspaceEditLabel: 'Edit source',
   markdownWorkspacePreviewLabel: 'Preview',
   markdownEditorLabel: 'Markdown source editor',
   /** Heading of the read-only frontmatter properties panel (M7c1). */
   markdownPropertiesLabel: 'Properties',
   diagramWorkspacePreviewLabel: 'Diagram preview',
-  mindMapWorkspacePreviewLabel: 'Mind map preview',
+
   workspaceFullscreenLabel: 'Full screen',
   workspaceExitFullscreenLabel: 'Exit full screen',
   workspaceSourceLabel: 'Source',

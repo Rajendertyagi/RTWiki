@@ -26,10 +26,10 @@ const PROSE_PROP_NAMES = ['caption'] as const
 
 /**
  * Block types whose `content` is machine source rather than readable prose.
- * LaTeX, Mermaid and mind-map source are not something a reader sees. The
+ * LaTeX and Mermaid source are not something a reader sees. The
  * server-side search extractor withholds the same types for the same reason.
  */
-const SOURCE_ONLY_BLOCK_TYPES = new Set(['mathBlock', 'diagram', 'mindMap', 'hologramBlock'])
+const SOURCE_ONLY_BLOCK_TYPES = new Set(['mathBlock', 'diagram', 'hologramBlock'])
 
 /** True when a block's `content` is a preserved unknown block, not prose. */
 function isPreservationPayload(content: unknown): boolean {
