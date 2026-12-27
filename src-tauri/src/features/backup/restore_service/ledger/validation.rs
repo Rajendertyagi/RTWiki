@@ -467,3 +467,36 @@ pub fn inspect_control_ledger(data_dir: &Path) -> ControlLedgerRead {
     Err(fault) => fault,
   }
 }
+
+/// Offline non-mutating control-ledger inspection over
+/// [`crate::core::db::inspect::open_for_inspection`].
+///
+/// Used exclusively by offline startup/recovery paths (`reconcile_startup`,
+/// `recorded_recovery`, `recorded_recovery_for` — `F09`) so inspecting an
+/// existing `restore-control.sqlite` never writes to it or creates `-wal`/`-shm`
+/// sidecars (while runtime status polling and restore writes continue using
+/// [`inspect_control_ledger`] and [`open_control_connection`]).
+pub fn inspect_control_ledger_offline(data_dir: &Path) -> ControlLedgerRead {
+  if data_dir.as_os_str().is_empty() {
+    return ControlLedgerRead::Absent;
+  }
+  let path = control_ledger_path(data_dir);
+  match crate::core::db::inspect::open_for_inspection(&path) {
+    crate::core::db::inspect::InspectOpen::Missing => ControlLedgerRead::Absent,
+    crate::core::db::inspect::InspectOpen::EmptyFile => {
+      ControlLedgerRead::Uninitialized("the restore control ledger is empty".to_string())
+    }
+    crate::core::db::inspect::InspectOpen::CorruptHeader(_) => {
+      ControlLedgerRead::Unusable("the restore control ledger is not a SQLite database".to_string())
+    }
+    crate::core::db::inspect::InspectOpen::IoOrLockError(detail) => {
+      ControlLedgerRead::Unusable(detail)
+    }
+    crate::core::db::inspect::InspectOpen::Ready(insp) => {
+      match verify_ledger_for_read(insp.conn()) {
+        Ok(snapshot) => ControlLedgerRead::Ready(snapshot),
+        Err(fault) => fault,
+      }
+    }
+  }
+}

@@ -289,12 +289,8 @@ async fn client_error_written_to_log_file_shape() {
   std::fs::create_dir_all(&web_dir).expect("web dir");
   std::fs::write(web_dir.join("index.html"), "<html></html>").expect("index");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      temp.join("data/rtwiki.sqlite"),
-      temp.join("data/attachments"),
-      common::test_logger(),
-    )
-    .expect("db worker starts"),
+    DbWorker::start_blocking(temp.join("data/rtwiki.sqlite"), common::test_logger())
+      .expect("db worker starts"),
   );
   let config = create_config(
     &temp.join("base"),

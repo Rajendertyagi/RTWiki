@@ -42,8 +42,7 @@ async fn a_freshly_migrated_backup_records_every_required_migration() {
     .expect("open backup");
   let names = migration_names(&conn);
   drop(conn);
-  assert!(names.contains(&"013_create_import_sources".to_string()));
-  assert!(names.contains(&"017_template_snippet_flags".to_string()));
+  assert_eq!(names, vec!["001_initial".to_string()]);
   assert!(validate_backup_file(
     &fixture.good_backup,
     shared_logger(&fixture.fx.logger).as_ref()
@@ -179,10 +178,7 @@ async fn the_schema_must_match_the_build_in_both_directions() {
   let behind = fixture.fx.backups_dir().join("behind.sqlite");
   corrupt_into(&fixture.good_backup, &behind, |target| {
     target
-      .execute(
-        "DELETE FROM _migrations WHERE name = '003_page_hierarchy'",
-        [],
-      )
+      .execute("DELETE FROM _migrations WHERE name = '001_initial'", [])
       .expect("delete migration");
   });
   assert_eq!(

@@ -101,12 +101,8 @@ async fn a_cancelled_listener_drain_stays_owned_through_the_lifecycle() {
   let base = std::env::temp_dir().join(format!("rtwiki-lifecycle-drain-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&base).expect("base dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      base.join("rtwiki.sqlite"),
-      base.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker starts"),
+    DbWorker::start_blocking(base.join("rtwiki.sqlite"), create_console_logger())
+      .expect("worker starts"),
   );
 
   // A handler that signals it started and waits for the test to release it.
@@ -249,13 +245,9 @@ async fn startup_failure_settlement_is_bounded_and_continues_remaining_resources
   std::fs::create_dir_all(&base).expect("base dir");
   let logger = create_console_logger();
   let worker = Arc::new(
-    DbWorker::start(
-      base.join("rtwiki.sqlite"),
-      base.join("attachments"),
-      logger.clone(),
-    )
-    .await
-    .expect("worker starts"),
+    DbWorker::start(base.join("rtwiki.sqlite"), logger.clone())
+      .await
+      .expect("worker starts"),
   );
   let pool = Arc::new(ParserWorkerPool::new(2));
 
@@ -331,13 +323,9 @@ async fn startup_failure_retains_unsettled_lifecycle_and_does_not_request_quit()
   let paths = RuntimePaths::from_base(&base, true);
   let logger = create_console_logger();
   let worker = Arc::new(
-    DbWorker::start(
-      paths.database_path.clone(),
-      paths.attachments_dir.clone(),
-      logger.clone(),
-    )
-    .await
-    .expect("start db worker"),
+    DbWorker::start(paths.database_path.clone(), logger.clone())
+      .await
+      .expect("start db worker"),
   );
   let intent = Arc::new(crate::core::shutdown_intent::ShutdownIntent::new());
   let recovery = Arc::new(crate::shell::lifecycle::StartupRecoveryGate::new());
@@ -439,13 +427,9 @@ async fn startup_failure_halts_on_coordinator_failed_and_returns_coordinator_own
   let paths = RuntimePaths::from_base(&base, true);
   let logger = create_console_logger();
   let worker = Arc::new(
-    DbWorker::start(
-      paths.database_path.clone(),
-      paths.attachments_dir.clone(),
-      logger.clone(),
-    )
-    .await
-    .expect("start db worker"),
+    DbWorker::start(paths.database_path.clone(), logger.clone())
+      .await
+      .expect("start db worker"),
   );
   let mut opts = crate::shell::lifecycle::LifecycleOptions::new(
     paths.data_dir.clone(),

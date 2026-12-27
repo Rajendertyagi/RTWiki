@@ -87,10 +87,10 @@ fn db_and_attachments(temp: &TempDir) -> (PathBuf, PathBuf) {
   (db_path, attachments_dir)
 }
 
-fn run_one(db_path: &Path, attachments_dir: &Path, logger: &dyn Logger) -> Vec<String> {
+fn run_one(db_path: &Path, _attachments_dir: &Path, logger: &dyn Logger) -> Vec<String> {
   let mut conn = Connection::open(db_path).expect("open temp database");
   apply_pragmas(&conn).expect("apply startup pragmas");
-  let names = run_migrations(&mut conn, attachments_dir, logger).expect("migrations complete");
+  let names = run_migrations(&mut conn, logger).expect("migrations complete");
   drop(conn);
   names
 }

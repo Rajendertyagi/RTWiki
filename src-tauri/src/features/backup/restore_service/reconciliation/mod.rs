@@ -16,7 +16,8 @@ mod decision;
 
 use super::generation::{read_generation_file, GenerationState};
 use super::ledger::{
-  control_ledger_path, inspect_control_ledger, ControlLedger, ControlLedgerRead, LedgerStage,
+  control_ledger_path, inspect_control_ledger_offline, ControlLedger, ControlLedgerRead,
+  LedgerStage,
 };
 use super::leftovers::has_any_restore_artifacts;
 use super::verify::prove_database;
@@ -95,8 +96,32 @@ fn has_restore_evidence(data_dir: &Path, generation: &GenerationState) -> bool {
 /// and closing the last WAL connection checkpoints and deletes the WAL/SHM -
 /// files an unfinished quarantine manifest pinned byte-for-byte.
 pub fn reconcile_startup(data_dir: &Path) -> StartupDecision {
-  let ledger = inspect_control_ledger(data_dir);
+  let ledger = inspect_control_ledger_offline(data_dir);
   reconcile_startup_with(data_dir, ledger, read_generation_file)
+}
+
+/// Seam allowing a single scoped startup inspection session to supply both the
+/// live generation read and full restore proof without reopening or recopying
+/// the database (`F08`).
+pub trait StartupLiveProbe {
+  fn read_generation(&mut self, database: &Path) -> GenerationState;
+  fn prove(
+    &mut self,
+    database: &Path,
+    expected: &[&str],
+    logger: &dyn Logger,
+  ) -> Result<String, String>;
+}
+
+/// Runs startup reconciliation using a caller-supplied offline inspection
+/// session so a single scoped handle serves port resolution, generation reads,
+/// and full restore proof (`F08`).
+pub fn reconcile_startup_with_session(
+  data_dir: &Path,
+  probe: &mut impl StartupLiveProbe,
+) -> StartupDecision {
+  let ledger = inspect_control_ledger_offline(data_dir);
+  reconcile_startup_with_probes(data_dir, ledger, probe)
 }
 
 /// [`reconcile_startup`] with the ledger read already done and the live read as
@@ -107,6 +132,29 @@ fn reconcile_startup_with(
   ledger: ControlLedgerRead,
   read_live: impl FnOnce(&Path) -> GenerationState,
 ) -> StartupDecision {
+  struct FnProbe<F>(Option<F>);
+  impl<F: FnOnce(&Path) -> GenerationState> StartupLiveProbe for FnProbe<F> {
+    fn read_generation(&mut self, database: &Path) -> GenerationState {
+      self.0.take().expect("read_live called once")(database)
+    }
+    fn prove(
+      &mut self,
+      database: &Path,
+      expected: &[&str],
+      logger: &dyn Logger,
+    ) -> Result<String, String> {
+      prove_database(database, expected, logger)
+    }
+  }
+  let mut probe = FnProbe(Some(read_live));
+  reconcile_startup_with_probes(data_dir, ledger, &mut probe)
+}
+
+fn reconcile_startup_with_probes(
+  data_dir: &Path,
+  ledger: ControlLedgerRead,
+  probe: &mut impl StartupLiveProbe,
+) -> StartupDecision {
   if let Some(decision) = decide_unfinished_recovery(&ledger) {
     return decision;
   }
@@ -114,7 +162,7 @@ fn reconcile_startup_with(
     return decision;
   }
   let database = data_dir.join(DATABASE_FILENAME);
-  let generation = read_live(&database);
+  let generation = probe.read_generation(&database);
   let decision = decide_startup(data_dir, &generation, &ledger);
   let expected = match (&decision, &ledger) {
     (StartupDecision::RecordSuccess { operation_id }, ControlLedgerRead::Ready(snapshot)) => {
@@ -130,7 +178,7 @@ fn reconcile_startup_with(
     _ => None,
   };
   if let Some((operation_id, expected_generation)) = expected {
-    if let Err(detail) = prove_database(&database, &[expected_generation.as_str()], &SilentLogger) {
+    if let Err(detail) = probe.prove(&database, &[expected_generation.as_str()], &SilentLogger) {
       return StartupDecision::RecoveryRequired {
         operation_id: Some(operation_id.clone()),
         detail: format!(

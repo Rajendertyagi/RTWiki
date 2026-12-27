@@ -29,13 +29,9 @@ pub(crate) struct TestWorker {
 impl TestWorker {
   pub(crate) async fn start(label: &str) -> Self {
     let dir = temp_root(label);
-    let worker = DbWorker::start(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .await
-    .expect("worker starts");
+    let worker = DbWorker::start(dir.join("rtwiki.sqlite"), create_console_logger())
+      .await
+      .expect("worker starts");
     Self {
       worker: Arc::new(worker),
       dir,

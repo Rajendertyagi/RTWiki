@@ -6,6 +6,7 @@
 //! worker exists) and writes the expected restored generation into the private
 //! staged candidate, so it commits with the restore.
 
+use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::features::settings::repo::{
   read_generation_strict, write_generation_core, GENERATION_BASELINE,
 };
@@ -41,35 +42,24 @@ impl GenerationState {
   }
 }
 
-/// Opens an existing database for read-only inspection. Uses
-/// `SQLITE_OPEN_READ_WRITE` (never `CREATE`) plus `PRAGMA query_only = ON` so
-/// SQLite can recover a crashed WAL file; falls back to
-/// `SQLITE_OPEN_READ_ONLY` only if the OS denies write access.
-pub(super) fn open_readonly_wal_safe(database: &Path) -> rusqlite::Result<Connection> {
-  if let Ok(conn) = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE) {
-    if conn.execute_batch("PRAGMA query_only = ON").is_ok() {
-      return Ok(conn);
-    }
-  }
-  Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
-}
-
-/// Reads the generation from `database` through its own read-only connection.
-/// Never creates a database and never writes.
-pub fn read_generation_file(database: &Path) -> GenerationState {
-  if !database.is_file() {
-    return GenerationState::Absent;
-  }
-  let conn = match open_readonly_wal_safe(database) {
-    Ok(conn) => conn,
-    Err(err) => {
-      return GenerationState::Unreadable(format!("the database cannot be opened: {err}"))
-    }
-  };
-  match read_generation_strict(&conn) {
+/// Reads the generation from an already-open read-only inspection connection.
+pub fn read_generation_from_connection(conn: &Connection) -> GenerationState {
+  match read_generation_strict(conn) {
     Ok(None) => GenerationState::Baseline,
     Ok(Some(generation)) => GenerationState::Value(generation),
     Err(detail) => GenerationState::Unreadable(detail),
+  }
+}
+
+/// Reads the generation from `database` through the unified offline
+/// non-mutating inspection opener. Never creates a database and never writes.
+pub fn read_generation_file(database: &Path) -> GenerationState {
+  match open_for_inspection(database) {
+    InspectOpen::Missing | InspectOpen::EmptyFile => GenerationState::Absent,
+    InspectOpen::CorruptHeader(detail) | InspectOpen::IoOrLockError(detail) => {
+      GenerationState::Unreadable(detail)
+    }
+    InspectOpen::Ready(insp) => read_generation_from_connection(insp.conn()),
   }
 }
 

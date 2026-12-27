@@ -1,4 +1,4 @@
-﻿use super::super::super::{DbWorker, LifecycleState};
+use super::super::super::{DbWorker, LifecycleState};
 use super::helpers::*;
 use crate::core::error::CoreError;
 use std::sync::Arc;
@@ -62,13 +62,9 @@ async fn aborting_reopen_during_spawn_settles_the_lifecycle() {
   let dir = temp_dir("abort-reopen-spawn");
   let (logger, entered, release) = GateLogger::new();
   let worker = Arc::new(
-    DbWorker::start(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      logger.clone(),
-    )
-    .await
-    .expect("worker starts"),
+    DbWorker::start(dir.join("rtwiki.sqlite"), logger.clone())
+      .await
+      .expect("worker starts"),
   );
   let close = worker.close(Duration::from_secs(10)).await;
   assert!(close.closed, "{close:?}");
@@ -127,8 +123,7 @@ async fn aborting_start_leaks_no_thread_or_file_lock() {
   let starter = {
     let logger = logger.clone();
     let db_path = db_path.clone();
-    let attachments = dir.join("attachments");
-    tokio::spawn(async move { DbWorker::start(db_path, attachments, logger).await })
+    tokio::spawn(async move { DbWorker::start(db_path, logger).await })
   };
   // The abort is placed deterministically: startup is blocked on the gate.
   entered
@@ -159,7 +154,7 @@ async fn aborting_start_leaks_no_thread_or_file_lock() {
     }
   }
 
-  let worker = DbWorker::start(db_path, dir.join("attachments"), logger)
+  let worker = DbWorker::start(db_path, logger)
     .await
     .expect("a clean start after the abort");
   let probe = worker

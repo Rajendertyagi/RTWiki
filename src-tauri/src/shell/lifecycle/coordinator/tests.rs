@@ -24,13 +24,9 @@ fn temp_dir(label: &str) -> PathBuf {
 
 async fn start_worker(dir: &std::path::Path) -> Arc<DbWorker> {
   Arc::new(
-    DbWorker::start(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .await
-    .expect("worker starts"),
+    DbWorker::start(dir.join("rtwiki.sqlite"), create_console_logger())
+      .await
+      .expect("worker starts"),
   )
 }
 

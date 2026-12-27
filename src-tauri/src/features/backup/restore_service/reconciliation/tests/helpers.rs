@@ -78,9 +78,6 @@ pub(super) fn dir() -> TempDir {
 pub(super) fn migrated_database(dir: &Path, generation: &str) {
   let database = dir.join(DATABASE_FILENAME);
   let mut conn = rusqlite::Connection::open(&database).expect("db");
-  let attachments = dir.join("attachments");
-  std::fs::create_dir_all(&attachments).expect("attachments");
-  crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
-    .expect("migrations");
+  crate::core::db::migrations::run_migrations(&mut conn, &SilentLogger).expect("migrations");
   crate::features::settings::repo::write_generation_core(&conn, generation).expect("generation");
 }

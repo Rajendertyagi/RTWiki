@@ -362,10 +362,7 @@ fn the_matrix_reads_and_applies_a_successful_restore() {
   let database = dir.path().join(DATABASE_FILENAME);
   {
     let mut conn = rusqlite::Connection::open(&database).expect("db");
-    let attachments = dir.path().join("attachments");
-    std::fs::create_dir_all(&attachments).expect("attachments");
-    crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
-      .expect("migrations");
+    crate::core::db::migrations::run_migrations(&mut conn, &SilentLogger).expect("migrations");
     crate::features::settings::repo::write_generation_core(&conn, "r1").expect("generation");
   }
   // A ledger with an unresolved operation expecting O -> R.
@@ -407,10 +404,7 @@ fn c1_startup_refuses_matching_generation_when_foreign_key_check_fails() {
   let database = dir.path().join(DATABASE_FILENAME);
   {
     let mut conn = rusqlite::Connection::open(&database).expect("db");
-    let attachments = dir.path().join("attachments");
-    std::fs::create_dir_all(&attachments).expect("attachments");
-    crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
-      .expect("migrations");
+    crate::core::db::migrations::run_migrations(&mut conn, &SilentLogger).expect("migrations");
     crate::features::settings::repo::write_generation_core(&conn, "r-fk").expect("generation");
     // Disable FK enforcement to inject an orphaned parent reference that
     // passes `PRAGMA integrity_check` but fails `PRAGMA foreign_key_check`.
@@ -448,10 +442,7 @@ fn c1_startup_never_promotes_needs_recovery_even_with_matching_generation() {
   let database = dir.path().join(DATABASE_FILENAME);
   {
     let mut conn = rusqlite::Connection::open(&database).expect("db");
-    let attachments = dir.path().join("attachments");
-    std::fs::create_dir_all(&attachments).expect("attachments");
-    crate::core::db::migrations::run_migrations(&mut conn, &attachments, &SilentLogger)
-      .expect("migrations");
+    crate::core::db::migrations::run_migrations(&mut conn, &SilentLogger).expect("migrations");
     crate::features::settings::repo::write_generation_core(&conn, "r-nr").expect("generation");
   }
   let ledger = ControlLedger::init_new(dir.path()).expect("ledger");

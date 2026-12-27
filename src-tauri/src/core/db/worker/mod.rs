@@ -70,6 +70,10 @@ type WorkerThread = (
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpenMode {
   CreateOrOpen,
+  /// Used only by `start_backend()` immediately after its
+  /// `StartupInspectionSession` has already enforced
+  /// `AdmissionPolicy::CreateOrOpen`, avoiding a redundant hot-journal copy.
+  CreateOrOpenPreAdmitted,
   OpenExisting,
 }
 
@@ -79,7 +83,6 @@ pub(super) enum OpenMode {
 #[derive(Clone)]
 struct WorkerSpec {
   db_path: PathBuf,
-  attachments_dir: PathBuf,
   logger: SharedLogger,
 }
 

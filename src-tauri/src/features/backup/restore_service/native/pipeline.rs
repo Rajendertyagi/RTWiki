@@ -15,7 +15,6 @@ use crate::core::remaining_until;
 use crate::features::backup::BackupGuard;
 #[cfg(test)]
 use crate::features::settings::repo::{read_generation_strict, GENERATION_BASELINE};
-use rusqlite::{Connection, OpenFlags};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -282,9 +281,22 @@ async fn verify_page_size_compatibility(
     })?
     .ok_or_else(|| StepFailure::Refused("the live database reported no page_size".to_string()))?;
   let staged_page_size = match leased_step(lease, move || {
-    let conn = Connection::open_with_flags(staged.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-      .map_err(|err| format!("the staged backup cannot be opened to read page_size: {err}"))?;
-    crate::core::db::pragmas::read_pragma(&conn, "page_size")
+    let insp = match crate::core::db::inspect::open_for_inspection(staged.path()) {
+      crate::core::db::inspect::InspectOpen::Ready(insp) => insp,
+      crate::core::db::inspect::InspectOpen::Missing => {
+        return Err("the staged backup file is missing".to_string());
+      }
+      crate::core::db::inspect::InspectOpen::EmptyFile
+      | crate::core::db::inspect::InspectOpen::CorruptHeader(_) => {
+        return Err("the staged backup is not a valid SQLite database".to_string());
+      }
+      crate::core::db::inspect::InspectOpen::IoOrLockError(err) => {
+        return Err(format!(
+          "the staged backup cannot be opened to read page_size: {err}"
+        ));
+      }
+    };
+    crate::core::db::pragmas::read_pragma(insp.conn(), "page_size")
       .ok_or_else(|| "the staged backup reported no page_size".to_string())
   })
   .await

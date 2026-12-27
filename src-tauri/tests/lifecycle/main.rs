@@ -143,7 +143,6 @@ fn make_fixture() -> Fixture {
   let worker = Arc::new(
     DbWorker::start_blocking(
       base.join("data").join("rtwiki.sqlite"),
-      base.join("data").join("attachments"),
       shared_logger(&logger),
     )
     .expect("db worker starts"),

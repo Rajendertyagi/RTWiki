@@ -350,7 +350,7 @@ async fn production_lifecycle_defers_pending_listener_and_classifies_listener_fa
   let db_path = data_dir.join("rtwiki.sqlite");
   let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
   let worker = Arc::new(
-    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+    DbWorker::start(db_path, logger.clone())
       .await
       .expect("start real DbWorker"),
   );
@@ -451,7 +451,7 @@ async fn shutdown_marker_deletion_failure_classifies_exit_as_recoverable() {
   let db_path = data_dir.join("rtwiki.sqlite");
   let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
   let worker = Arc::new(
-    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+    DbWorker::start(db_path, logger.clone())
       .await
       .expect("start real DbWorker"),
   );
@@ -524,7 +524,7 @@ async fn concurrent_shutdown_requests_converge_and_upgrade_stop_server_to_quit()
   let db_path = data_dir.join("rtwiki.sqlite");
   let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
   let worker = Arc::new(
-    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+    DbWorker::start(db_path, logger.clone())
       .await
       .expect("start real DbWorker"),
   );
@@ -637,7 +637,7 @@ async fn concurrent_shutdown_admission_races_with_restore_admission_cleanly() {
   let db_path = data_dir.join("rtwiki.sqlite");
   let logger = create_logger(log_dir.join("rtwiki.log"), LoggerOptions::default());
   let worker = Arc::new(
-    DbWorker::start(db_path, data_dir.join("attachments"), logger.clone())
+    DbWorker::start(db_path, logger.clone())
       .await
       .expect("start real DbWorker"),
   );

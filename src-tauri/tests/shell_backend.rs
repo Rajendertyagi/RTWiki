@@ -263,12 +263,8 @@ async fn kept_pre_restore_files_from_a_completed_restore_do_not_block_startup() 
     .expect("succeeded");
   let mut conn = rusqlite::Connection::open(&fixture.paths.database_path).expect("live database");
   std::fs::create_dir_all(&fixture.paths.attachments_dir).expect("attachments dir");
-  rtwiki_lib::core::db::migrations::run_migrations(
-    &mut conn,
-    &fixture.paths.attachments_dir,
-    common::test_logger().as_ref(),
-  )
-  .expect("migrations");
+  rtwiki_lib::core::db::migrations::run_migrations(&mut conn, common::test_logger().as_ref())
+    .expect("migrations");
   rtwiki_lib::features::settings::repo::write_generation_core(&conn, "gen-completed")
     .expect("write generation");
   drop(conn);
@@ -310,7 +306,11 @@ async fn an_interrupted_staged_restore_refuses_to_create_an_empty_database() {
 async fn a_stale_staged_candidate_with_a_live_database_does_not_block_startup() {
   let fixture = Fixture::new(true);
   ControlLedger::init_new(&fixture.paths.data_dir).expect("control ledger");
-  drop(rusqlite::Connection::open(&fixture.paths.database_path).expect("live database"));
+  let mut conn = rusqlite::Connection::open(&fixture.paths.database_path).expect("live database");
+  std::fs::create_dir_all(&fixture.paths.attachments_dir).expect("attachments dir");
+  rtwiki_lib::core::db::migrations::run_migrations(&mut conn, common::test_logger().as_ref())
+    .expect("migrations");
+  drop(conn);
   std::fs::write(
     fixture.paths.data_dir.join(RESTORE_STAGING_FILENAME),
     b"stale staged candidate",

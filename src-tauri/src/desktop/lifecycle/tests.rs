@@ -41,6 +41,7 @@ fn empty_shell_state() -> ShellState {
     paths: RuntimePaths::from_base(&std::env::temp_dir(), true),
     backend: Arc::new(BackendSlot::new()),
     port: Mutex::new(0),
+    port_override: None,
     shutdown_intent: Arc::new(ShutdownIntent::new()),
     geometry: Arc::new(crate::geom::GeometrySaver::new()),
     close_prompt_signal: ClosePromptSignal::new(),
@@ -417,11 +418,9 @@ async fn failed_coordinator_owned_halts_exit_executor_and_prevents_exit() {
   ));
   std::fs::create_dir_all(&base).expect("create temp dir");
   let db_path = base.join("rtwiki.sqlite");
-  let attachments_dir = base.join("attachments");
-  std::fs::create_dir_all(&attachments_dir).expect("create attachments dir");
   let logger = crate::core::logging::create_console_logger();
   let worker = Arc::new(
-    crate::core::db::DbWorker::start(db_path, attachments_dir, logger)
+    crate::core::db::DbWorker::start(db_path, logger)
       .await
       .expect("start db worker"),
   );
@@ -495,13 +494,9 @@ async fn geometry_capture_before_exit_intent_precedes_saver_sealing() {
   let paths = RuntimePaths::from_base(&base, true);
   let logger = crate::core::logging::create_console_logger();
   let worker = Arc::new(
-    crate::core::db::DbWorker::start(
-      paths.database_path.clone(),
-      paths.attachments_dir.clone(),
-      logger,
-    )
-    .await
-    .expect("start db worker"),
+    crate::core::db::DbWorker::start(paths.database_path.clone(), logger)
+      .await
+      .expect("start db worker"),
   );
   let saver = Arc::new(crate::geom::GeometrySaver::new());
   saver.attach(Arc::clone(&worker)).await;

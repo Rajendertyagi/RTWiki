@@ -71,11 +71,8 @@ fn make_fixture() -> Fixture {
   )
   .expect("index");
   let db_path = temp.join("data").join("rtwiki.sqlite");
-  let attachments_dir = temp.join("data").join("attachments");
-  let worker = Arc::new(
-    DbWorker::start_blocking(db_path, attachments_dir, common::test_logger())
-      .expect("db worker starts"),
-  );
+  let worker =
+    Arc::new(DbWorker::start_blocking(db_path, common::test_logger()).expect("db worker starts"));
   let config = create_config(
     &temp.join("base"),
     CreateConfigOverrides {

@@ -65,11 +65,14 @@ pub use gate::{
   restore_gate, GatePhase, RestoreAdmission, RestoreBlockingGuard, RestoreGate, RestoreGuard,
   RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
-pub use generation::{read_generation_file, write_generation_into_candidate, GenerationState};
+pub use generation::{
+  read_generation_file, read_generation_from_connection, write_generation_into_candidate,
+  GenerationState,
+};
 pub use ledger::{
-  control_ledger_path, inspect_control_ledger, open_control_connection, ControlLedger,
-  ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, LedgerWriteError,
-  ManifestEntry, RestoreOperationRecord,
+  control_ledger_path, inspect_control_ledger, inspect_control_ledger_offline,
+  open_control_connection, ControlLedger, ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase,
+  LedgerStage, LedgerWriteError, ManifestEntry, RestoreOperationRecord,
 };
 pub use leftovers::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
@@ -89,7 +92,8 @@ pub use operation::{
   RestoreSettlement, RestoreStage, RestoreStatusRead,
 };
 pub use reconciliation::{
-  apply_startup_decision, decide_startup, reconcile_startup, StartupDecision,
+  apply_startup_decision, decide_startup, reconcile_startup, reconcile_startup_with_session,
+  StartupDecision, StartupLiveProbe,
 };
 pub use recovery::{
   recorded_recovery, recorded_recovery_for, recover_recorded_database, RecordedRecovery,
@@ -99,7 +103,7 @@ pub use types::{
   default_restore_deadline, pre_restore_path, pre_restore_stamp, unique_pre_restore_path,
   RestoreFailure, RestoreOutcome, BACKUP_GATE_TIMEOUT_DETAIL, VACUUM_WAIT_TIMEOUT_DETAIL,
 };
-pub use verify::prove_database;
+pub use verify::{prove_database, prove_database_connection};
 
 #[cfg(test)]
 mod tests;

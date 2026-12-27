@@ -23,13 +23,9 @@ async fn a_history_write_failure_refuses_the_next_restore() {
   let data_dir = base.join("data");
   std::fs::create_dir_all(&data_dir).expect("data dir");
   let worker = Arc::new(
-    DbWorker::start(
-      data_dir.join("rtwiki.sqlite"),
-      data_dir.join("attachments"),
-      common::test_logger(),
-    )
-    .await
-    .expect("worker starts"),
+    DbWorker::start(data_dir.join("rtwiki.sqlite"), common::test_logger())
+      .await
+      .expect("worker starts"),
   );
   ControlLedger::init_new(&data_dir).expect("control ledger");
 

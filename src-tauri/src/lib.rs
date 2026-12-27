@@ -62,10 +62,9 @@ mod geom;
 
 use desktop::*;
 
-use crate::core::config::{resolve_runtime_paths, RuntimePaths};
+use crate::core::config::{resolve_runtime_paths, RuntimePaths, DEFAULT_PORT};
 use crate::core::shutdown_intent::ShutdownIntent;
 use crate::shell::lifecycle::StartupRecoveryGate;
-use crate::shell::startup;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -196,17 +195,16 @@ pub fn run() {
       let no_open = no_open_arg;
       // Publish the handle for the panic hook's best-effort error dialog.
       set_panic_hook_app(app.handle().clone());
-      // The listening port is Settings-managed (SQLite settings table). The
-      // port is probed read-only before the managed database is opened
-      // (`probePort`, `bootstrap.ts:235-262`), so a busy or missing DB can
-      // never block startup. The close behaviour is NOT read here: the
-      // backend owns the database, the cache starts at the safe default and
-      // is refreshed once the backend publishes.
-      let port = startup::probe_port(&paths.data_dir, port_override);
+      // Do not touch SQLite synchronously inside Tauri `.setup()` (`F02`):
+      // `start_server` resolves any persisted port from the database on its
+      // background thread after restore recovery settles and publishes it to
+      // `ShellState.port`.
+      let initial_port = port_override.unwrap_or(DEFAULT_PORT);
       app.manage(ShellState {
         paths: paths.clone(),
         backend: Arc::new(BackendSlot::new()),
-        port: Mutex::new(port),
+        port: Mutex::new(initial_port),
+        port_override,
         shutdown_intent: Arc::new(ShutdownIntent::new()),
         geometry: Arc::new(geom::GeometrySaver::new()),
         close_prompt_signal: ClosePromptSignal::new(),
@@ -219,7 +217,7 @@ pub fn run() {
         redirect_in_flight: Arc::new(AtomicBool::new(false)),
       });
       spawn_desktop_exit_executor(app.handle().clone());
-      log::info!("Shell listening port: {port}");
+      log::info!("Shell initial port: {initial_port}");
 
       // Tray first so Quit is always reachable, even during a slow boot.
       let menu = build_tray_menu(app.handle(), autostart_enabled(app.handle()))?;

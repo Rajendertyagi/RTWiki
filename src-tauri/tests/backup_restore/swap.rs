@@ -237,12 +237,7 @@ async fn a_second_restore_of_the_same_slot_is_possible() {
 
   // A fresh worker stands in for the restarted process.
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      fx.database_path(),
-      fx.data_dir().join("attachments"),
-      shared_logger(&fx.logger),
-    )
-    .expect("reopen"),
+    DbWorker::start_blocking(fx.database_path(), shared_logger(&fx.logger)).expect("reopen"),
   );
   let second = run_native_restore(
     worker,

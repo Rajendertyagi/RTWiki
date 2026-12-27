@@ -58,12 +58,8 @@ fn start_embedded_backend(app: AppHandle) {
     return;
   }
   let paths = state.paths.clone();
-  let port = state
-    .port
-    .lock()
-    .ok()
-    .map(|guard| *guard)
-    .unwrap_or(DEFAULT_PORT);
+  let port = state.port_override.unwrap_or(DEFAULT_PORT);
+  let resolve_port_from_db = state.port_override.is_none();
 
   // The shell's settings hooks, built from the shared shell state:
   // - the flush barrier submits the final geometry revision before the DB
@@ -95,6 +91,7 @@ fn start_embedded_backend(app: AppHandle) {
   let options = BackendOptions {
     host: DEFAULT_HOST.to_string(),
     port,
+    resolve_port_from_db,
     flush_shell_settings: Some(flush_shell_settings),
     desktop_settings_observer: Some(desktop_settings_observer),
     shutdown_intent: Some(Arc::clone(&state.shutdown_intent)),
@@ -174,11 +171,24 @@ fn start_embedded_backend(app: AppHandle) {
   }
 
   if let Some(state) = app.try_state::<ShellState>() {
-    if let BackendEntry::Running(backend) = &entry {
-      if let Ok(mut guard) = state.port.lock() {
-        *guard = backend.current_port();
+    match &entry {
+      BackendEntry::Running(backend) => {
+        if let Ok(mut guard) = state.port.lock() {
+          *guard = backend.current_port();
+        }
+        watch_embedded_shutdown(app.clone(), backend.clone());
       }
-      watch_embedded_shutdown(app.clone(), backend.clone());
+      BackendEntry::Borrowed { url } => {
+        if let Some(borrowed_port) = tauri::Url::parse(url)
+          .ok()
+          .and_then(|parsed| parsed.port_or_known_default())
+        {
+          if let Ok(mut guard) = state.port.lock() {
+            *guard = borrowed_port;
+          }
+        }
+      }
+      _ => {}
     }
     state.backend.publish(entry);
   }
@@ -253,7 +263,7 @@ fn emits_backend_stopped(wait: &ShutdownWait) -> bool {
 /// authoritative (it is published only after the listener bound), so this
 /// waits on the slot and then does one `/health` probe instead of polling
 /// every 50 ms; the bounded poll remains the fallback for a missing slot.
-fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Result<(), String> {
+fn wait_for_backend_ready(app: &AppHandle, timeout: Duration) -> Result<(), String> {
   let recovery = app
     .try_state::<ShellState>()
     .map(|state| Arc::clone(&state.startup_recovery));
@@ -287,8 +297,9 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
       return Err(failed.failure_message().unwrap_or_default().to_string());
     }
     Some(BackendEntry::Running(_)) | Some(BackendEntry::Borrowed { .. }) => {
-      // Published after the listener bound: one probe confirms it answers.
-      if health_ok(port) {
+      // Published after the listener bound (and after `ShellState.port` was
+      // updated): one probe on the live port confirms it answers.
+      if health_ok(shell_port(app)) {
         return Ok(());
       }
     }
@@ -301,7 +312,7 @@ fn wait_for_backend_ready(app: &AppHandle, port: u16, timeout: Duration) -> Resu
     if Instant::now() >= deadline {
       break;
     }
-    if health_ok(port) {
+    if health_ok(shell_port(app)) {
       return Ok(());
     }
     std::thread::sleep(Duration::from_millis(50));
@@ -348,11 +359,10 @@ pub(crate) fn should_enter_startup_recovery(browser_mode: bool, has_payload: boo
 }
 
 pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: bool) {
-  let port = shell_port(&app);
   // If the server never became healthy, check startup_recovery_payload AFTER
   // waiting so a concurrent StartupFailure on the backend thread is never
   // missed. Otherwise show a clear message and exit.
-  let startup_recovery_mode = match wait_for_backend_ready(&app, port, Duration::from_secs(10)) {
+  let startup_recovery_mode = match wait_for_backend_ready(&app, Duration::from_secs(10)) {
     Ok(()) => false,
     Err(message) => {
       let has_payload = app.try_state::<ShellState>().is_some_and(|state| {

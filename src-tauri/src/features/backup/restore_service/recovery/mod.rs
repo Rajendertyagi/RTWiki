@@ -15,8 +15,8 @@
 mod manifest;
 
 use super::ledger::{
-  inspect_control_ledger, ControlLedger, ControlLedgerRead, ControlLedgerSnapshot, LedgerStage,
-  ManifestEntry, RestoreOperationRecord,
+  inspect_control_ledger_offline, ControlLedger, ControlLedgerRead, ControlLedgerSnapshot,
+  LedgerStage, ManifestEntry, RestoreOperationRecord,
 };
 use super::verify::prove_database;
 use crate::core::config::DATABASE_FILENAME;
@@ -151,7 +151,7 @@ fn recorded_identity(operation: &RestoreOperationRecord) -> Result<RecordedRecov
 /// ambiguous, or the selected operation does not record the full preserved
 /// artifact identity: recovery then refuses rather than selecting another file.
 pub fn recorded_recovery(data_dir: &Path) -> Result<Option<RecordedRecovery>, String> {
-  match inspect_control_ledger(data_dir) {
+  match inspect_control_ledger_offline(data_dir) {
     ControlLedgerRead::Absent => Ok(None),
     ControlLedgerRead::Unusable(detail) | ControlLedgerRead::Uninitialized(detail) => Err(format!(
       "the restore control ledger cannot be read ({detail}); recovery refuses to guess"
@@ -171,7 +171,7 @@ pub fn recorded_recovery_for(
   data_dir: &Path,
   operation_id: &str,
 ) -> Result<RecordedRecovery, String> {
-  match inspect_control_ledger(data_dir) {
+  match inspect_control_ledger_offline(data_dir) {
     ControlLedgerRead::Absent => Err(format!(
       "restore operation {operation_id} is not recorded; refusing to recover a different database"
     )),

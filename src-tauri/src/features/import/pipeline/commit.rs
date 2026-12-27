@@ -427,7 +427,7 @@ mod tests {
     let dir = std::env::temp_dir().join(format!("rtwiki-commit-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("temp attachments dir");
     let mut conn = rusqlite::Connection::open_in_memory().expect("open");
-    crate::core::db::run_migrations(&mut conn, &dir, &crate::core::logging::ConsoleLogger)
+    crate::core::db::run_migrations(&mut conn, &crate::core::logging::ConsoleLogger)
       .expect("migrations");
     (conn, dir)
   }

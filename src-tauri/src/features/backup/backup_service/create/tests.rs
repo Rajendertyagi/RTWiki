@@ -181,12 +181,7 @@ async fn assert_caller_cancellation_holds_lease_at_stage(stage: BackupStageHook)
   let dir = std::env::temp_dir().join(format!("rtwiki-cancel-stage-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("data dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let gate = BackupGate::new();
   let slot = BackupSlot::Daily;
@@ -289,12 +284,7 @@ async fn caller_cancellation_after_vacuum_starts_retains_lease_until_completion(
   let dir = std::env::temp_dir().join(format!("rtwiki-cancel-live-vac-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("data dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   // Seed ~64 MB of filler rows so SQLite's `VACUUM INTO` stays actively
   // executing after creating `.partial`.

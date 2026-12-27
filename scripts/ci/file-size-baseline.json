@@ -91,9 +91,6 @@
     "src-tauri/src/core/db/migrations/mod.rs": {
       "maxInlineTestLines": 24
     },
-    "src-tauri/src/core/db/migrations/schema.rs": {
-      "maxInlineTestLines": 134
-    },
     "src-tauri/src/core/db/pragmas.rs": {
       "maxInlineTestLines": 91
     },
@@ -171,7 +168,6 @@
       "maxInlineTestLines": 43
     },
     "src-tauri/src/features/backup/validation.rs": {
-      "maxLines": 505,
       "maxInlineTestLines": 161
     },
     "src-tauri/src/features/import/pipeline/commit.rs": {
@@ -248,10 +244,6 @@
     },
     "src-tauri/src/shell/markers.rs": {
       "maxInlineTestLines": 30
-    },
-    "src-tauri/src/shell/startup.rs": {
-      "maxLines": 578,
-      "maxInlineTestLines": 274
     }
   }
 }

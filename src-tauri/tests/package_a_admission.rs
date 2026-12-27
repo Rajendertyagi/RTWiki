@@ -1,0 +1,385 @@
+//! Package A end-to-end acceptance tests (gates G2, G4, G6, G8, H05):
+//!
+//! - G2: Legacy database rejection leaves `rtwiki.sqlite` byte-identical,
+//!   creates no `-wal`/`-shm`/`-journal` sidecars, and creates no
+//!   `restore-control.sqlite`.
+//! - H05: Baseline migration history with missing or altered schema is refused
+//!   without mutating disk state; 0-byte DB initializes under `CreateOrOpen`
+//!   but is refused under `ExistingBaselineOnly` / `reopen_fenced`.
+//! - G4 / H02: `resolve_port_from_db` resolves the persisted `server.port`
+//!   (including across an active WAL after an unclean shutdown) and binds it.
+//! - G6 / F07: Unresolved restore control-ledger state takes precedence over
+//!   live-database port probing and baseline admission (`RecoveryRequired`).
+//! - G8: Quiescent Windows inspection uses 0 copies; hot-WAL inspection uses
+//!   1 private copy, leaves originals byte-identical, and cleans up on drop.
+
+mod common;
+
+use rtwiki_lib::core::config::RuntimePaths;
+use rtwiki_lib::core::db::admission::{admit_database, AdmissionPolicy};
+use rtwiki_lib::core::db::inspect::{open_for_inspection, InspectOpen};
+use rtwiki_lib::core::db::migrations::run_migrations;
+use rtwiki_lib::core::db::pragmas::apply_pragmas;
+use rtwiki_lib::core::db::DbWorker;
+use rtwiki_lib::features::backup::restore_service::{
+  ControlLedger, LedgerStage, RestoreOperationRecord,
+};
+use rtwiki_lib::shell::backend::{start_backend, BackendError, BackendOptions, BackendStart};
+use rtwiki_lib::shell::lifecycle::{Lifecycle, ShutdownWait};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::net::TcpListener;
+use std::path::Path;
+use std::time::Duration;
+
+const CONTROL_LEDGER_FILENAME: &str = "restore-control.sqlite";
+const INDEX_HTML: &str =
+  "<!DOCTYPE html><html><head><title>RTWiki</title></head><body><div id=\"root\"></div></body></html>";
+const DEFAULT_THEME: &str =
+  r#"{"schemaVersion":1,"id":"default","name":"Test","primaryColor":"blue"}"#;
+
+fn sha256_file(path: &Path) -> String {
+  let bytes = std::fs::read(path).expect("read file for sha256");
+  let digest = Sha256::digest(&bytes);
+  digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn make_paths(temp: &common::TempDir) -> RuntimePaths {
+  let base = temp.join("app");
+  std::fs::create_dir_all(base.join("data")).expect("data dir");
+  let paths = RuntimePaths::from_base(&base, true);
+  std::fs::create_dir_all(paths.frontend_dist_dir.join("themes")).expect("themes dir");
+  std::fs::write(paths.frontend_dist_dir.join("index.html"), INDEX_HTML).expect("index");
+  std::fs::write(
+    paths.frontend_dist_dir.join("themes").join("default.json"),
+    DEFAULT_THEME,
+  )
+  .expect("theme");
+  paths
+}
+
+fn free_loopback_port() -> u16 {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+  listener.local_addr().expect("local addr").port()
+}
+
+fn test_options(port: u16, resolve_port_from_db: bool) -> BackendOptions {
+  BackendOptions {
+    host: "127.0.0.1".to_string(),
+    port,
+    resolve_port_from_db,
+    schedule_check_interval: Some(Duration::from_secs(60)),
+    schedule_kickoff: Some(Duration::from_secs(60)),
+    ..BackendOptions::default()
+  }
+}
+
+fn seed_baseline_db(path: &Path) {
+  let mut conn = Connection::open(path).expect("open db");
+  apply_pragmas(&conn).expect("apply pragmas");
+  run_migrations(&mut conn, common::test_logger().as_ref()).expect("run baseline migration");
+  let _: (i64, i64, i64) = conn
+    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+      Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })
+    .expect("checkpoint");
+  drop(conn);
+  let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+  let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+}
+
+#[tokio::test]
+async fn legacy_database_is_rejected_without_mutating_files_or_creating_control_ledger() {
+  let temp = common::TempDir::new();
+  let paths = make_paths(&temp);
+
+  // Seed a legacy-history database (old 001_create_pages migration row).
+  {
+    let conn = Connection::open(&paths.database_path).expect("create legacy db");
+    conn
+      .execute_batch(
+        "CREATE TABLE _migrations (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           name TEXT NOT NULL UNIQUE,
+           applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+         );
+         INSERT INTO _migrations (name) VALUES ('001_create_pages');
+         CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT NOT NULL);",
+      )
+      .expect("seed legacy schema");
+  }
+  let before_hash = sha256_file(&paths.database_path);
+  let wal_path = format!("{}-wal", paths.database_path.display());
+  let shm_path = format!("{}-shm", paths.database_path.display());
+  let journal_path = format!("{}-journal", paths.database_path.display());
+  let ledger_path = paths.data_dir.join(CONTROL_LEDGER_FILENAME);
+
+  let failure = match start_backend(&paths, test_options(0, true)).await {
+    Ok(_) => panic!("legacy database must be refused by Package A admission"),
+    Err(f) => f,
+  };
+  assert!(
+    matches!(failure.error, BackendError::Database(_)),
+    "expected BackendError::Database, got {:?}",
+    failure.error
+  );
+  assert_eq!(
+    sha256_file(&paths.database_path),
+    before_hash,
+    "legacy database bytes must be untouched after refusal"
+  );
+  assert!(!Path::new(&wal_path).exists(), "no -wal created on refusal");
+  assert!(!Path::new(&shm_path).exists(), "no -shm created on refusal");
+  assert!(
+    !Path::new(&journal_path).exists(),
+    "no -journal created on refusal"
+  );
+  assert!(
+    !ledger_path.exists(),
+    "restore-control.sqlite must not be created on legacy refusal"
+  );
+}
+
+#[tokio::test]
+async fn baseline_history_with_altered_schema_is_rejected_without_mutation() {
+  let temp = common::TempDir::new();
+  let paths = make_paths(&temp);
+  seed_baseline_db(&paths.database_path);
+
+  // Tamper with schema while keeping `_migrations = ['001_initial']`.
+  {
+    let conn = Connection::open(&paths.database_path).expect("open baseline db");
+    conn
+      .execute_batch("DROP TABLE page_links; PRAGMA wal_checkpoint(TRUNCATE);")
+      .expect("drop page_links");
+  }
+  let _ = std::fs::remove_file(format!("{}-wal", paths.database_path.display()));
+  let _ = std::fs::remove_file(format!("{}-shm", paths.database_path.display()));
+  let before_hash = sha256_file(&paths.database_path);
+
+  let failure = match start_backend(&paths, test_options(0, false)).await {
+    Ok(_) => panic!("baseline DB with missing table must be refused"),
+    Err(f) => f,
+  };
+  assert!(
+    matches!(failure.error, BackendError::Database(_)),
+    "expected BackendError::Database, got {:?}",
+    failure.error
+  );
+  assert_eq!(
+    sha256_file(&paths.database_path),
+    before_hash,
+    "altered baseline DB must remain byte-identical on refusal"
+  );
+  assert!(
+    !paths.data_dir.join(CONTROL_LEDGER_FILENAME).exists(),
+    "restore-control.sqlite must not be created on schema mismatch refusal"
+  );
+}
+
+#[tokio::test]
+async fn empty_db_initializes_on_create_or_open_but_is_refused_by_existing_only_admission() {
+  let temp = common::TempDir::new();
+  let db_path = temp.join("data/rtwiki.sqlite");
+  std::fs::create_dir_all(db_path.parent().expect("parent")).expect("mkdir");
+  std::fs::write(&db_path, b"").expect("create 0-byte sqlite file");
+
+  // ExistingBaselineOnly refuses 0-byte files.
+  let err = admit_database(&db_path, AdmissionPolicy::ExistingBaselineOnly)
+    .expect_err("ExistingBaselineOnly must refuse 0-byte database");
+  assert!(
+    err.to_string().to_lowercase().contains("empty")
+      || err.to_string().to_lowercase().contains("baseline"),
+    "unexpected error for 0-byte ExistingBaselineOnly: {err}"
+  );
+
+  // CreateOrOpen initializes the 0-byte file cleanly into a valid baseline DB.
+  let worker = DbWorker::start(db_path.clone(), common::test_logger())
+    .await
+    .expect("CreateOrOpen must initialize 0-byte database");
+  let count: i64 = worker
+    .submit(|conn| Ok(conn.query_row("SELECT count(*) FROM _migrations", [], |r| r.get(0))?))
+    .await
+    .expect("query _migrations");
+  assert_eq!(count, 1);
+  let close = worker.close(Duration::from_secs(5)).await;
+  assert!(close.closed && close.full_save.ok);
+}
+
+#[tokio::test]
+async fn resolve_port_from_db_reads_configured_port_across_unclean_wal_shutdown() {
+  let temp = common::TempDir::new();
+  let paths = make_paths(&temp);
+  seed_baseline_db(&paths.database_path);
+  let configured_port = free_loopback_port();
+
+  // Write `server.port` in WAL mode and simulate an unclean shutdown by
+  // copying the live DB + WAL bytes before closing the writer (so the
+  // configured port lives ONLY inside the uncheckpointed `-wal` file).
+  let scratch = temp.join("scratch.sqlite");
+  std::fs::copy(&paths.database_path, &scratch).expect("copy to scratch");
+  {
+    let conn = Connection::open(&scratch).expect("open scratch");
+    conn
+      .execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA wal_autocheckpoint = 0;",
+      )
+      .expect("wal mode");
+    conn
+      .execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('server.port', ?1)",
+        rusqlite::params![configured_port.to_string()],
+      )
+      .expect("update server.port in WAL");
+    std::fs::copy(&scratch, &paths.database_path).expect("copy main db");
+    std::fs::copy(
+      format!("{}-wal", scratch.display()),
+      format!("{}-wal", paths.database_path.display()),
+    )
+    .expect("copy hot wal");
+  }
+
+  let started = start_backend(&paths, test_options(8080, true))
+    .await
+    .expect("start_backend should recover port from hot WAL and start");
+  let backend = match started {
+    BackendStart::Running(b) => b,
+    BackendStart::ExistingInstance { .. } => {
+      panic!("expected Running backend, not ExistingInstance")
+    }
+  };
+  assert_eq!(
+    backend.current_port(),
+    configured_port,
+    "backend must bind the port stored in settings (even from hot WAL)"
+  );
+  let outcome = backend
+    .shutdown(Lifecycle::default_shutdown_deadline())
+    .await;
+  assert!(matches!(outcome, ShutdownWait::Finished(_)), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn unresolved_control_ledger_takes_precedence_over_live_db_admission() {
+  let temp = common::TempDir::new();
+  let paths = make_paths(&temp);
+
+  // Put garbage bytes in `rtwiki.sqlite` (which would fail admission) AND
+  // record an unresolved restore operation in `restore-control.sqlite`.
+  std::fs::write(&paths.database_path, b"not-a-sqlite-file-at-all").expect("write corrupt live");
+  let ledger = ControlLedger::init_new(&paths.data_dir).expect("open ledger");
+  let preserved_name = "rtwiki.pre-restore-2026-01-01T00-00-00-000Zrtwiki.sqlite";
+  let rec = RestoreOperationRecord::accepted(
+    "op-pkg-a-precedence".to_string(),
+    "gen-orig".to_string(),
+    "gen-restored".to_string(),
+    None,
+    Some(preserved_name.to_string()),
+    "2026-01-01T00:00:00.000Z",
+  );
+  ledger.record_accepted(&rec).expect("insert accepted");
+  ledger
+    .record_preservation(
+      &rec.operation_id,
+      preserved_name,
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      128,
+      "2026-01-01T00:00:00.500Z",
+    )
+    .expect("record preservation");
+  ledger
+    .update_stage(
+      &rec.operation_id,
+      LedgerStage::Restoring,
+      None,
+      "2026-01-01T00:00:00.600Z",
+    )
+    .expect("mark restoring");
+
+  let failure = match start_backend(&paths, test_options(0, true)).await {
+    Ok(_) => panic!("unresolved ledger must block startup with RecoveryRequired"),
+    Err(f) => f,
+  };
+  assert!(
+    matches!(failure.error, BackendError::InterruptedRestore(_)),
+    "ledger recovery must take precedence over live DB admission; got {:?}",
+    failure.error
+  );
+}
+
+#[test]
+fn quiescent_inspection_is_zero_copy_and_hot_wal_leaves_originals_untouched() {
+  let temp = common::TempDir::new();
+  let db_path = temp.join("data/rtwiki.sqlite");
+  std::fs::create_dir_all(db_path.parent().expect("parent")).expect("mkdir");
+  seed_baseline_db(&db_path);
+
+  // Quiescent fast path on Windows: zero copies.
+  match open_for_inspection(&db_path) {
+    InspectOpen::Ready(insp) => {
+      #[cfg(windows)]
+      assert!(
+        !insp.copied_main_db(),
+        "quiescent Windows inspection must not copy the main database"
+      );
+      let count: i64 = insp
+        .conn()
+        .query_row("SELECT count(*) FROM _migrations", [], |r| r.get(0))
+        .expect("query _migrations");
+      assert_eq!(count, 1);
+    }
+    other => panic!(
+      "expected InspectOpen::Ready, got {:?}",
+      std::mem::discriminant(&other)
+    ),
+  }
+
+  // Hot-WAL path: uses 1 private copy, leaves originals byte-identical.
+  let scratch = temp.join("scratch-wal.sqlite");
+  std::fs::copy(&db_path, &scratch).expect("copy scratch");
+  {
+    let conn = Connection::open(&scratch).expect("open scratch");
+    conn
+      .execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+      .expect("wal");
+    conn
+      .execute(
+        "INSERT INTO pages (id, title, content) VALUES ('p-wal', 'From WAL', 'body')",
+        [],
+      )
+      .expect("insert in wal");
+    std::fs::copy(&scratch, &db_path).expect("copy main");
+    std::fs::copy(
+      format!("{}-wal", scratch.display()),
+      format!("{}-wal", db_path.display()),
+    )
+    .expect("copy wal");
+  }
+  let wal_path = Path::new(&format!("{}-wal", db_path.display())).to_path_buf();
+  let main_before = sha256_file(&db_path);
+  let wal_before = sha256_file(&wal_path);
+
+  match open_for_inspection(&db_path) {
+    InspectOpen::Ready(insp) => {
+      assert!(
+        insp.copied_main_db(),
+        "hot-WAL inspection must use private copy"
+      );
+      let title: String = insp
+        .conn()
+        .query_row("SELECT title FROM pages WHERE id = 'p-wal'", [], |r| {
+          r.get(0)
+        })
+        .expect("read recovered WAL row");
+      assert_eq!(title, "From WAL");
+    }
+    other => panic!(
+      "expected InspectOpen::Ready, got {:?}",
+      std::mem::discriminant(&other)
+    ),
+  }
+
+  assert_eq!(sha256_file(&db_path), main_before, "main DB untouched");
+  assert_eq!(sha256_file(&wal_path), wal_before, "WAL file untouched");
+}

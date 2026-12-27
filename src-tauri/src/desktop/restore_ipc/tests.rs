@@ -14,6 +14,7 @@ fn shell_state() -> ShellState {
     paths: RuntimePaths::from_base(&std::env::temp_dir(), true),
     backend: Arc::new(BackendSlot::new()),
     port: Mutex::new(0),
+    port_override: None,
     shutdown_intent: Arc::new(crate::core::shutdown_intent::ShutdownIntent::new()),
     geometry: Arc::new(GeometrySaver::new()),
     close_prompt_signal: ClosePromptSignal::new(),

@@ -4,15 +4,16 @@ use super::options::{BackendError, BackendOptions};
 use super::startup_cleanup::{
   combine_startup_failure, ensure_writable_dir, StartupFailure, StartupOwnedResources,
 };
+use super::startup_session::{
+  run_startup_port_and_instance_probe, run_startup_reconcile_and_admit,
+};
 use super::LISTENER_DRAIN_TIMEOUT;
 use crate::core::config::{create_config, CreateConfigOverrides, RuntimePaths};
 use crate::core::db::DbWorker;
 use crate::core::logging::{create_logger, LoggerOptions, PathRedactionContext, SharedLogger};
 use crate::core::shutdown_intent::ShutdownIntent;
 use crate::core::state::AppState;
-use crate::features::backup::restore_service::{
-  apply_startup_decision, disable_restores, reconcile_startup, StartupDecision,
-};
+
 use crate::features::backup::{
   ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
 };
@@ -20,7 +21,7 @@ use crate::http::router::build_router;
 use crate::shell::lifecycle::{
   Lifecycle, LifecycleOptions, RetireParserPool, StartupOutcome, StopAccepting,
 };
-use crate::shell::startup::{self, ExistingInstanceProbe};
+use crate::shell::startup::ExistingInstanceProbe;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -53,7 +54,8 @@ pub async fn start_backend(
   options: BackendOptions,
 ) -> Result<BackendStart, StartupFailure> {
   let host = options.host;
-  let port = options.port;
+  let fallback_port = options.port;
+  let resolve_port_from_db = options.resolve_port_from_db;
   let flush_shell_settings = options.flush_shell_settings.clone();
   let desktop_settings_observer = options.desktop_settings_observer.clone();
   let shutdown_intent = options
@@ -67,27 +69,39 @@ pub async fn start_backend(
     exe_dir: Some(paths.exe_dir.clone()),
   };
 
-  // 1. Running-copy probe before anything is created (`bootstrap.ts:287-345`).
+  // 1. Clean up stale inspection temp dirs, resolve any DB-persisted port
+  //    through the scoped startup inspection session (`H02`, `G8`), and probe
+  //    for an already-running RTWiki instance before anything is created.
   let probe_host = host.clone();
-  let probe =
-    match tokio::task::spawn_blocking(move || startup::probe_existing_instance(&probe_host, port))
-      .await
-    {
-      Ok(probe) => probe,
-      Err(err) => {
-        return Err(
-          fail_startup(
-            owned,
-            None,
-            &redaction,
-            BackendError::Lifecycle(format!("The startup probe task failed: {err}")),
-          )
-          .await,
-        );
-      }
-    };
+  let probe_data_dir = paths.data_dir.clone();
+  let probe_db_path = paths.database_path.clone();
+  let (port, probe, session) = match tokio::task::spawn_blocking(move || {
+    run_startup_port_and_instance_probe(
+      &probe_host,
+      &probe_data_dir,
+      probe_db_path,
+      resolve_port_from_db,
+      fallback_port,
+    )
+  })
+  .await
+  {
+    Ok(result) => result,
+    Err(err) => {
+      return Err(
+        fail_startup(
+          owned,
+          None,
+          &redaction,
+          BackendError::Lifecycle(format!("The startup probe task failed: {err}")),
+        )
+        .await,
+      );
+    }
+  };
   match &probe {
     ExistingInstanceProbe::Detected { url } => {
+      drop(session);
       log::info!("Existing RTWiki instance detected at {url}; not starting a second backend");
       return Ok(BackendStart::ExistingInstance { url: url.clone() });
     }
@@ -204,16 +218,20 @@ pub async fn start_backend(
     None => {}
   }
 
-  // 4b. Generation reconciliation (plan §7.2).
+  // 4b. Generation reconciliation (plan §7.2) + pre-ledger baseline admission
+  //     inside the single scoped startup inspection session (`F08`, `G2`, `G8`).
+  //     Session handles and any private temp copy are dropped BEFORE ledger
+  //     mutation or opening `DbWorker`.
   let reconcile_dir = paths.data_dir.clone();
-  let (decision, applied) = match tokio::task::spawn_blocking(move || {
-    let decision = reconcile_startup(&reconcile_dir);
-    let applied = apply_startup_decision(&reconcile_dir, &decision);
-    (decision, applied)
+  match tokio::task::spawn_blocking(move || {
+    run_startup_reconcile_and_admit(&reconcile_dir, session)
   })
   .await
   {
-    Ok(pair) => pair,
+    Ok(Ok(())) => {}
+    Ok(Err(err)) => {
+      return Err(fail_startup(owned, Some(&logger), &redaction, err).await);
+    }
     Err(err) => {
       return Err(
         fail_startup(
@@ -225,50 +243,12 @@ pub async fn start_backend(
         .await,
       );
     }
-  };
-  if let Err(detail) = applied {
-    return Err(
-      fail_startup(
-        owned,
-        Some(&logger),
-        &redaction,
-        BackendError::InterruptedRestore(format!(
-          "The restore state could not be recorded ({detail}); RTWiki will not start an unproven database."
-        )),
-      )
-      .await,
-    );
-  }
-  match decision {
-    StartupDecision::FailClosed { detail } | StartupDecision::RecoveryRequired { detail, .. } => {
-      return Err(
-        fail_startup(
-          owned,
-          Some(&logger),
-          &redaction,
-          BackendError::InterruptedRestore(detail),
-        )
-        .await,
-      );
-    }
-    StartupDecision::Proceed { restore_disabled } => {
-      if let Some(detail) = restore_disabled {
-        disable_restores(&paths.data_dir, detail.clone());
-        log::warn!("{detail}");
-      }
-    }
-    StartupDecision::RecordSuccess { operation_id } => {
-      log::info!("Restore {operation_id} reconciled as successful at startup")
-    }
-    StartupDecision::RecordUnsuccessful { operation_id } => {
-      log::info!("Restore {operation_id} reconciled as unsuccessful at startup")
-    }
   }
 
-  // 5. Open the single-writer database worker.
-  let worker = match DbWorker::start(
+  // 5. Open the single-writer database worker (already admitted in step 4b so
+  //    hot-journal databases are never copied a second time — `G8`).
+  let worker = match DbWorker::start_after_startup_admission(
     paths.database_path.clone(),
-    paths.attachments_dir.clone(),
     logger.clone(),
   )
   .await

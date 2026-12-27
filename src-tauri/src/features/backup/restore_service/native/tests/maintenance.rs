@@ -100,14 +100,8 @@ async fn h6_mismatched_page_size_is_refused_before_closing_worker() {
   let wrong_page_size = backups_dir.join("rtwiki-backup-weekly");
   {
     let mut conn = Connection::open(&wrong_page_size).expect("backup db");
-    let attachments = dir.path().join("attachments-4096");
-    std::fs::create_dir_all(&attachments).expect("attachments");
-    crate::core::db::migrations::run_migrations(
-      &mut conn,
-      &attachments,
-      create_console_logger().as_ref(),
-    )
-    .expect("migrations");
+    crate::core::db::migrations::run_migrations(&mut conn, create_console_logger().as_ref())
+      .expect("migrations");
     conn
       .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA page_size = 4096; VACUUM;")
       .expect("rebuild with page_size 4096");

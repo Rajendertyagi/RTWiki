@@ -258,9 +258,8 @@ async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
   let _guard = test_guard().await;
   let fx = make_fixture();
 
-  // Reproduce the window between 007 (nullable `data`) and 008 (skipped
-  // while any row still has its bytes on disk): rebuild `attachments`
-  // with the nullable shape and one row holding only a stored name.
+  // Reproduce an attachment row that claims stored bytes (`bytes_stored = 1`)
+  // while `data IS NULL` — backup must refuse with `MidMigrationAttachments`.
   fx.worker
     .submit(|conn| {
       conn.execute_batch(
@@ -273,11 +272,11 @@ async fn backup_refuses_while_the_attachment_migration_is_incomplete() {
            original_name TEXT,
            checksum TEXT,
            created_at TEXT NOT NULL,
-           stored_name TEXT NOT NULL,
-           data BLOB
+           data BLOB,
+           bytes_stored INTEGER NOT NULL DEFAULT 1
          );
-         INSERT INTO attachments (id, mime_type, byte_size, original_name, checksum, created_at, stored_name, data)
-         VALUES ('a1', 'image/png', 10, 'a.png', NULL, '2026-01-01T00:00:00.000Z', 'a1.png', NULL);
+         INSERT INTO attachments (id, mime_type, byte_size, original_name, checksum, created_at, data, bytes_stored)
+         VALUES ('a1', 'image/png', 10, 'a.png', NULL, '2026-01-01T00:00:00.000Z', NULL, 1);
          DROP TABLE attachments_settled;
          PRAGMA foreign_keys = ON;",
       )?;

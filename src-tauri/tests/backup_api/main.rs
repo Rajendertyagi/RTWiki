@@ -157,12 +157,9 @@ fn make_fixture_with(empty_data_dir: bool) -> Fixture {
   )
   .expect("index");
   let db_path = base.join("data").join("rtwiki.sqlite");
-  let attachments_dir = base.join("data").join("attachments");
   let logger = RecordingLogger::default();
-  let worker = Arc::new(
-    DbWorker::start_blocking(db_path, attachments_dir, shared_logger(&logger))
-      .expect("db worker starts"),
-  );
+  let worker =
+    Arc::new(DbWorker::start_blocking(db_path, shared_logger(&logger)).expect("db worker starts"));
   let mut config = create_config(&base, CreateConfigOverrides::default());
   if empty_data_dir {
     config.data_dir = PathBuf::new();

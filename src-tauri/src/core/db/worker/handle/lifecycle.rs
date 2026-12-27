@@ -216,7 +216,7 @@ impl WorkerCore {
   /// Takes the shared handle so the same [`StartupSettlement`] guard as
   /// [`WorkerCore::spawn_and_wait_async`] can settle `Reopening` even if the
   /// blocking wait or the settlement below panics.
-  pub(super) fn spawn_and_wait_blocking(self: &Arc<Self>) -> Result<()> {
+  pub(super) fn spawn_and_wait_blocking(self: &Arc<Self>, open_mode: OpenMode) -> Result<()> {
     {
       let mut state = self.lock_lifecycle()?;
       if !matches!(*state, LifecycleState::Closed) {
@@ -224,7 +224,7 @@ impl WorkerCore {
       }
       *state = LifecycleState::Reopening;
     }
-    let startup_rx = match self.spawn_from_spec(OpenMode::CreateOrOpen) {
+    let startup_rx = match self.spawn_from_spec(open_mode) {
       Ok(rx) => rx,
       Err(err) => {
         self.settle_lifecycle(LifecycleState::Closed);

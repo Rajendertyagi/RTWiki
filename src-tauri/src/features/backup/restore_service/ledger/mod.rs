@@ -39,8 +39,8 @@ pub use types::{
   ControlLedgerRead, ControlLedgerSnapshot, ExecutionPhase, LedgerStage, LedgerWriteError,
   ManifestEntry, RestoreOperationRecord,
 };
-pub use validation::inspect_control_ledger;
 pub(crate) use validation::is_bare_name;
+pub use validation::{inspect_control_ledger, inspect_control_ledger_offline};
 
 use crate::core::config::RESTORE_CONTROL_FILENAME;
 use std::path::{Path, PathBuf};

@@ -33,12 +33,8 @@ async fn crash_recovery_replays_the_leftover_wal_and_sweeps_a_partial_backup() {
   // Next start: the worker opens the database and SQLite replays the WAL.
   let logger = RecordingLogger::default();
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      crashed_db.clone(),
-      crashed.join("data").join("attachments"),
-      shared_logger(&logger),
-    )
-    .expect("recovered worker starts"),
+    DbWorker::start_blocking(crashed_db.clone(), shared_logger(&logger))
+      .expect("recovered worker starts"),
   );
   assert_eq!(
     page_count(&worker).await,

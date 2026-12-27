@@ -40,12 +40,8 @@ fn make_fixture_with_token(token: &str) -> Fixture {
   std::fs::create_dir_all(&web_dir).expect("web dir");
   std::fs::write(web_dir.join("index.html"), "<html></html>").expect("index");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      temp.join("data/rtwiki.sqlite"),
-      temp.join("data/attachments"),
-      common::test_logger(),
-    )
-    .expect("db worker starts"),
+    DbWorker::start_blocking(temp.join("data/rtwiki.sqlite"), common::test_logger())
+      .expect("db worker starts"),
   );
   let config = create_config(
     &temp.join("base"),
@@ -145,12 +141,8 @@ async fn generated_tokens_are_uuids_and_unique_per_instance() {
     let web_dir = temp.join("web");
     std::fs::create_dir_all(&web_dir).expect("web dir");
     let worker = Arc::new(
-      DbWorker::start_blocking(
-        temp.join("data/rtwiki.sqlite"),
-        temp.join("data/attachments"),
-        common::test_logger(),
-      )
-      .expect("db worker starts"),
+      DbWorker::start_blocking(temp.join("data/rtwiki.sqlite"), common::test_logger())
+        .expect("db worker starts"),
     );
     let config = create_config(
       &temp.join("base"),

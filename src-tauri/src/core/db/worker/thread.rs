@@ -1,5 +1,6 @@
 use super::{CloseResult, DbWorker, Job, OpenMode, WorkerSpec, DB_WORKER_QUEUE_CAPACITY};
 use crate::core::config::SHUTDOWN_FULL_SAVE_TIMEOUT_MS;
+use crate::core::db::admission::{admit_database, AdmissionPolicy};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::db::migrations::run_migrations;
 use crate::core::db::pragmas::{apply_pragmas, check_integrity};
@@ -43,11 +44,7 @@ pub(super) fn spawn_thread(
   std::sync::mpsc::Receiver<Result<()>>,
   std::sync::mpsc::Receiver<FullSaveResult>,
 ) {
-  let WorkerSpec {
-    db_path,
-    attachments_dir,
-    logger,
-  } = spec;
+  let WorkerSpec { db_path, logger } = spec;
   thread_exited.store(false, Ordering::Release);
   let (sender, mut receiver) = mpsc::channel::<Job>(DB_WORKER_QUEUE_CAPACITY);
   let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
@@ -63,8 +60,17 @@ pub(super) fn spawn_thread(
     let done_tx = done_tx;
     // --- Startup, on this thread, in bootstrap order ---
     let startup: Result<Connection> = (|| {
-      let mut conn = match open_mode {
+      match open_mode {
         OpenMode::CreateOrOpen => {
+          admit_database(&db_path, AdmissionPolicy::CreateOrOpen)?;
+        }
+        OpenMode::CreateOrOpenPreAdmitted => {}
+        OpenMode::OpenExisting => {
+          admit_database(&db_path, AdmissionPolicy::ExistingBaselineOnly)?;
+        }
+      }
+      let mut conn = match open_mode {
+        OpenMode::CreateOrOpen | OpenMode::CreateOrOpenPreAdmitted => {
           if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
               std::fs::create_dir_all(parent)?;
@@ -112,7 +118,7 @@ pub(super) fn spawn_thread(
         "Database connection established",
         &[("event", json!("db_init"))],
       );
-      run_migrations(&mut conn, &attachments_dir, thread_logger.as_ref())?;
+      run_migrations(&mut conn, thread_logger.as_ref())?;
       if !check_integrity(&conn) {
         thread_logger.error(
           "Database integrity check failed",

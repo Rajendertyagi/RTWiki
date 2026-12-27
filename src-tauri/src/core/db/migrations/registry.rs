@@ -7,16 +7,16 @@ use serde_json::json;
 // Required-migration set (one authoritative list)
 // ---------------------------------------------------------------------------
 
-/// Adds `name` to this run's required list, proving it comes exactly where
-/// [`super::MIGRATION_NAMES`] puts it. Deduplicated because 008 is reached both
-/// at 007/008 entry and again from [`super::attachments::drop_stored_name`].
+/// Adds `name` to this run's required list, proving it comes in exact strict
+/// order matching [`super::MIGRATION_NAMES`] with no duplicates.
 ///
 /// The list is the authority, not the calls: drift between them is an error,
-/// so a migration can never be applied in an order the cold-start readers
-/// (backup validation, restore verification) do not expect.
+/// so a migration can never be applied out of order or twice.
 pub(super) fn record_required(required: &mut Vec<String>, name: &str) -> Result<()> {
   if required.iter().any(|n| n == name) {
-    return Ok(());
+    return Err(CoreError::Migration(format!(
+      "migration '{name}' was invoked more than once"
+    )));
   }
   match super::MIGRATION_NAMES.get(required.len()) {
     Some(expected) if *expected == name => {
@@ -41,14 +41,14 @@ pub fn required_migration_names() -> Vec<String> {
     .map(|name| (*name).to_string())
     .collect()
 }
+
 // ---------------------------------------------------------------------------
-// applyMigration
+// apply_migration
 // ---------------------------------------------------------------------------
 
-/// Applies one migration in a transaction and records it only when its
-/// work is done. An `up` returning `false` stands down: idempotent work
-/// commits, but no `_migrations` row is written, so the next boot
-/// retries it. Error → rollback + log + propagate.
+/// Applies one migration in a `BEGIN IMMEDIATE ... COMMIT` transaction and
+/// records it in `_migrations` only when its work succeeds. Any error rolls
+/// back the entire transaction, logs, and propagates without recording.
 pub(super) fn apply_migration<F>(
   conn: &mut Connection,
   name: &str,
@@ -57,7 +57,7 @@ pub(super) fn apply_migration<F>(
   up: F,
 ) -> Result<()>
 where
-  F: FnOnce(&mut Connection) -> Result<bool>,
+  F: FnOnce(&mut Connection) -> Result<()>,
 {
   conn.execute_batch("BEGIN IMMEDIATE")?;
   let result: Result<()> = (|| {
@@ -90,19 +90,7 @@ where
       );
       return Ok(());
     }
-    let completed = up(conn)?;
-    if !completed {
-      conn.execute_batch("COMMIT")?;
-      logger.warn(
-        "Migration stood down; will retry on next boot",
-        &[
-          ("event", json!("migration")),
-          ("name", json!(name)),
-          ("stoodDown", json!(true)),
-        ],
-      );
-      return Ok(());
-    }
+    up(conn)?;
     conn.execute("INSERT INTO _migrations (name) VALUES (?1)", params![name])?;
     conn.execute_batch("COMMIT")?;
     logger.info(

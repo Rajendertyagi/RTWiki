@@ -1,4 +1,4 @@
-﻿use super::super::verify::prove_database;
+﻿use super::super::verify::{prove_database, prove_database_connection};
 use crate::core::config::{RESTORE_BACKUP_PAGES_PER_STEP, RESTORE_BACKUP_RETRY_DELAY_MS};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
@@ -215,13 +215,31 @@ pub(super) fn is_readonly(err: &rusqlite::Error) -> bool {
   primary_code(err) == Some(8)
 }
 
-/// Proves the live database is the intact original after an abandoned copy.
+/// Proves the live database is the intact original after an abandoned copy
+/// (closed-file path).
 pub(super) fn prove_original(
   live: &Path,
   original: &str,
   logger: &dyn crate::core::logging::Logger,
 ) -> bool {
-  match prove_database(live, &[original], logger) {
+  log_original_proof(prove_database(live, &[original], logger), logger)
+}
+
+/// Proves the live database is the intact original through an already-open
+/// maintenance connection without contending with Windows write-exclusion.
+pub(super) fn prove_original_connection(
+  conn: &Connection,
+  original: &str,
+  logger: &dyn crate::core::logging::Logger,
+) -> bool {
+  log_original_proof(prove_database_connection(conn, &[original], logger), logger)
+}
+
+fn log_original_proof(
+  result: Result<String, String>,
+  logger: &dyn crate::core::logging::Logger,
+) -> bool {
+  match result {
     Ok(_) => true,
     Err(detail) => {
       logger.error(

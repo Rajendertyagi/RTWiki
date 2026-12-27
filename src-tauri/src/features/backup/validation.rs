@@ -21,10 +21,9 @@
 use super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
 use crate::core::db::migrations::{check_against_reference, required_migration_names};
 use crate::core::logging::Logger;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::Path;
 
 /// Bytes 0-15 of every SQLite file: "SQLite format 3" plus a NUL
@@ -48,22 +47,6 @@ fn refuse(
   }
   logger.warn("Backup file refused", &context);
   ValidationOutcome::Err(reason)
-}
-
-/// Step 1: the 16-byte header (`hasSqliteHeader`, `validation.ts:49-72`).
-///
-/// Checked before opening so that selecting a photograph gets "this is not
-/// a database" rather than SQLite's own "file is not a database" -- the
-/// same distinction, in words chosen for this application.
-pub(crate) fn has_sqlite_header(path: &Path) -> bool {
-  let Ok(mut file) = std::fs::File::open(path) else {
-    return false;
-  };
-  let mut header = [0u8; 16];
-  match file.read_exact(&mut header) {
-    Ok(()) => header == *SQLITE_HEADER,
-    Err(_) => false,
-  }
 }
 
 /// Steps 3 and 4: `PRAGMA integrity_check`, where a throw is a failure
@@ -243,28 +226,23 @@ pub fn validate_backup_file_with_required(
     }
   };
 
-  if !has_sqlite_header(path) {
-    return refuse(BackupValidationReason::NotADatabase, None, logger);
-  }
-
-  // Its own read-only connection, never the live one.
-  let conn = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-    Ok(conn) => conn,
-    Err(err) => {
-      return refuse(
-        BackupValidationReason::NotADatabase,
-        Some(&err.to_string()),
-        logger,
-      )
+  // Its own offline non-mutating read-only inspection connection (F05).
+  let insp = match crate::core::db::inspect::open_for_inspection(path) {
+    crate::core::db::inspect::InspectOpen::Ready(insp) => insp,
+    crate::core::db::inspect::InspectOpen::Missing => {
+      return refuse(BackupValidationReason::NotAFile, None, logger);
+    }
+    crate::core::db::inspect::InspectOpen::EmptyFile
+    | crate::core::db::inspect::InspectOpen::CorruptHeader(_) => {
+      return refuse(BackupValidationReason::NotADatabase, None, logger);
+    }
+    crate::core::db::inspect::InspectOpen::IoOrLockError(detail) => {
+      return refuse(BackupValidationReason::NotADatabase, Some(&detail), logger);
     }
   };
 
-  let verdict = validate_connection_with_required(&conn, required, logger);
-
-  // Drop before returning: a read-only handle that will not close is not
-  // worth failing a validation over, so the close error is ignored, as
-  // Bun's empty catch does.
-  drop(conn);
+  let verdict = validate_connection_with_required(insp.conn(), required, logger);
+  drop(insp);
 
   match verdict {
     Ok(None) => {
@@ -314,54 +292,47 @@ pub(crate) fn validate_connection_with_required(
 /// stop a corrupted `VACUUM INTO` output from replacing a good slot. A throw
 /// is a failure, exactly as in [`passes_integrity_check`].
 pub fn quick_check_file(path: &Path) -> rusqlite::Result<bool> {
-  let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-  let first_row: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+  // Uses the shared offline non-mutating inspector (F06: does NOT impose
+  // RTWiki baseline admission, so ordinary SQLite databases still pass).
+  let insp = match crate::core::db::inspect::open_for_inspection(path) {
+    crate::core::db::inspect::InspectOpen::Ready(insp) => insp,
+    crate::core::db::inspect::InspectOpen::Missing => {
+      return Err(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some("database file is missing".to_string()),
+      ));
+    }
+    crate::core::db::inspect::InspectOpen::EmptyFile
+    | crate::core::db::inspect::InspectOpen::CorruptHeader(_) => {
+      return Err(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+        Some("file is not a valid SQLite database".to_string()),
+      ));
+    }
+    crate::core::db::inspect::InspectOpen::IoOrLockError(detail) => {
+      return Err(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+        Some(detail),
+      ));
+    }
+  };
+  let first_row: String = insp
+    .conn()
+    .pragma_query_value(None, "quick_check", |row| row.get(0))?;
   Ok(first_row == "ok")
 }
 
-/// Whether the live database is mid-migration, in which case a one-file
-/// backup would silently omit attachment bytes that still live in
-/// `data/attachments/` (`countAttachmentsAwaitingBytes`,
-/// `validation.ts:214-262`).
-///
-/// `bytes_stored` is part of the condition. `data IS NULL` alone stopped
-/// meaning "missing bytes" once migration 011 made the column nullable:
-/// legacy signature-less rows deliberately have no bytes and
-/// `bytes_stored = 0`, while `1` with no bytes still means "bytes were
-/// never migrated" and still refuses a backup.
-///
-/// A missing `bytes_stored` column falls back to the pre-011 condition
-/// (`data IS NULL`): on that schema every NULL-data row is a row whose
-/// bytes are still on disk, so the broader check is exactly right for the
-/// one moment the refusal matters most -- a database mid-upgrade.
+/// Counts attachment rows that claim stored bytes (`bytes_stored = 1`) yet
+/// have `data IS NULL`, which indicates an incomplete/corrupt attachment row
+/// that must refuse a backup.
 pub fn count_attachments_awaiting_bytes(conn: &Connection) -> i64 {
-  let condition = if column_exists(conn, "attachments", "bytes_stored") {
-    "data IS NULL AND bytes_stored = 1"
-  } else {
-    "data IS NULL"
-  };
-  let sql = format!("SELECT count(*) AS n FROM attachments WHERE {condition}");
   conn
-    .query_row(&sql, [], |row| row.get::<_, i64>(0))
+    .query_row(
+      "SELECT count(*) AS n FROM attachments WHERE data IS NULL AND bytes_stored = 1",
+      [],
+      |row| row.get::<_, i64>(0),
+    )
     .unwrap_or(0)
-}
-
-/// Whether `table` has a column named `column`, without assuming the table
-/// exists (`columnExists`, `validation.ts:264-272`).
-fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
-  let sql = format!("PRAGMA table_info({table})");
-  let Ok(mut stmt) = conn.prepare(&sql) else {
-    return false;
-  };
-  let Ok(mapped) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
-    return false;
-  };
-  for name in mapped.flatten() {
-    if name == column {
-      return true;
-    }
-  }
-  false
 }
 
 #[cfg(test)]
@@ -445,20 +416,9 @@ mod tests {
   }
 
   #[test]
-  fn count_attachments_falls_back_to_the_pre_011_condition() {
-    // Pre-011 shape: nullable data, no bytes_stored. A NULL-data row is a
-    // row awaiting bytes.
-    let conn = Connection::open_in_memory().expect("memory db");
-    conn
-      .execute_batch(
-        "CREATE TABLE attachments (id TEXT PRIMARY KEY, data BLOB);
-         INSERT INTO attachments (id, data) VALUES ('a', NULL);",
-      )
-      .expect("pre-011 fixture");
-    assert_eq!(count_attachments_awaiting_bytes(&conn), 1);
-
-    // Post-011: a NULL-data row with bytes_stored = 0 is a deliberate
-    // absence and must not refuse; = 1 still refuses.
+  fn count_attachments_counts_null_data_rows_with_bytes_stored_flag() {
+    // A NULL-data row with bytes_stored = 0 is a deliberate absence and must
+    // not refuse; bytes_stored = 1 with NULL data still refuses.
     let conn = Connection::open_in_memory().expect("memory db");
     conn
       .execute_batch(
@@ -467,10 +427,10 @@ mod tests {
          INSERT INTO attachments (id, data, bytes_stored) VALUES ('pending', NULL, 1);
          INSERT INTO attachments (id, data) VALUES ('stored', x'0102');",
       )
-      .expect("post-011 fixture");
+      .expect("attachments fixture");
     assert_eq!(count_attachments_awaiting_bytes(&conn), 1);
 
-    // No attachments table at all: nothing is mid-migration.
+    // No attachments table at all: returns 0.
     let conn = Connection::open_in_memory().expect("memory db");
     assert_eq!(count_attachments_awaiting_bytes(&conn), 0);
   }
@@ -480,12 +440,7 @@ mod tests {
   fn migrated_database(dir: &Path, name: &str) -> std::path::PathBuf {
     let path = dir.join(name);
     let mut conn = Connection::open(&path).expect("database");
-    crate::core::db::migrations::run_migrations(
-      &mut conn,
-      &dir.join("attachments"),
-      logger().as_ref(),
-    )
-    .expect("migrations");
+    crate::core::db::migrations::run_migrations(&mut conn, logger().as_ref()).expect("migrations");
     path
   }
 

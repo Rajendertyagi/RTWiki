@@ -131,12 +131,7 @@ async fn stop_cancels_the_timers_and_wait_idle_returns() {
   let dir = std::env::temp_dir().join(format!("rtwiki-schedule-idle-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let schedule = start_backup_schedule(BackupScheduleOptions {
     data_dir: dir.clone(),
@@ -186,12 +181,7 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
   let dir = std::env::temp_dir().join(format!("rtwiki-schedule-b4-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let restore_gate = RestoreGate::new();
   let gate = BackupGate::with_restore_gate(restore_gate.clone());
@@ -276,13 +266,9 @@ async fn shutdown_defers_while_real_scheduled_bookkeeping_runs_and_closes_after(
 
   // Verify on a fresh worker that `record_backup_run` persisted the daily
   // timestamp to SQLite before the coordinator closed `worker`.
-  let verify_worker = DbWorker::start(
-    dir.join("rtwiki.sqlite"),
-    dir.join("attachments"),
-    create_console_logger(),
-  )
-  .await
-  .expect("reopen worker to verify persisted bookkeeping");
+  let verify_worker = DbWorker::start(dir.join("rtwiki.sqlite"), create_console_logger())
+    .await
+    .expect("reopen worker to verify persisted bookkeeping");
   let remaining_due = due_slots(&verify_worker, chrono::Utc::now())
     .await
     .expect("due slots");
@@ -308,12 +294,7 @@ async fn schedule_due_loop_stops_between_slots_when_admission_closes() {
   let dir = std::env::temp_dir().join(format!("rtwiki-schedule-b5-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let gate = BackupGate::new();
   let schedule = start_backup_schedule(BackupScheduleOptions {
@@ -380,12 +361,7 @@ async fn scheduled_backup_refuses_while_native_restore_is_admitted_and_runs_afte
   let dir = std::env::temp_dir().join(format!("rtwiki-schedule-f4-{}", uuid::Uuid::new_v4()));
   std::fs::create_dir_all(&dir).expect("dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let restore_gate = RestoreGate::new();
   let backup_gate = BackupGate::with_restore_gate(restore_gate.clone());
@@ -455,12 +431,7 @@ async fn native_restore_waits_for_in_flight_scheduled_backup_before_acquiring_le
   ));
   std::fs::create_dir_all(&dir).expect("dir");
   let worker = Arc::new(
-    DbWorker::start_blocking(
-      dir.join("rtwiki.sqlite"),
-      dir.join("attachments"),
-      create_console_logger(),
-    )
-    .expect("worker"),
+    DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
   );
   let restore_gate = RestoreGate::new();
   let backup_gate = BackupGate::with_restore_gate(restore_gate.clone());

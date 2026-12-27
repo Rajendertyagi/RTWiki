@@ -224,6 +224,9 @@ pub(crate) struct ShellState {
   /// Startup result, filled by the backend thread.
   pub(crate) backend: Arc<BackendSlot>,
   pub(crate) port: Mutex<u16>,
+  /// Explicit `--port` CLI override, if any (`None` means `start_backend`
+  /// resolves the persisted port from the database settings table).
+  pub(crate) port_override: Option<u16>,
   /// Shared upgrade-only shutdown intent passed through `BackendOptions` into
   /// `Lifecycle` and `AppState`.
   pub(crate) shutdown_intent: Arc<ShutdownIntent>,

@@ -53,7 +53,7 @@ fn create_migrated_db(path: &Path, attachments: &Path, generation: &str, rows: u
        PRAGMA foreign_keys = ON;",
     )
     .expect("pragmas");
-  run_migrations(&mut conn, attachments, common::test_logger().as_ref()).expect("migrations");
+  run_migrations(&mut conn, common::test_logger().as_ref()).expect("migrations");
   write_generation_core(&conn, generation).expect("write generation");
   conn.execute_batch("BEGIN IMMEDIATE").expect("begin");
   for i in 0..rows {

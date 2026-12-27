@@ -1,25 +1,25 @@
 //! The authoritative schema description, generated from the migrations
 //! themselves.
 //!
-//! A backup is judged against the schema this build actually creates, never a
-//! hand-maintained list of tables, columns, indexes or triggers. The reference
-//! is generated once per process by running [`super::run_migrations`] on an
-//! isolated in-memory database, so a future `001_initial` baseline
-//! consolidation changes the reference automatically: it is the same migration
-//! code the application runs.
+//! A candidate database (live startup admission, backup, or restore) is judged
+//! against the schema this build actually creates, never a hand-maintained
+//! list of tables, views, columns, indexes, or triggers. The reference is
+//! generated once per process by running [`super::run_migrations`] directly on
+//! an isolated `Connection::open_in_memory()` (never recursively through
+//! `inspect` or `admission` — `F14`).
 //!
 //! Columns come from `PRAGMA table_xinfo`, not `table_info`: SQLite documents
 //! that `table_info` omits hidden columns (virtual tables) and generated
-//! columns, which a backup missing them would then pass.
+//! columns, which a database missing them would then pass.
 //!
 //! Constraints that no pragma exposes (CHECK, FOREIGN KEY, UNIQUE, collations,
-//! defaults) are verified through the stored `CREATE TABLE` SQL, compared after
-//! whitespace normalization.
+//! defaults) are verified through the stored SQL, compared after whitespace
+//! normalization that preserves whitespace inside all SQL quoted tokens
+//! (`'...'`, `"..."`, `` `...` ``, `[...]`).
 
 use super::run_migrations;
 use crate::core::logging::NullLogger;
 use rusqlite::Connection;
-use std::path::Path;
 use std::sync::OnceLock;
 
 /// One column as `PRAGMA table_xinfo` reports it.
@@ -44,7 +44,7 @@ pub struct TableShape {
   pub columns: Vec<ColumnShape>,
 }
 
-/// An index or trigger: its name and stored SQL.
+/// A view, index, or trigger: its name and stored SQL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedShape {
   pub name: String,
@@ -55,21 +55,29 @@ pub struct NamedShape {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceSchema {
   pub tables: Vec<TableShape>,
+  pub views: Vec<NamedShape>,
   pub indexes: Vec<NamedShape>,
   pub triggers: Vec<NamedShape>,
 }
 
 /// Why a candidate database is not this build's schema. Typed so the caller
-/// can name the exact missing or changed object instead of a bare "invalid".
+/// can name the exact missing, changed, or unexpected object instead of a bare
+/// "invalid".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaMismatch {
   MissingTable(String),
+  UnexpectedTable(String),
   TableDefinition(String),
   MissingColumn { table: String, column: String },
   ColumnDefinition { table: String, column: String },
+  MissingView(String),
+  UnexpectedView(String),
+  ViewDefinition(String),
   MissingIndex(String),
+  UnexpectedIndex(String),
   IndexDefinition(String),
   MissingTrigger(String),
+  UnexpectedTrigger(String),
   TriggerDefinition(String),
 }
 
@@ -77,6 +85,12 @@ impl std::fmt::Display for SchemaMismatch {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::MissingTable(table) => write!(f, "the required table '{table}' is missing"),
+      Self::UnexpectedTable(table) => {
+        write!(
+          f,
+          "the unexpected table '{table}' is not part of this build's schema"
+        )
+      }
       Self::TableDefinition(table) => {
         write!(
           f,
@@ -92,7 +106,26 @@ impl std::fmt::Display for SchemaMismatch {
           "the column '{table}.{column}' is not defined as this build defines it"
         )
       }
+      Self::MissingView(view) => write!(f, "the required view '{view}' is missing"),
+      Self::UnexpectedView(view) => {
+        write!(
+          f,
+          "the unexpected view '{view}' is not part of this build's schema"
+        )
+      }
+      Self::ViewDefinition(view) => {
+        write!(
+          f,
+          "the view '{view}' is not defined as this build defines it"
+        )
+      }
       Self::MissingIndex(index) => write!(f, "the required index '{index}' is missing"),
+      Self::UnexpectedIndex(index) => {
+        write!(
+          f,
+          "the unexpected index '{index}' is not part of this build's schema"
+        )
+      }
       Self::IndexDefinition(index) => {
         write!(
           f,
@@ -100,6 +133,12 @@ impl std::fmt::Display for SchemaMismatch {
         )
       }
       Self::MissingTrigger(trigger) => write!(f, "the required trigger '{trigger}' is missing"),
+      Self::UnexpectedTrigger(trigger) => {
+        write!(
+          f,
+          "the unexpected trigger '{trigger}' is not part of this build's schema"
+        )
+      }
       Self::TriggerDefinition(trigger) => {
         write!(
           f,
@@ -125,16 +164,15 @@ pub fn reference_schema() -> Result<&'static ReferenceSchema, String> {
 fn build_reference_schema() -> Result<ReferenceSchema, String> {
   let mut conn = Connection::open_in_memory()
     .map_err(|err| format!("the reference schema database cannot be opened: {err}"))?;
-  // A fresh database has no attachment rows, so the directory is never read;
-  // the migration code only joins it to a pending row's stored name.
-  run_migrations(&mut conn, Path::new(""), &NullLogger)
+  run_migrations(&mut conn, &NullLogger)
     .map_err(|err| format!("the reference schema migrations failed: {err}"))?;
   describe(&conn).map_err(|err| format!("the reference schema cannot be described: {err}"))
 }
 
 /// Reads the schema description of `conn`: every table (with all columns from
-/// `table_xinfo`), every explicit index and every trigger. Internal
-/// `sqlite_*` objects are SQLite's own bookkeeping, not this build's schema.
+/// `table_xinfo`), every view, every explicit index, and every trigger.
+/// Internal `sqlite_*` objects are SQLite's own bookkeeping, not this build's
+/// schema.
 fn describe(conn: &Connection) -> rusqlite::Result<ReferenceSchema> {
   let mut stmt = conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")?;
   let rows = stmt.query_map([], |row| {
@@ -145,6 +183,7 @@ fn describe(conn: &Connection) -> rusqlite::Result<ReferenceSchema> {
     ))
   })?;
   let mut tables = Vec::new();
+  let mut views = Vec::new();
   let mut indexes = Vec::new();
   let mut triggers = Vec::new();
   for row in rows {
@@ -162,6 +201,7 @@ fn describe(conn: &Connection) -> rusqlite::Result<ReferenceSchema> {
         name,
         sql,
       }),
+      "view" => views.push(NamedShape { name, sql }),
       "index" => indexes.push(NamedShape { name, sql }),
       "trigger" => triggers.push(NamedShape { name, sql }),
       _ => {}
@@ -169,6 +209,7 @@ fn describe(conn: &Connection) -> rusqlite::Result<ReferenceSchema> {
   }
   Ok(ReferenceSchema {
     tables,
+    views,
     indexes,
     triggers,
   })
@@ -190,17 +231,81 @@ fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<ColumnS
   rows.collect()
 }
 
-/// Whitespace differences are not schema differences; everything else
-/// (names, types, constraints, defaults, clause order) is. Collapsing runs of
-/// whitespace is not enough - SQLite's stored SQL keeps the original spacing
-/// around punctuation - so spaces around `(`, `)` and `,` are dropped too.
-fn normalize_sql(sql: &str) -> String {
-  let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-  collapsed
-    .replace("( ", "(")
-    .replace(" )", ")")
-    .replace(" ,", ",")
-    .replace(", ", ",")
+/// Normalizes insignificant SQL whitespace outside quoted tokens while
+/// preserving every character verbatim inside SQL single-quoted strings
+/// (`'...'`), double-quoted identifiers (`"..."`), backtick-quoted identifiers
+/// (`` `...` ``), and bracket-quoted identifiers (`[...]`).
+///
+/// Outside quoted tokens, runs of whitespace collapse to a single space and
+/// spaces immediately adjacent to `(`, `)`, and `,` are removed.
+pub(crate) fn normalize_sql(sql: &str) -> String {
+  let mut out = String::with_capacity(sql.len());
+  let mut chars = sql.chars().peekable();
+  let mut pending_space = false;
+
+  while let Some(ch) = chars.next() {
+    match ch {
+      '\'' | '"' | '`' => {
+        if pending_space && !out.is_empty() && !matches!(out.chars().last(), Some('(' | ',')) {
+          out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+        while let Some(inner) = chars.next() {
+          out.push(inner);
+          if inner == ch {
+            if chars.peek() == Some(&ch) {
+              out.push(chars.next().unwrap());
+            } else {
+              break;
+            }
+          }
+        }
+      }
+      '[' => {
+        if pending_space && !out.is_empty() && !matches!(out.chars().last(), Some('(' | ',')) {
+          out.push(' ');
+        }
+        pending_space = false;
+        out.push('[');
+        for inner in chars.by_ref() {
+          out.push(inner);
+          if inner == ']' {
+            break;
+          }
+        }
+      }
+      c if c.is_whitespace() => {
+        pending_space = true;
+      }
+      '(' | ')' | ',' => {
+        // Drop space before `)` and `,`; keep space before `(` only if the
+        // preceding token wasn't whitespace-collapsed? Wait: match existing
+        // behavior where `( `, ` )`, ` ,`, `, ` are removed, while keeping
+        // `TABLE foo (` vs `TABLE foo(` consistent: existing code kept space
+        // before `(` if present! Let's preserve space before `(` if
+        // `pending_space` is true and previous char isn't `(` or `,`.
+        if ch == '('
+          && pending_space
+          && !out.is_empty()
+          && !matches!(out.chars().last(), Some('(' | ','))
+        {
+          out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+      }
+      other => {
+        if pending_space && !out.is_empty() && !matches!(out.chars().last(), Some('(' | ',')) {
+          out.push(' ');
+        }
+        pending_space = false;
+        out.push(other);
+      }
+    }
+  }
+
+  out
 }
 
 fn compare(reference: &ReferenceSchema, candidate: &ReferenceSchema) -> Option<SchemaMismatch> {
@@ -245,6 +350,35 @@ fn compare(reference: &ReferenceSchema, candidate: &ReferenceSchema) -> Option<S
       });
     }
   }
+  for actual in &candidate.tables {
+    if !reference
+      .tables
+      .iter()
+      .any(|expected| expected.name == actual.name)
+    {
+      return Some(SchemaMismatch::UnexpectedTable(actual.name.clone()));
+    }
+  }
+
+  for view in &reference.views {
+    match candidate.views.iter().find(|other| other.name == view.name) {
+      None => return Some(SchemaMismatch::MissingView(view.name.clone())),
+      Some(actual) if normalize_sql(&actual.sql) != normalize_sql(&view.sql) => {
+        return Some(SchemaMismatch::ViewDefinition(view.name.clone()))
+      }
+      Some(_) => {}
+    }
+  }
+  for actual in &candidate.views {
+    if !reference
+      .views
+      .iter()
+      .any(|expected| expected.name == actual.name)
+    {
+      return Some(SchemaMismatch::UnexpectedView(actual.name.clone()));
+    }
+  }
+
   for index in &reference.indexes {
     match candidate
       .indexes
@@ -258,6 +392,16 @@ fn compare(reference: &ReferenceSchema, candidate: &ReferenceSchema) -> Option<S
       Some(_) => {}
     }
   }
+  for actual in &candidate.indexes {
+    if !reference
+      .indexes
+      .iter()
+      .any(|expected| expected.name == actual.name)
+    {
+      return Some(SchemaMismatch::UnexpectedIndex(actual.name.clone()));
+    }
+  }
+
   for trigger in &reference.triggers {
     match candidate
       .triggers
@@ -271,12 +415,21 @@ fn compare(reference: &ReferenceSchema, candidate: &ReferenceSchema) -> Option<S
       Some(_) => {}
     }
   }
+  for actual in &candidate.triggers {
+    if !reference
+      .triggers
+      .iter()
+      .any(|expected| expected.name == actual.name)
+    {
+      return Some(SchemaMismatch::UnexpectedTrigger(actual.name.clone()));
+    }
+  }
   None
 }
 
 /// Compares `conn`'s schema against the one this build's migrations create.
-/// Every required table, column, index and trigger must be present and
-/// defined identically.
+/// Every required table, column, view, index, and trigger must be present and
+/// defined identically, and no unexpected non-`sqlite_*` objects may exist.
 pub fn check_against_reference(conn: &Connection) -> Result<Option<SchemaMismatch>, String> {
   let reference = reference_schema()?;
   let candidate =
@@ -285,151 +438,5 @@ pub fn check_against_reference(conn: &Connection) -> Result<Option<SchemaMismatc
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  fn column(name: &str, declared_type: &str) -> ColumnShape {
-    ColumnShape {
-      name: name.to_string(),
-      declared_type: declared_type.to_string(),
-      not_null: false,
-      default_value: None,
-      primary_key: 0,
-      hidden: 0,
-    }
-  }
-
-  fn table(name: &str, sql: &str, columns: Vec<ColumnShape>) -> TableShape {
-    TableShape {
-      name: name.to_string(),
-      sql: sql.to_string(),
-      columns,
-    }
-  }
-
-  fn reference() -> ReferenceSchema {
-    ReferenceSchema {
-      tables: vec![table(
-        "pages",
-        "CREATE TABLE pages (id TEXT PRIMARY KEY, title TEXT)",
-        vec![column("id", "TEXT"), column("title", "TEXT")],
-      )],
-      indexes: vec![NamedShape {
-        name: "idx_pages_title".to_string(),
-        sql: "CREATE INDEX idx_pages_title ON pages(title)".to_string(),
-      }],
-      triggers: vec![NamedShape {
-        name: "pages_guard".to_string(),
-        sql: "CREATE TRIGGER pages_guard BEFORE INSERT ON pages BEGIN SELECT 1; END".to_string(),
-      }],
-    }
-  }
-
-  #[test]
-  fn an_identical_schema_matches() {
-    assert_eq!(compare(&reference(), &reference()), None);
-  }
-
-  #[test]
-  fn whitespace_is_not_a_schema_difference() {
-    let mut candidate = reference();
-    candidate.tables[0].sql =
-      "CREATE TABLE pages (\n  id TEXT PRIMARY KEY,\n  title TEXT\n)".to_string();
-    assert_eq!(compare(&reference(), &candidate), None);
-  }
-
-  #[test]
-  fn a_dropped_object_is_named() {
-    let mut missing_table = reference();
-    missing_table.tables.clear();
-    assert_eq!(
-      compare(&reference(), &missing_table),
-      Some(SchemaMismatch::MissingTable("pages".to_string()))
-    );
-
-    let mut missing_column = reference();
-    missing_column.tables[0].columns.pop();
-    assert_eq!(
-      compare(&reference(), &missing_column),
-      Some(SchemaMismatch::MissingColumn {
-        table: "pages".to_string(),
-        column: "title".to_string(),
-      })
-    );
-
-    let mut missing_index = reference();
-    missing_index.indexes.clear();
-    assert_eq!(
-      compare(&reference(), &missing_index),
-      Some(SchemaMismatch::MissingIndex("idx_pages_title".to_string()))
-    );
-
-    let mut missing_trigger = reference();
-    missing_trigger.triggers.clear();
-    assert_eq!(
-      compare(&reference(), &missing_trigger),
-      Some(SchemaMismatch::MissingTrigger("pages_guard".to_string()))
-    );
-  }
-
-  #[test]
-  fn a_changed_definition_is_refused() {
-    let mut changed = reference();
-    changed.tables[0].sql = "CREATE TABLE pages (id TEXT PRIMARY KEY)".to_string();
-    assert_eq!(
-      compare(&reference(), &changed),
-      Some(SchemaMismatch::TableDefinition("pages".to_string()))
-    );
-
-    let mut changed_column = reference();
-    changed_column.tables[0].columns[1].default_value = Some("'untitled'".to_string());
-    assert_eq!(
-      compare(&reference(), &changed_column),
-      Some(SchemaMismatch::ColumnDefinition {
-        table: "pages".to_string(),
-        column: "title".to_string(),
-      })
-    );
-
-    let mut changed_index = reference();
-    changed_index.indexes[0].sql =
-      "CREATE UNIQUE INDEX idx_pages_title ON pages(title)".to_string();
-    assert_eq!(
-      compare(&reference(), &changed_index),
-      Some(SchemaMismatch::IndexDefinition(
-        "idx_pages_title".to_string()
-      ))
-    );
-
-    let mut changed_trigger = reference();
-    changed_trigger.triggers[0].sql =
-      "CREATE TRIGGER pages_guard BEFORE UPDATE ON pages BEGIN SELECT 1; END".to_string();
-    assert_eq!(
-      compare(&reference(), &changed_trigger),
-      Some(SchemaMismatch::TriggerDefinition("pages_guard".to_string()))
-    );
-  }
-
-  /// The reference is generated from the real migration list, not a hand
-  /// list: it contains the objects the migrations create and it is stable
-  /// across calls (OnceLock).
-  #[test]
-  fn the_reference_comes_from_the_real_migrations_and_is_cached() {
-    let first = reference_schema().expect("the reference schema builds");
-    let second = reference_schema().expect("cached");
-    assert!(std::ptr::eq(first, second), "generated once per process");
-    for required in ["pages", "attachments", "settings", "_migrations"] {
-      assert!(
-        first.tables.iter().any(|table| table.name == required),
-        "the reference is missing {required}"
-      );
-    }
-    assert!(
-      first
-        .indexes
-        .iter()
-        .any(|index| index.name == "idx_pages_parent_position"),
-      "the reference carries the migrations' indexes"
-    );
-  }
-}
+#[path = "schema_tests.rs"]
+mod tests;

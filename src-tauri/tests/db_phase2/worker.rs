@@ -220,7 +220,7 @@ async fn integrity_garbage_and_truncated_report_failure_without_panic() {
   let conn = Connection::open(&garbage_path).expect("open garbage (lazy)");
   assert!(!check_integrity(&conn), "garbage file fails integrity");
   drop(conn);
-  let err = DbWorker::start(garbage_path.clone(), attachments_dir.clone(), test_logger())
+  let err = DbWorker::start(garbage_path.clone(), test_logger())
     .await
     .expect_err("worker startup on garbage must fail, not panic");
   assert!(
@@ -247,7 +247,7 @@ async fn integrity_garbage_and_truncated_report_failure_without_panic() {
     "truncated database fails integrity (error or non-ok rows)"
   );
   drop(conn);
-  let err = DbWorker::start(truncated_path, attachments_dir, test_logger())
+  let err = DbWorker::start(truncated_path, test_logger())
     .await
     .expect_err("worker startup on truncated db must fail, not panic");
   assert!(

@@ -32,13 +32,9 @@ pub(super) async fn fixture(label: &str) -> (TempDir, Arc<DbWorker>) {
   let dir = TempDir::new(label);
   ControlLedger::init_new(dir.path()).expect("control ledger");
   let worker = Arc::new(
-    DbWorker::start(
-      dir.path().join(DATABASE_FILENAME),
-      dir.path().join("attachments"),
-      create_console_logger(),
-    )
-    .await
-    .expect("worker starts"),
+    DbWorker::start(dir.path().join(DATABASE_FILENAME), create_console_logger())
+      .await
+      .expect("worker starts"),
   );
   worker
     .submit(|conn| {

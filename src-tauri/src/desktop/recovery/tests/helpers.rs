@@ -1,4 +1,4 @@
-﻿use super::super::*;
+use super::super::*;
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::DbWorker;
 use crate::core::logging::create_console_logger;
@@ -80,12 +80,8 @@ const NEWER_PRESERVED: &str = "rtwiki.pre-restore-2026-06-01T00-00-00-000Zrtwiki
 const QUARANTINE: &str = "rtwiki.restore-quarantine-e2e";
 
 pub(super) async fn open_seeded(dir: &Path, title: &str) -> DbWorker {
-  let worker = DbWorker::start_blocking(
-    dir.join(DATABASE_FILENAME),
-    dir.join("attachments"),
-    create_console_logger(),
-  )
-  .expect("worker starts");
+  let worker = DbWorker::start_blocking(dir.join(DATABASE_FILENAME), create_console_logger())
+    .expect("worker starts");
   let title = title.to_string();
   worker
     .submit(move |conn| {
@@ -127,12 +123,8 @@ pub(super) async fn preserved_database(
 }
 
 pub(super) async fn live_title(dir: &Path) -> String {
-  let worker = DbWorker::start_blocking(
-    dir.join(DATABASE_FILENAME),
-    dir.join("attachments"),
-    create_console_logger(),
-  )
-  .expect("live opens");
+  let worker = DbWorker::start_blocking(dir.join(DATABASE_FILENAME), create_console_logger())
+    .expect("live opens");
   let title: String = worker
     .submit(|conn| Ok(conn.query_row("SELECT title FROM pages", [], |row| row.get(0))?))
     .await

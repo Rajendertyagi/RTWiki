@@ -475,12 +475,8 @@ mod tests {
     }
 
     fn worker(&self) -> DbWorker {
-      DbWorker::start_blocking(
-        self.0.join("rtwiki.sqlite"),
-        self.0.join("attachments"),
-        create_console_logger(),
-      )
-      .expect("worker starts")
+      DbWorker::start_blocking(self.0.join("rtwiki.sqlite"), create_console_logger())
+        .expect("worker starts")
     }
   }
 

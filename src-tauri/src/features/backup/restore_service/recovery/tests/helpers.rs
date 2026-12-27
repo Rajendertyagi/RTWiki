@@ -1,4 +1,4 @@
-﻿use super::super::*;
+use super::super::*;
 use crate::core::db::DbWorker;
 use crate::core::logging::create_console_logger;
 use crate::features::backup::restore_service::ledger::RestoreOperationRecord;
@@ -31,12 +31,8 @@ pub(super) fn console() -> crate::core::logging::SharedLogger {
 }
 
 pub(super) async fn make_database(dir: &Path, title: &str) -> DbWorker {
-  let worker = DbWorker::start_blocking(
-    dir.join(DATABASE_FILENAME),
-    dir.join("attachments"),
-    console(),
-  )
-  .expect("worker starts");
+  let worker =
+    DbWorker::start_blocking(dir.join(DATABASE_FILENAME), console()).expect("worker starts");
   let title = title.to_string();
   worker
     .submit(move |conn| {
@@ -98,12 +94,8 @@ pub(super) fn unresolved_record(
 }
 
 pub(super) async fn live_title(dir: &Path) -> String {
-  let worker = DbWorker::start_blocking(
-    dir.join(DATABASE_FILENAME),
-    dir.join("attachments"),
-    console(),
-  )
-  .expect("live opens");
+  let worker =
+    DbWorker::start_blocking(dir.join(DATABASE_FILENAME), console()).expect("live opens");
   let title: String = worker
     .submit(|conn| Ok(conn.query_row("SELECT title FROM pages", [], |row| row.get(0))?))
     .await

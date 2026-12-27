@@ -453,7 +453,6 @@ async fn admission_restore_ready_flips_false_when_ledger_write_failure_is_latche
   let dir = TempDir::new("latched-write-ready");
   let db = crate::core::db::DbWorker::start_blocking(
     dir.path().join("rtwiki.sqlite"),
-    dir.path().join("attachments"),
     crate::core::logging::create_console_logger(),
   )
   .expect("db worker");

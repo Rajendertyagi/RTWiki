@@ -35,19 +35,19 @@ impl DbWorker {
   /// Spawn the worker thread and run startup on it (open Ã¢â€ â€™ pragmas Ã¢â€ â€™
   /// migrations Ã¢â€ â€™ integrity check), blocking until startup reports.
   /// Prefer [`DbWorker::start`](Self::start) from async code.
-  pub fn start_blocking(
+  pub fn start_blocking(db_path: PathBuf, logger: SharedLogger) -> Result<Self> {
+    Self::start_blocking_with_mode(db_path, logger, super::OpenMode::CreateOrOpen)
+  }
+
+  fn start_blocking_with_mode(
     db_path: PathBuf,
-    attachments_dir: PathBuf,
     logger: SharedLogger,
+    open_mode: super::OpenMode,
   ) -> Result<Self> {
     let worker = Self {
-      core: WorkerCore::new(WorkerSpec {
-        db_path,
-        attachments_dir,
-        logger,
-      }),
+      core: WorkerCore::new(WorkerSpec { db_path, logger }),
     };
-    worker.core.spawn_and_wait_blocking()?;
+    worker.core.spawn_and_wait_blocking(open_mode)?;
     Ok(worker)
   }
 
@@ -57,14 +57,25 @@ impl DbWorker {
   /// still finishes the startup and the unused worker is dropped with it:
   /// `Drop` closes admission, so the worker thread drains and exits and no
   /// thread or file lock outlives the aborted call.
-  pub async fn start(
-    db_path: PathBuf,
-    attachments_dir: PathBuf,
-    logger: SharedLogger,
-  ) -> Result<Self> {
-    tokio::task::spawn_blocking(move || Self::start_blocking(db_path, attachments_dir, logger))
+  pub async fn start(db_path: PathBuf, logger: SharedLogger) -> Result<Self> {
+    tokio::task::spawn_blocking(move || Self::start_blocking(db_path, logger))
       .await
       .map_err(|_| CoreError::WorkerShutdown)?
+  }
+
+  /// Internal startup entry point used by `start_backend()` immediately after
+  /// its `StartupInspectionSession` has already verified
+  /// `AdmissionPolicy::CreateOrOpen` and released its handles, avoiding a
+  /// duplicate hot-journal full-DB copy inside the worker.
+  pub(crate) async fn start_after_startup_admission(
+    db_path: PathBuf,
+    logger: SharedLogger,
+  ) -> Result<Self> {
+    tokio::task::spawn_blocking(move || {
+      Self::start_blocking_with_mode(db_path, logger, super::OpenMode::CreateOrOpenPreAdmitted)
+    })
+    .await
+    .map_err(|_| CoreError::WorkerShutdown)?
   }
 
   /// Runs `f` with `&mut Connection` on the worker thread and awaits its

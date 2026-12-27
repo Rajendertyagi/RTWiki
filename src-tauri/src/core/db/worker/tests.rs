@@ -16,13 +16,9 @@ fn temp_root(label: &str) -> PathBuf {
 }
 
 async fn start_worker(dir: &std::path::Path) -> DbWorker {
-  DbWorker::start(
-    dir.join("rtwiki.sqlite"),
-    dir.join("attachments"),
-    create_console_logger(),
-  )
-  .await
-  .expect("worker starts")
+  DbWorker::start(dir.join("rtwiki.sqlite"), create_console_logger())
+    .await
+    .expect("worker starts")
 }
 
 #[tokio::test]

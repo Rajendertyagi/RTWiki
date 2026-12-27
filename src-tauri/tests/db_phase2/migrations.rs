@@ -4,10 +4,10 @@ type MasterRow = (String, String, String, Option<String>);
 type SettingRow = (String, String);
 type CountMap = BTreeMap<String, i64>;
 
-// (1) Fresh DB: exactly the 17 migrations, required set, tables,
+// (1) Fresh DB: single consolidated baseline migration, required set, tables,
 //     settings defaults, PRAGMA readbacks.
 #[tokio::test]
-async fn fresh_db_applies_exactly_17_migrations_with_exact_defaults_and_pragmas() {
+async fn fresh_db_applies_baseline_migration_with_exact_defaults_and_pragmas() {
   let _guard = MIGRATION_LOCK.lock().await;
   let temp = TempDir::new();
   let (db_path, attachments_dir) = db_and_attachments(&temp);
@@ -176,6 +176,17 @@ async fn fresh_db_matches_bun_golden_snapshot() {
     serde_json::from_str(include_str!("../fixtures/bun_schema_snapshot.json"))
       .expect("golden fixture parses as JSON");
 
+  let normalize_for_bun_parity = |raw: &str| {
+    let base = normalize_sql(raw);
+    base
+      .replace(
+        "CREATE TABLE \"attachments\" (",
+        "CREATE TABLE attachments (",
+      )
+      .replace("( ", "(")
+      .replace(" )", ")")
+      .replace(" ,", ",")
+  };
   let mut fixture_master: Vec<(String, String, String, Option<String>)> = fixture["sqlite_master"]
     .as_array()
     .expect("fixture sqlite_master is an array")
@@ -188,13 +199,20 @@ async fn fresh_db_matches_bun_golden_snapshot() {
           .as_str()
           .expect("fixture tbl_name")
           .to_string(),
-        row["sql"].as_str().map(normalize_sql),
+        row["sql"].as_str().map(normalize_for_bun_parity),
       )
     })
     .collect();
   let mut rust_master: Vec<(String, String, String, Option<String>)> = master
     .into_iter()
-    .map(|(ty, name, tbl_name, sql)| (ty, name, tbl_name, sql.as_deref().map(normalize_sql)))
+    .map(|(ty, name, tbl_name, sql)| {
+      (
+        ty,
+        name,
+        tbl_name,
+        sql.as_deref().map(normalize_for_bun_parity),
+      )
+    })
     .collect();
   fixture_master.sort();
   rust_master.sort();
@@ -235,19 +253,28 @@ async fn fresh_db_matches_bun_golden_snapshot() {
     "settings rows match the Bun golden snapshot exactly"
   );
 
+  // Package A consolidated the 17 historical migrations into `001_initial`,
+  // so `_migrations` has 1 row while all schema objects, settings, and data
+  // tables match the Bun golden snapshot identically.
+  assert_eq!(counts.get("_migrations"), Some(&1));
   let mut fixture_counts = BTreeMap::new();
   for (key, value) in fixture["counts"]
     .as_object()
     .expect("fixture counts object")
   {
+    if key == "_migrations" {
+      continue;
+    }
     fixture_counts.insert(
       key.clone(),
       value.as_i64().expect("fixture count is an integer"),
     );
   }
+  let mut rust_counts = counts;
+  rust_counts.remove("_migrations");
   assert_eq!(
-    counts, fixture_counts,
-    "row counts match the Bun golden snapshot"
+    rust_counts, fixture_counts,
+    "non-migration row counts match the Bun golden snapshot"
   );
 }
 

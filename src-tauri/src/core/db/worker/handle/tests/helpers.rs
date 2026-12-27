@@ -17,13 +17,9 @@ pub(super) fn temp_dir(label: &str) -> PathBuf {
 }
 
 pub(super) async fn start_worker(dir: &std::path::Path) -> DbWorker {
-  DbWorker::start(
-    dir.join("rtwiki.sqlite"),
-    dir.join("attachments"),
-    create_console_logger(),
-  )
-  .await
-  .expect("worker starts")
+  DbWorker::start(dir.join("rtwiki.sqlite"), create_console_logger())
+    .await
+    .expect("worker starts")
 }
 
 /// Waits until the lifecycle matches `want`, yielding to the runtime

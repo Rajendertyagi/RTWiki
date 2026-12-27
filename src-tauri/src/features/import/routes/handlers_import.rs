@@ -722,12 +722,7 @@ mod tests {
     let dir = std::env::temp_dir().join(format!("rtwiki-import-readback-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("dir");
     let worker = Arc::new(
-      DbWorker::start_blocking(
-        dir.join("rtwiki.sqlite"),
-        dir.join("attachments"),
-        create_console_logger(),
-      )
-      .expect("worker"),
+      DbWorker::start_blocking(dir.join("rtwiki.sqlite"), create_console_logger()).expect("worker"),
     );
     let mut ids: Vec<String> = Vec::new();
     for title in ["first", "second", "third"] {

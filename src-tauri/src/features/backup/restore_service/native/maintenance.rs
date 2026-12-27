@@ -3,9 +3,10 @@ use super::super::gate::restore_gate;
 use super::super::ledger::{ControlLedger, LedgerStage};
 use super::super::operation::JournalWorkerState;
 use super::super::staging::StagedCandidate;
-use super::super::verify::prove_database;
+use super::super::verify::{prove_database, prove_database_connection};
 use super::backup_io::{
-  backup_to_exclusive_new_file, is_full, is_readonly, prove_original, run_backup, BackupStepOutcome,
+  backup_to_exclusive_new_file, is_full, is_readonly, prove_original, prove_original_connection,
+  run_backup, BackupStepOutcome,
 };
 use super::leased_step;
 use super::NativeRestoreOutcome;
@@ -153,7 +154,11 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
       Err(err) => {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: format!("the staged candidate cannot be opened: {err}"),
-          original_proven: prove_original(&live, &original, logger.as_ref()),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
         }
       }
     };
@@ -164,25 +169,41 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: "the restore copy stayed busy within the retry budget; it was rolled back"
             .to_string(),
-          original_proven: prove_original(&live, &original, logger.as_ref()),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
         }
       }
       Err(err) if is_full(&err) => {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: "the disk is full; the restore copy was abandoned and rolled back".to_string(),
-          original_proven: prove_original(&live, &original, logger.as_ref()),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
         }
       }
       Err(err) if is_readonly(&err) => {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: "the database destination is read-only; nothing was written".to_string(),
-          original_proven: prove_original(&live, &original, logger.as_ref()),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
         }
       }
       Err(err) => {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: format!("the restore copy failed: {err}"),
-          original_proven: prove_original(&live, &original, logger.as_ref()),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
         }
       }
     }
@@ -192,7 +213,11 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
     if let Err(detail) = note_stage(&ledger, &operation_id, LedgerStage::Verifying, &now) {
       break 'phase MaintenanceOutcome::VerifyFailed { detail };
     }
-    if let Err(detail) = prove_database(&live, &[restored.as_str()], logger.as_ref()) {
+    if let Err(detail) = prove_database_connection(
+      maintenance.connection(),
+      &[restored.as_str()],
+      logger.as_ref(),
+    ) {
       break 'phase MaintenanceOutcome::VerifyFailed {
         detail: format!("the restored database did not verify: {detail}"),
       };

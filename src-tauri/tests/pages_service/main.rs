@@ -93,9 +93,8 @@ fn update_input(content: &str, version: i64) -> UpdatePageInput {
 
 async fn start_worker(temp: &TempDir) -> DbWorker {
   let db_path: PathBuf = temp.join("data/rtwiki.sqlite");
-  let attachments_dir: PathBuf = temp.join("data/attachments");
-  std::fs::create_dir_all(&attachments_dir).expect("create attachments dir");
-  DbWorker::start(db_path, attachments_dir, test_logger())
+  std::fs::create_dir_all(temp.join("data")).expect("create data dir");
+  DbWorker::start(db_path, test_logger())
     .await
     .expect("worker startup must succeed")
 }
