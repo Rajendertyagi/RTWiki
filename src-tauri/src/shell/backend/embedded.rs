@@ -1,4 +1,4 @@
-use super::listener::ListenerControl;
+use super::listener::{InstallError, ListenerControl, HEALTH_PROBE_TIMEOUT};
 use super::options::BackendError;
 use crate::core::db::DbWorker;
 use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
@@ -161,15 +161,41 @@ impl EmbeddedBackend {
       }
     };
     let bound = prepared.port();
-    if !self
+    if let Err(err) = self
       .listener
-      .install(prepared, self.router.clone(), drain_timeout)
+      .install_probed(
+        prepared,
+        self.router.clone(),
+        drain_timeout,
+        HEALTH_PROBE_TIMEOUT,
+        &self.state.shutdown_intent,
+      )
       .await
     {
-      return Err(BackendError::RestartRefused {
-        port,
-        old_port,
-        reason: "the previous HTTP listener is still draining".to_string(),
+      return Err(match err {
+        InstallError::ShutdownRequested => {
+          BackendError::Message("The RTWiki backend has stopped; reopen RTWiki.".to_string())
+        }
+        InstallError::RetiringBusy => BackendError::RestartRefused {
+          port,
+          old_port,
+          reason: "the previous HTTP listener is still draining".to_string(),
+        },
+        InstallError::ProbingBusy => BackendError::RestartRefused {
+          port,
+          old_port,
+          reason: "a previous candidate HTTP listener is still draining".to_string(),
+        },
+        InstallError::ReplacementNotReady(detail) => BackendError::RestartRefused {
+          port,
+          old_port,
+          reason: format!("replacement health check failed ({detail})"),
+        },
+        InstallError::OwnershipChanged => BackendError::RestartRefused {
+          port,
+          old_port,
+          reason: "listener ownership changed during restart".to_string(),
+        },
       });
     }
     self.state.set_current_port(bound);

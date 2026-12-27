@@ -1,11 +1,28 @@
+use crate::core::shutdown_intent::ShutdownIntent;
 use crate::shell::lifecycle::ListenerStopResult;
 use axum::Router;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+/// Single overall deadline for the pre-publish loopback `/health` probe.
+pub(super) const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Cap on `/health` response bytes read during the pre-publish probe.
+const HEALTH_PROBE_MAX_BYTES: usize = 4096;
+
+/// Outcome of [`ListenerControl::install_probed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InstallError {
+  RetiringBusy,
+  ProbingBusy,
+  ReplacementNotReady(String),
+  ShutdownRequested,
+  OwnershipChanged,
+}
 
 /// Formats a `tokio::task::JoinError` preserving panic detail when present.
 fn format_join_error(err: tokio::task::JoinError) -> String {
@@ -56,7 +73,9 @@ impl ListenerSlot {
 #[derive(Default)]
 struct ListenerState {
   current: Option<ListenerSlot>,
+  probing: Option<ListenerSlot>,
   retiring: Option<ListenerSlot>,
+  epoch: u64,
   last_error: Option<String>,
 }
 
@@ -190,6 +209,175 @@ impl ListenerControl {
     true
   }
 
+  /// Bounded asynchronous loopback `/health` probe verifying an HTTP 200
+  /// response under a single overall deadline (connect + write + read).
+  pub(super) async fn probe_loopback_health(
+    host: &str,
+    port: u16,
+    deadline: Duration,
+  ) -> Result<(), String> {
+    tokio::time::timeout(deadline, async move {
+      let mut stream = TcpStream::connect((host, port))
+        .await
+        .map_err(|err| format!("connect failed: {err}"))?;
+      let request =
+        format!("GET /health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+      stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|err| format!("request write failed: {err}"))?;
+      let mut buf = [0u8; HEALTH_PROBE_MAX_BYTES];
+      let mut total = 0usize;
+      while total < buf.len() {
+        match stream.read(&mut buf[total..]).await {
+          Ok(0) => break,
+          Ok(n) => {
+            total += n;
+            if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+              break;
+            }
+          }
+          Err(err) => return Err(format!("response read failed: {err}")),
+        }
+      }
+      let head = String::from_utf8_lossy(&buf[..total]);
+      let status_line = head.lines().next().unwrap_or("");
+      if status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200") {
+        Ok(())
+      } else if status_line.is_empty() {
+        Err("empty health response".to_string())
+      } else {
+        Err(format!("unexpected health status: {status_line}"))
+      }
+    })
+    .await
+    .map_err(|_| format!("health probe timed out after {deadline:?}"))?
+  }
+
+  /// Cancels and settles `state.probing` in place. On timeout the slot stays
+  /// owned in `state.probing` so a later stop or install can settle it.
+  async fn cancel_and_settle_probing(state: &mut ListenerState, budget: Duration) -> bool {
+    let Some(probing) = state.probing.as_mut() else {
+      return true;
+    };
+    probing.cancel.cancel();
+    let (settled, err) = probing.settle(budget).await;
+    if let Some(err) = err {
+      state.record_error(err);
+    }
+    if settled {
+      state.probing = None;
+    }
+    settled
+  }
+
+  /// Starts `prepared` in `state.probing`, drops `self.state` before running
+  /// a bounded async loopback `/health` probe raced against `ShutdownIntent`
+  /// and `probing`'s cancellation token, then re-acquires `self.state` to
+  /// revalidate ownership and atomically publish the replacement.
+  pub(super) async fn install_probed(
+    &self,
+    prepared: PreparedListener,
+    router: Router,
+    drain_timeout: Duration,
+    probe_timeout: Duration,
+    shutdown_intent: &ShutdownIntent,
+  ) -> Result<(), InstallError> {
+    let (expected_epoch, probe_port, probe_cancel, seen_seq) = {
+      let mut state = self.state.lock().await;
+      if let Some(retiring) = state.retiring.as_mut() {
+        let (settled, err) = retiring.settle(drain_timeout).await;
+        if let Some(err) = err {
+          state.record_error(err);
+        }
+        if !settled {
+          log::warn!("The previous HTTP listener is still draining; keeping the current one");
+          return Err(InstallError::RetiringBusy);
+        }
+        state.retiring = None;
+      }
+      if state.probing.is_some()
+        && !Self::cancel_and_settle_probing(&mut state, drain_timeout).await
+      {
+        log::warn!("A previous candidate HTTP listener is still draining; keeping the current one");
+        return Err(InstallError::ProbingBusy);
+      }
+      if shutdown_intent.is_requested() {
+        return Err(InstallError::ShutdownRequested);
+      }
+      if state.current.is_none() {
+        return Err(InstallError::OwnershipChanged);
+      }
+      let new_slot = Self::spawn(prepared.listener, router);
+      let port = new_slot.port;
+      let cancel = new_slot.cancel.clone();
+      let epoch = state.epoch;
+      let seq = shutdown_intent.sequence();
+      // Persistent ownership (token + JoinHandle) before dropping the lock.
+      state.probing = Some(new_slot);
+      (epoch, port, cancel, seq)
+    };
+
+    // Out-of-lock async probe raced against direct stop cancellation and shutdown.
+    let probe_outcome = tokio::select! {
+      res = Self::probe_loopback_health(&self.host, probe_port, probe_timeout) => {
+        match res {
+          Ok(()) => Ok(()),
+          Err(err) => Err(InstallError::ReplacementNotReady(err)),
+        }
+      }
+      _ = probe_cancel.cancelled() => Err(InstallError::OwnershipChanged),
+      _ = shutdown_intent.wait_for_change(seen_seq) => Err(InstallError::ShutdownRequested),
+    };
+
+    let mut state = self.state.lock().await;
+    if let Err(err) = probe_outcome {
+      let settled = Self::cancel_and_settle_probing(&mut state, drain_timeout).await;
+      if !settled {
+        log::warn!(
+          "Candidate HTTP listener on port {probe_port} did not settle within {drain_timeout:?}; kept owned for later stop"
+        );
+      }
+      return Err(err);
+    }
+
+    if shutdown_intent.is_requested() {
+      let _ = Self::cancel_and_settle_probing(&mut state, drain_timeout).await;
+      return Err(InstallError::ShutdownRequested);
+    }
+
+    let still_owned = state.epoch == expected_epoch
+      && state.current.is_some()
+      && state.probing.as_ref().map(|slot| slot.port) == Some(probe_port);
+    if !still_owned {
+      let _ = Self::cancel_and_settle_probing(&mut state, drain_timeout).await;
+      return Err(InstallError::OwnershipChanged);
+    }
+
+    let new_slot = state.probing.take().ok_or(InstallError::OwnershipChanged)?;
+    state.epoch = state.epoch.wrapping_add(1);
+    let old = state.current.replace(new_slot);
+    self.port.store(probe_port, Ordering::SeqCst);
+    if let Some(old) = old {
+      old.cancel.cancel();
+      state.retiring = Some(old);
+    }
+    if let Some(retiring) = state.retiring.as_mut() {
+      let (settled, err) = retiring.settle(drain_timeout).await;
+      if let Some(err) = err {
+        state.record_error(err);
+      }
+      if settled {
+        state.retiring = None;
+      } else {
+        log::warn!(
+          "The previous HTTP listener did not drain within {drain_timeout:?}; it accepts no new connections and is kept for a later stop"
+        );
+      }
+    }
+    Ok(())
+  }
+
   /// Boot path: bind and serve `requested_port`. Returns the actually bound
   /// port (relevant for port 0 in tests).
   pub(super) async fn start(&self, requested_port: u16, router: Router) -> std::io::Result<u16> {
@@ -221,8 +409,31 @@ impl ListenerControl {
     if let Some(slot) = state.current.as_mut() {
       slot.cancel.cancel();
     }
+    if let Some(slot) = state.probing.as_mut() {
+      slot.cancel.cancel();
+    }
     if let Some(slot) = state.retiring.as_mut() {
       slot.cancel.cancel();
+    }
+
+    // Settle any in-flight candidate probe before retiring/current.
+    if let Some(probing) = state.probing.as_mut() {
+      let (settled, err) = probing
+        .settle(deadline.saturating_duration_since(Instant::now()))
+        .await;
+      if let Some(err) = err {
+        state.record_error(err);
+      }
+      if !settled {
+        log::warn!(
+          "A candidate HTTP listener is still draining; all listeners stay owned for a later stop"
+        );
+        return ListenerStopResult {
+          settled: false,
+          error: state.last_error.clone(),
+        };
+      }
+      state.probing = None;
     }
 
     // Settle a predecessor first: at most one listener is ever retiring.
@@ -244,7 +455,6 @@ impl ListenerControl {
       }
       state.retiring = None;
     }
-
     if let Some(current) = state.current.as_mut() {
       let (settled, err) = current
         .settle(deadline.saturating_duration_since(Instant::now()))
@@ -303,11 +513,13 @@ impl ListenerControl {
     self.port.load(Ordering::SeqCst) != 0
   }
 
-  /// Test-only: how many serve handles the control still owns (0, 1 or 2).
+  /// Test-only: how many serve handles the control still owns (0, 1, 2 or 3).
   #[cfg(test)]
   pub(super) async fn owned_handles(&self) -> usize {
     let state = self.state.lock().await;
-    usize::from(state.current.is_some()) + usize::from(state.retiring.is_some())
+    usize::from(state.current.is_some())
+      + usize::from(state.probing.is_some())
+      + usize::from(state.retiring.is_some())
   }
 }
 

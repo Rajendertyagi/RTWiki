@@ -9,12 +9,7 @@
  * so the user is told to close and reopen RTWiki.
  */
 
-import {
-  AI_TOOL_GROUPS,
-  type AiToolGroup,
-  type CloseBehavior,
-  DEFAULT_HOST
-} from '@rtwiki/shared/constants'
+import { AI_TOOL_GROUPS, type AiToolGroup, type CloseBehavior } from '@rtwiki/shared/constants'
 import { invoke } from '@tauri-apps/api/core'
 import { isNativeMode } from './native-bridge.js'
 
@@ -116,51 +111,21 @@ export async function updateRememberCloseChoice(
   return (await res.json()) as DesktopSettings
 }
 
-function healthUrl(port: number): string {
-  return `http://${DEFAULT_HOST}:${port}/health`
-}
-
-async function healthOk(port: number): Promise<boolean> {
-  try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 2000)
-    try {
-      const res = await fetch(healthUrl(port), { signal: controller.signal })
-      return res.ok
-    } finally {
-      clearTimeout(timeoutId)
-    }
-  } catch {
-    return false
-  }
-}
-
 /**
  * Restarts the server onto a new port (desktop app only).
  *
- * The shell owns the server through a Job Object and restarts it directly via
- * the `restart_server` command. The command validates the port, rejects calls
- * from outside the app window, and refuses to restart a borrowed server.
- * Returns true when the new server is healthy. Throws a human-readable message
- * on failure (including the borrowed-server case).
+ * The shell owns the backend, performs the bounded async loopback `/health`
+ * probe before swapping listeners, and navigates the WebView on success.
+ * Throws a human-readable message on failure (including the borrowed-server
+ * case or a refused restart while the old port remains live).
  */
-export async function restartServerOnPort(port: number, timeoutMs = 30_000): Promise<boolean> {
+export async function restartServerOnPort(port: number): Promise<void> {
   if (!isNativeMode()) {
     // Browser mode has no shell to restart the server. The UI shows the
     // relaunch message instead; this is a defensive no-op.
-    return false
+    return
   }
   await invoke('restart_server', { port })
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await healthOk(port)) return true
-    await new Promise((resolve) => setTimeout(resolve, 500))
-  }
-  return false
-}
-
-export function serverBaseUrl(port: number): string {
-  return `http://${DEFAULT_HOST}:${port}/`
 }
 
 export interface AiToolsSettings {

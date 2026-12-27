@@ -270,21 +270,23 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
           *latched = None;
         }
       }
-      // Reload the WebView on the new origin. The frontend also navigates
-      // after its own health check; doing it here covers a frontend that did
-      // not. A failure is reported explicitly: the listener has already moved,
-      // so the window is the only thing left on the old, dead port.
+      // Navigate the WebView to the new origin now that the shell's health probe
+      // succeeded and the listener swap is published. If navigation still fails,
+      // the old port is already drained, so surface a native recovery dialog
+      // with "Open in browser" and "Quit RTWiki" rather than returning Ok on a
+      // dead window.
       if let Some(window) = main_window(&app) {
         let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
           format!(
             "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
           )
         })?;
-        window.navigate(url).map_err(|err| {
-          format!(
-            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err}). Reload the window or reopen RTWiki."
-          )
-        })?;
+        if let Err(err) = super::navigation::navigate_with_retry(&window, &url, 3) {
+          super::navigation::show_navigation_failed_dialog(&app, bound, &err);
+          return Err(format!(
+            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
+          ));
+        }
       }
       Ok(())
     }

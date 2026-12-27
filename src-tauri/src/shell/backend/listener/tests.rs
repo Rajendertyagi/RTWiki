@@ -263,3 +263,226 @@ async fn a_stuck_retiring_listener_leaves_the_current_handle_owned() {
   let response = client.await.expect("client task");
   assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_publishes_healthy_replacement_and_retires_old() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = ShutdownIntent::new();
+  let (router, _entered, _release) = gated_router();
+  let first = control.start(0, router.clone()).await.expect("first");
+  let prepared = control.bind(0).await.expect("bind replacement");
+  let second = prepared.port();
+
+  control
+    .install_probed(
+      prepared,
+      router,
+      Duration::from_secs(5),
+      Duration::from_secs(1),
+      &intent,
+    )
+    .await
+    .expect("healthy replacement installs");
+
+  assert_eq!(control.current_port(), Some(second));
+  assert_ne!(first, second);
+  assert_eq!(control.owned_handles().await, 1);
+  assert!(http_get(second, "/health")
+    .await
+    .starts_with("HTTP/1.1 200"));
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_failed_health_probe_leaves_old_listener_live() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = ShutdownIntent::new();
+  let (good_router, _entered, _release) = gated_router();
+  let first = control.start(0, good_router).await.expect("first");
+
+  let bad_router = Router::new().route(
+    "/health",
+    get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+  );
+  let prepared = control.bind(0).await.expect("bind unhealthy");
+
+  let err = control
+    .install_probed(
+      prepared,
+      bad_router,
+      Duration::from_secs(5),
+      Duration::from_secs(1),
+      &intent,
+    )
+    .await
+    .expect_err("503 candidate must be refused");
+
+  assert!(
+    matches!(err, InstallError::ReplacementNotReady(_)),
+    "unexpected error: {err:?}"
+  );
+  assert_eq!(control.current_port(), Some(first));
+  assert_eq!(control.owned_handles().await, 1);
+  assert!(http_get(first, "/health").await.starts_with("HTTP/1.1 200"));
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_shutdown_during_probe_cancels_candidate_and_preserves_old() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = Arc::new(ShutdownIntent::new());
+  let (good_router, _entered, _release) = gated_router();
+  let first = control.start(0, good_router).await.expect("first");
+
+  let (probe_entered_tx, mut probe_entered_rx) = mpsc::channel(2);
+  let (probe_release_tx, probe_release_rx) = watch::channel(false);
+  let slow_health = Router::new().route(
+    "/health",
+    get(move || {
+      let entered = probe_entered_tx.clone();
+      let mut release = probe_release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let prepared = control.bind(0).await.expect("bind slow candidate");
+
+  let installing = {
+    let control = Arc::clone(&control);
+    let intent = Arc::clone(&intent);
+    tokio::spawn(async move {
+      control
+        .install_probed(
+          prepared,
+          slow_health,
+          Duration::from_secs(5),
+          Duration::from_secs(10),
+          &intent,
+        )
+        .await
+    })
+  };
+
+  probe_entered_rx
+    .recv()
+    .await
+    .expect("probe reached /health");
+  intent.request(crate::core::shutdown_intent::ShutdownAction::Quit);
+  let _ = probe_release_tx.send(true);
+
+  let err = installing
+    .await
+    .expect("install task")
+    .expect_err("shutdown must abort probe");
+  assert_eq!(err, InstallError::ShutdownRequested);
+  assert_eq!(control.current_port(), Some(first));
+  assert_eq!(control.owned_handles().await, 1);
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_stop_during_probe_settles_probing_slot() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = Arc::new(ShutdownIntent::new());
+  let (good_router, _entered, _release) = gated_router();
+  let _first = control.start(0, good_router).await.expect("first");
+
+  let (probe_entered_tx, mut probe_entered_rx) = mpsc::channel(2);
+  let (probe_release_tx, probe_release_rx) = watch::channel(false);
+  let slow_health = Router::new().route(
+    "/health",
+    get(move || {
+      let entered = probe_entered_tx.clone();
+      let mut release = probe_release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let prepared = control.bind(0).await.expect("bind slow candidate");
+
+  let installing = {
+    let control = Arc::clone(&control);
+    let intent = Arc::clone(&intent);
+    tokio::spawn(async move {
+      control
+        .install_probed(
+          prepared,
+          slow_health,
+          Duration::from_secs(5),
+          Duration::from_secs(10),
+          &intent,
+        )
+        .await
+    })
+  };
+
+  probe_entered_rx
+    .recv()
+    .await
+    .expect("probe reached /health");
+  // Cancelling via stop() cancels probe_cancel, settles the probing slot, and
+  // leaves zero owned handles behind.
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+  assert_eq!(control.owned_handles().await, 0);
+
+  let _ = probe_release_tx.send(true);
+  let err = installing
+    .await
+    .expect("install task")
+    .expect_err("stop during probe must refuse publication");
+  assert_eq!(err, InstallError::OwnershipChanged);
+  assert_eq!(control.owned_handles().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_timeout_with_unsettled_candidate_retains_handle_until_stop() {
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = ShutdownIntent::new();
+  let (good_router, _entered, _release) = gated_router();
+  let first = control.start(0, good_router).await.expect("first");
+
+  let (probe_entered_tx, mut probe_entered_rx) = mpsc::channel(2);
+  let (probe_release_tx, probe_release_rx) = watch::channel(false);
+  let slow_health = Router::new().route(
+    "/health",
+    get(move || {
+      let entered = probe_entered_tx.clone();
+      let mut release = probe_release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let prepared = control.bind(0).await.expect("bind slow candidate");
+
+  let err = control
+    .install_probed(
+      prepared,
+      slow_health,
+      Duration::from_millis(30),
+      Duration::from_millis(50),
+      &intent,
+    )
+    .await
+    .expect_err("probe timeout must fail");
+
+  assert!(
+    matches!(err, InstallError::ReplacementNotReady(_)),
+    "unexpected error: {err:?}"
+  );
+  // Wait briefly until handler noticed (it may still be open on the timed-out socket).
+  let _ = probe_entered_rx.try_recv();
+  assert_eq!(control.current_port(), Some(first));
+  // Candidate stays owned (never detached) until released and stopped.
+  let _ = probe_release_tx.send(true);
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+  assert_eq!(control.owned_handles().await, 0);
+}

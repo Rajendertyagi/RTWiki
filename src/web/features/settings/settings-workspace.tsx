@@ -62,7 +62,6 @@ import {
   getServerSettings,
   restartServerOnPort,
   type ServerPortSettings,
-  serverBaseUrl,
   updateAiToolsSettings,
   updateAppearance,
   updateCloseBehavior,
@@ -385,19 +384,10 @@ export function SettingsWorkspace({
     const targetPort = serverSettings.port
     setRestarting(true)
     setPortMessage(null)
-    void restartServerOnPort(targetPort)
-      .then((ok) => {
-        if (ok) {
-          window.location.href = serverBaseUrl(targetPort)
-        } else {
-          setRestarting(false)
-          setPortMessage(UI_TEXT.desktopRestartFailed)
-        }
-      })
-      .catch((err: unknown) => {
-        setRestarting(false)
-        setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopRestartFailed)
-      })
+    void restartServerOnPort(targetPort).catch((err: unknown) => {
+      setRestarting(false)
+      setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopRestartFailed)
+    })
   }
 
   const handleCloseBehavior = (value: string): void => {
