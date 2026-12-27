@@ -524,7 +524,9 @@ Every ID from every Package 2 audit round is mapped below to the §9.2 paragraph
 
 Round-7 IDs are written with a hyphen (`NF-1`..`NF-13`) so they are never confused with the round-3 `NF1`..`NF24`. Round-8 IDs are written `R8-1`..`R8-8`, distinct from the Package 1 re-audit `R1`..`R6` in §18. Round-5 IDs are the plain `F1`..`F15`, distinct from the Package 1 findings `F1`..`F7` in §18; round-9 IDs are written `R9-F1`..`R9-F10` so they collide with neither. Round-10 IDs are written `R10-C1`, `R10-C2`, `R10-H1`..`R10-H5`, distinct from the early Package 2 `C1`/`C2`/`H1`/`H2`, from the round-5 `F1`-`F15`, and from the Package 1 `C1`-`C4`/`H1`-`H8` in §17. The early Package 2 audit IDs (`C1`, `C2`, `H1`, `H2`) are labelled in the table and are distinct from Package 1's §17 `C1`-`C4`/`H1`-`H8`.
 
-### 9.3 Package 3 - Operation status and frontend reconciliation
+### 9.3 Package 3 - Operation status and frontend reconciliation (Done — landed through `119c47d` + closeout)
+
+> **Implementation layout note (reconciled at `2c6f5a5`):** Package 3 is implemented in modular files matching the 500-line file-size gate: Rust desktop IPC/navigation live in `src-tauri/src/desktop/{restore_ipc.rs, navigation.rs, lifecycle/mod.rs}` (`ShellState.startup_recovery_payload` is `Arc<Mutex<Option<StartupRecoveryPayload>>>`, `active_operation()` lives in `gate/admission.rs`, `RestoreOperationWireStatus`/`RestoreStatusRead` are `pub`, `fallback_terminal` hardcodes `restore_ready: false`, and startup reconciliation runs via `shell/backend/startup_session.rs::run_startup_reconcile_and_admit`); frontend transport and hook live in `src/web/services/{backup-api.ts, backup-management-api.ts, restore-contract.ts, restore-client.ts, restore-startup-resolution.ts}` and `src/web/hooks/{use-restore-operation.ts, restore-operation/{store,desktop,persistence,workflow,lifecycle}.ts}`.
 
 Package 3 closes the end-to-end contract between the Rust control ledger / status API and the React frontend so every restore outcome is durable across restarts, strictly validated, reconciled without duplicate POSTs, and displayed by exactly one UI owner.
 
@@ -786,10 +788,10 @@ The spike harnesses are **not** checked in by decision: the important experiment
 ## 15. Rollout
 
 1. ~~Independent review of this revision.~~ (Done)
-2. ~~Package 1 (`7d964f9` audited NO GO -> §17 remediation -> final re-audit **APPROVED** at `86c1d09`).~~ (Done)
-3. ~~Package 2 (Groups A -> B -> C -> audit -> Activation Cleanup: `47bf15b`, `4d5f628`, `fae1b12`, `7684180`, plus greenfield legacy strip `217e26d`).~~ (Done)
-4. Package 3 (plan audit of §9.3 -> implementation -> audit -> commit; release gate stays blocked until Packages 1–3 operate together cleanly).
-5. ~~Packages A/B (baseline schema + compatibility removals) -> audits -> commits.~~ (Done; Package B committed at `a761bce`)
+2. ~~Package 1 (`7d964f9` audited NO GO -> §17 remediation -> final re-audit **APPROVED** at `86c1d09`; durability/R1-R3 hardening at `91711a2`, `d9b45c7`, `f88a21e`, `0e4c72e`, `2c6f5a5`).~~ (Done)
+3. ~~Package 2 (Groups A -> B -> C -> audit -> Activation Cleanup: `47bf15b`, `4d5f628`, `fae1b12`, `7684180`, greenfield legacy strip `217e26d`, consolidation `f88a21e`/`0e4c72e`).~~ (Done)
+4. ~~Package 3 (plan audit of §9.3 -> implementation -> hardening through `119c47d` + closeout fixes).~~ (Done)
+5. ~~Packages A/B (baseline schema + compatibility removals) -> audits -> commits.~~ (Done; Package A `ec6c25b`–`08acde2`, Package B `a761bce`)
 6. Phase 2.
 
 ## 16. Reconciliation with the durability plan

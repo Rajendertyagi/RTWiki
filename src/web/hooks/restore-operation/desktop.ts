@@ -72,7 +72,8 @@ export async function readDesktopStartupRecovery(
   deadlineMs: number
 ): Promise<StartupRecoveryPayload | null> {
   try {
-    const timeoutMs = Math.max(1, deadlineMs - now())
+    const timeoutMs = deadlineMs - now()
+    if (timeoutMs <= 0) return null
     const raw = await withTimeout(
       invokeDesktop('get_startup_recovery_status'),
       timeoutMs,
@@ -89,7 +90,8 @@ export async function readDesktopStatus(
   deadlineMs: number
 ): Promise<RestoreStatusRead | null> {
   try {
-    const timeoutMs = Math.max(1, deadlineMs - now())
+    const timeoutMs = deadlineMs - now()
+    if (timeoutMs <= 0) return null
     const raw = await withTimeout(
       invokeDesktop('get_restore_status', operationId ? { operationId } : {}),
       timeoutMs,

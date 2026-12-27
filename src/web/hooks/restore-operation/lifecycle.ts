@@ -389,13 +389,6 @@ export async function startRestoreFlow(filename: string, token: string): Promise
       restoreReady: false,
       error: result.reason.kind
     })
-    commitState({
-      operation: null,
-      reconciling: false,
-      statusUnavailable: false,
-      restoreReady: false,
-      error: result.reason.kind
-    })
     // Read-only status refresh routed through resolveStartupState() + applyResolution().
     void (async () => {
       const status = await fetchStatusBounded(undefined, refreshGen, STATUS_TIMEOUT_MS)

@@ -1592,4 +1592,43 @@ describe('useRestoreOperation ambiguous acceptance', () => {
       mounted.cleanup()
     }
   })
+
+  it('short-circuits get_restore_status without invoking IPC when the collective 5s IPC deadline is already exhausted', async () => {
+    const adapter = makeFakeAdapter()
+    const invoked: string[] = []
+    __resetRestoreOperationForTests({
+      timer: adapter.timer,
+      now: adapter.now,
+      desktop: {
+        isNative: () => true,
+        listen: async () => () => {},
+        invoke: async (cmd) => {
+          invoked.push(cmd)
+          if (cmd === 'get_startup_recovery_status') {
+            // Hang past the collective 5_000 ms IPC deadline so remaining budget hits <= 0.
+            return await new Promise(() => {})
+          }
+          return null
+        }
+      }
+    })
+    fetchHandler = () => Promise.reject(new TypeError('network down'))
+
+    const mounted = await mount()
+    try {
+      // Exhaust HTTP startup retries (5_000 ms deadline) -> triggers desktop IPC fallback.
+      await adapter.advanceBy(5_000)
+      await settle()
+      expect(invoked).toEqual(['get_startup_recovery_status'])
+
+      // Exhaust collective 5_000 ms IPC deadline -> must short-circuit get_restore_status.
+      await adapter.advanceBy(5_000)
+      await settle()
+      expect(invoked).toEqual(['get_startup_recovery_status'])
+      expect(mounted.controller().startupOutcome).toBe('blocked')
+      expect(mounted.controller().restoreReady).toBe(false)
+    } finally {
+      mounted.cleanup()
+    }
+  })
 })
