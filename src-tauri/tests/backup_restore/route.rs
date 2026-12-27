@@ -169,7 +169,11 @@ async fn restore_route_refusals_match_bun() {
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(
       response.json(),
-      json!({"ok": false, "reason": {"kind": "invalid-shutdown-token", "message": "Invalid shutdown token"}})
+      json!({
+        "ok": false,
+        "error": "Invalid shutdown token",
+        "reason": {"kind": "invalid-shutdown-token", "message": "Invalid shutdown token"}
+      })
     );
   }
 

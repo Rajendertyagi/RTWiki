@@ -77,7 +77,7 @@ export function RestoreStatusBanner({ restore }: RestoreStatusBannerProps): JSX.
 
   if (startupOutcome === 'checking') {
     return (
-      <Alert color="blue" data-testid="restore-startup-checking">
+      <Alert color="gray" data-testid="restore-startup-checking">
         <Group justify="space-between">
           <Text size="sm">{UI_TEXT.restoreChecking}</Text>
         </Group>

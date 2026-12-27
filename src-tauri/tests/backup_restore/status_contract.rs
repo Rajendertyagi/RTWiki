@@ -192,7 +192,7 @@ async fn restore_ready_false_for_unresolved_history_failure_closed_worker_and_sh
   let settled = seed_terminal_record(&fx2.state.config.data_dir, LedgerStage::Succeeded, None);
   let before = get_status(&fx2, Some(&settled.operation_id)).await;
   assert_eq!(before.json()["restoreReady"], true);
-  let _ = disable_restores(&fx2.state.config.data_dir, "corrupt history".to_string());
+  disable_restores(&fx2.state.config.data_dir, "corrupt history".to_string());
   let res2 = get_status(&fx2, Some(&settled.operation_id)).await;
   assert_eq!(res2.status, StatusCode::OK);
   assert_eq!(res2.json()["restoreReady"], false);

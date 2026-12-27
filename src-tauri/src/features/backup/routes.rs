@@ -74,9 +74,6 @@ pub struct RestoreRequest {
 ///
 /// The caller must check the data directory **first** (503), as Bun's route
 /// does.
-// The `Err` variant is the HTTP response returned to the client; boxing it
-// would ripple through every route's `?` without a real cost saving.
-#[allow(clippy::result_large_err)]
 fn restore_preflight_refusal(status: StatusCode, kind: &str, message: &str) -> Response {
   (
     status,
@@ -89,6 +86,9 @@ fn restore_preflight_refusal(status: StatusCode, kind: &str, message: &str) -> R
     .into_response()
 }
 
+// The `Err` variant is the HTTP response returned to the client; boxing it
+// would ripple through every route's `?` without a real cost saving.
+#[allow(clippy::result_large_err)]
 pub async fn restore_preflight(
   req: Request<Body>,
   token: &str,
