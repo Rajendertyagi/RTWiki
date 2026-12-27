@@ -53,26 +53,34 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
   }
 }
 
-const PERMISSION_TIMEOUT_MS = 5_000
+let inFlightPermission: Promise<boolean> | null = null
 
-async function withPermissionTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined
+async function ensureNativePermission(
+  notify: typeof import('@tauri-apps/plugin-notification'),
+  shouldDispatch?: () => boolean
+): Promise<boolean> {
+  if (inFlightPermission) return inFlightPermission
+  const check = (async () => {
+    const alreadyGranted = await notify.isPermissionGranted()
+    if (alreadyGranted) return true
+    if (shouldDispatch && !shouldDispatch()) return false
+    return (await notify.requestPermission()) === 'granted'
+  })()
+  inFlightPermission = check
   try {
-    return await Promise.race([
-      promise,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), timeoutMs)
-      })
-    ])
+    return await check
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    if (inFlightPermission === check) {
+      inFlightPermission = null
+    }
   }
 }
 
 /**
  * Sends a native OS toast through the shell. Returns false when unavailable,
- * permission is not granted, permission request times out, `shouldDispatch()`
- * returns false, or the shell rejects the call.
+ * permission is not granted, `shouldDispatch()` returns false, or the shell
+ * rejects the call. Timeout bounding is owned by the caller's single deadline
+ * passed via `shouldDispatch`.
  */
 export async function sendNativeNotification(
   title: string,
@@ -84,20 +92,7 @@ export async function sendNativeNotification(
   try {
     const notify = await import('@tauri-apps/plugin-notification')
     if (shouldDispatch && !shouldDispatch()) return false
-    const alreadyGranted = await withPermissionTimeout(
-      notify.isPermissionGranted(),
-      PERMISSION_TIMEOUT_MS
-    )
-    if (alreadyGranted === null) return false
-    let granted = alreadyGranted
-    if (!granted) {
-      if (shouldDispatch && !shouldDispatch()) return false
-      const permission = await withPermissionTimeout(
-        notify.requestPermission(),
-        PERMISSION_TIMEOUT_MS
-      )
-      granted = permission === 'granted'
-    }
+    const granted = await ensureNativePermission(notify, shouldDispatch)
     if (!granted) return false
     if (shouldDispatch && !shouldDispatch()) return false
     notify.sendNotification({ title, body })

@@ -24,14 +24,19 @@ export function ScheduleNotifierHost(): JSX.Element {
     const onWake = (): void => {
       scheduleNotifier.refresh()
     }
+    const onPageHide = (): void => {
+      scheduleNotifier.flushCheckpoint()
+    }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onWake)
     window.addEventListener('pageshow', onWake)
+    window.addEventListener('pagehide', onPageHide)
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('focus', onWake)
       window.removeEventListener('pageshow', onWake)
+      window.removeEventListener('pagehide', onPageHide)
       scheduleNotifier.stop()
     }
   }, [])

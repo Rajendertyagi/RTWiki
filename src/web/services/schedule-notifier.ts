@@ -34,8 +34,11 @@ import {
 export const TICK_MS = 30_000
 export const MISSED_WINDOW_MS = 2 * 60 * 60 * 1000
 export const MAX_FORWARD_SWEEP_MS = 24 * 60 * 60 * 1000
+export const FETCH_TIMEOUT_MS = 10_000
 export const OS_NOTIFY_TIMEOUT_MS = 5_000
+export const CHECKPOINT_PERSIST_INTERVAL_MS = 5 * 60 * 1000
 export const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
+export const CHECKPOINT_KEY = 'rtwiki.scheduler.checkpoint.v1'
 export const FIRED_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
 
 const FiredRecordSchema = z.object({
@@ -47,6 +50,10 @@ const FiredEnvelopeSchema = z.object({
   version: z.literal(1),
   lastWall: z.number().finite().optional(),
   fired: z.array(z.unknown())
+})
+
+const CheckpointSchema = z.object({
+  lastWall: z.number().finite()
 })
 
 interface NotificationMoment {
@@ -76,8 +83,12 @@ export interface ScheduleNotifierOptions {
   now?: () => number
   /** Injectable monotonic clock (ms). */
   perfNow?: () => number
+  /** Injectable timeout (ms) bounding each schedule HTTP fetch via AbortController. */
+  fetchTimeoutMs?: number
   /** Injectable timeout (ms) bounding each OS notification attempt. */
   osNotifyTimeoutMs?: number
+  /** Injectable interval (ms) between separate clock-checkpoint writes. */
+  checkpointIntervalMs?: number
 }
 
 function pushPeriodOffsets(
@@ -167,12 +178,19 @@ async function boundedOsNotify(
   shouldDispatch: () => boolean,
   timeoutMs: number
 ): Promise<boolean> {
+  // Single deadline for the entire notification attempt: once expired, dispatch
+  // permission is invalidated so late permission resolutions can never emit.
+  let expired = false
+  const canDispatch = (): boolean => !expired && shouldDispatch()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      showOsNotification(title, body, shouldDispatch),
+      showOsNotification(title, body, canDispatch),
       new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs)
+        timer = setTimeout(() => {
+          expired = true
+          resolve(false)
+        }, timeoutMs)
       })
     ])
   } catch {
@@ -195,10 +213,14 @@ export class ScheduleNotifier {
   private runGen = 0
   private lastWall: number | null = null
   private lastMono: number | null = null
+  private lastPersistedWall: number | null = null
+  private hasSweepCheckpoint = false
   private readonly timeZone: string
   private readonly nowFn: () => number
   private readonly perfNowFn: () => number
+  private readonly fetchTimeoutMs: number
   private readonly osNotifyTimeoutMs: number
+  private readonly checkpointIntervalMs: number
 
   constructor(options: ScheduleNotifierOptions = {}) {
     const tz = options.timeZone !== undefined ? options.timeZone : hostTimeZone()
@@ -207,7 +229,9 @@ export class ScheduleNotifier {
     this.perfNowFn =
       options.perfNow ??
       (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
+    this.fetchTimeoutMs = options.fetchTimeoutMs ?? FETCH_TIMEOUT_MS
     this.osNotifyTimeoutMs = options.osNotifyTimeoutMs ?? OS_NOTIFY_TIMEOUT_MS
+    this.checkpointIntervalMs = options.checkpointIntervalMs ?? CHECKPOINT_PERSIST_INTERVAL_MS
   }
 
   applyPreferences(prefs: SchedulerPreferences): void {
@@ -217,14 +241,18 @@ export class ScheduleNotifier {
   start(): void {
     if (this.started) return
     this.started = true
+    this.hasSweepCheckpoint = false
+    this.lastPersistedWall = null
     this.lastWall = this.nowFn()
     this.lastMono = this.perfNowFn()
     this.loadFired()
+    this.loadCheckpoint()
     this.scheduleRun()
     this.timer = setInterval(() => this.scheduleRun(), TICK_MS)
   }
 
   stop(): void {
+    this.flushCheckpoint()
     if (this.timer) {
       clearInterval(this.timer)
       this.timer = null
@@ -234,6 +262,13 @@ export class ScheduleNotifier {
     this.runGen += 1
     this.activeAbort?.abort()
     this.activeAbort = null
+  }
+
+  /** Flushes the latest successful clock checkpoint (e.g. on pagehide/exit). */
+  flushCheckpoint(): void {
+    if (this.hasSweepCheckpoint && this.lastWall !== null) {
+      this.persistCheckpoint(this.lastWall, true)
+    }
   }
 
   refresh(): void {
@@ -258,7 +293,7 @@ export class ScheduleNotifier {
     this.activeAbort = controller
     this.inFlight = true
     this.inFlightGen = gen
-    void this.run(gen, controller.signal).finally(() => {
+    void this.run(gen, controller).finally(() => {
       if (this.inFlightGen !== gen) return
       this.inFlight = false
       if (this.activeAbort === controller) {
@@ -298,19 +333,23 @@ export class ScheduleNotifier {
     return MISSED_WINDOW_MS
   }
 
-  private async run(gen: number, signal: AbortSignal): Promise<void> {
+  private async run(gen: number, controller: AbortController): Promise<void> {
+    const { signal } = controller
     const nowWall = this.nowFn()
     const nowMono = this.perfNowFn()
     const sweepWindowMs = this.computeSweepWindowMs(nowWall, nowMono)
 
     let entries: ScheduleEntry[] = []
     let reminders: Reminder[] = []
+    const fetchTimer = setTimeout(() => controller.abort(), this.fetchTimeoutMs)
     try {
       const [e, r] = await Promise.all([listEntries(signal), listReminders(signal)])
       entries = e
       reminders = r
     } catch {
       return
+    } finally {
+      clearTimeout(fetchTimer)
     }
     if (signal.aborted || !this.started || gen !== this.runGen) return
 
@@ -341,7 +380,9 @@ export class ScheduleNotifier {
     // Commit the successful-sweep checkpoint only after the full sweep succeeds.
     this.lastWall = nowWall
     this.lastMono = nowMono
+    this.hasSweepCheckpoint = true
     this.persistFired(nowWall)
+    this.persistCheckpoint(nowWall)
   }
 
   private async emit(
@@ -397,14 +438,6 @@ export class ScheduleNotifier {
           return
         }
         records = env.data.fired
-        if (env.data.lastWall !== undefined && this.lastWall !== null) {
-          // Only adopt a persisted clock checkpoint if it is not in the future
-          // and is fresh within MAX_FORWARD_SWEEP_MS (ignore stale checkpoints).
-          const age = this.lastWall - env.data.lastWall
-          if (age >= 0 && age <= MAX_FORWARD_SWEEP_MS) {
-            this.lastWall = env.data.lastWall
-          }
-        }
       }
 
       for (const item of records) {
@@ -424,6 +457,42 @@ export class ScheduleNotifier {
     }
   }
 
+  private loadCheckpoint(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return
+      const raw = window.localStorage.getItem(CHECKPOINT_KEY)
+      if (!raw || this.lastWall === null) return
+      const parsed: unknown = JSON.parse(raw)
+      const cp = CheckpointSchema.safeParse(parsed)
+      if (!cp.success) return
+      const age = this.lastWall - cp.data.lastWall
+      if (age >= 0 && age <= MAX_FORWARD_SWEEP_MS) {
+        this.lastWall = cp.data.lastWall
+        this.lastPersistedWall = cp.data.lastWall
+      }
+    } catch {
+      // Ignore corrupt checkpoint storage; start from current wall clock.
+    }
+  }
+
+  private persistCheckpoint(nowWall: number, force = false): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return
+      if (
+        !force &&
+        this.lastPersistedWall !== null &&
+        nowWall >= this.lastPersistedWall &&
+        nowWall - this.lastPersistedWall < this.checkpointIntervalMs
+      ) {
+        return
+      }
+      window.localStorage.setItem(CHECKPOINT_KEY, JSON.stringify({ lastWall: nowWall }))
+      this.lastPersistedWall = nowWall
+    } catch {
+      // Privacy modes can throw; in-memory checkpoint remains active.
+    }
+  }
+
   private persistFired(nowWall: number): void {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return
@@ -438,7 +507,7 @@ export class ScheduleNotifier {
 
       const records: FiredRecord[] = []
       for (const [key, at] of this.fired) records.push({ key, at })
-      const envelope: FiredEnvelope = { version: 1, lastWall: nowWall, fired: records }
+      const envelope: FiredEnvelope = { version: 1, fired: records }
       window.localStorage.setItem(FIRED_KEY, JSON.stringify(envelope))
       this.dirty = false
     } catch {

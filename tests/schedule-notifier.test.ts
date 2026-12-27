@@ -19,11 +19,13 @@ const globals = globalThis as unknown as Record<string, unknown>
 const realActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT
 
 const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
+const CHECKPOINT_KEY = 'rtwiki.scheduler.checkpoint.v1'
 const EIGHT_DAYS_MS = 8 * 24 * 60 * 60 * 1000
 const T0 = new Date(2026, 0, 15, 10, 0, 0).getTime()
 
 const storageData = new Map<string, string>()
-let setItemCalls = 0
+let firedSetItemCalls = 0
+let checkpointSetItemCalls = 0
 let currentEntries: ScheduleEntry[] = []
 let fetchHandler: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
 let showSpy: ReturnType<typeof jest.spyOn>
@@ -56,6 +58,12 @@ function storedEnvelope(): { version: number; lastWall?: number; fired: Array<{ 
   return JSON.parse(raw) as { version: number; lastWall?: number; fired: Array<{ key: string; at: number }> }
 }
 
+function storedCheckpoint(): { lastWall: number } | null {
+  const raw = storageData.get(CHECKPOINT_KEY)
+  if (!raw) return null
+  return JSON.parse(raw) as { lastWall: number }
+}
+
 function storedRecords(): Array<{ key: string; at: number }> {
   return storedEnvelope()?.fired ?? []
 }
@@ -86,7 +94,8 @@ beforeAll(async () => {
   const memoryStorage = {
     getItem: (key: string): string | null => storageData.get(key) ?? null,
     setItem: (key: string, value: string): void => {
-      setItemCalls += 1
+      if (key === FIRED_KEY) firedSetItemCalls += 1
+      if (key === CHECKPOINT_KEY) checkpointSetItemCalls += 1
       storageData.set(key, String(value))
     },
     removeItem: (key: string): void => {
@@ -129,7 +138,8 @@ beforeAll(async () => {
 afterEach(() => {
   jest.useRealTimers()
   storageData.clear()
-  setItemCalls = 0
+  firedSetItemCalls = 0
+  checkpointSetItemCalls = 0
   currentEntries = [makeEntry()]
   fetchHandler = null
   showSpy.mockClear()
@@ -236,23 +246,30 @@ describe('ScheduleNotifier fired ledger & resilience', () => {
 
     const key = 'entry-1:2026-01-15:0'
     expect(storedEnvelope()?.version).toBe(1)
+    expect(storedEnvelope()?.lastWall).toBeUndefined()
     expect(storedRecords()).toEqual([{ key, at: T0 }])
-    const writesAfterFire = setItemCalls
+    expect(storedCheckpoint()).toEqual({ lastWall: T0 })
+    const writesAfterFire = firedSetItemCalls
     expect(writesAfterFire).toBe(1)
+    const checkpointWritesAfterStart = checkpointSetItemCalls
+    expect(checkpointWritesAfterStart).toBe(1)
 
     jest.setSystemTime(T0 + 30_000)
     notifier.refresh()
     await flushTicks()
     expect(storedRecords()).toEqual([{ key, at: T0 }])
-    expect(setItemCalls).toBe(writesAfterFire)
+    expect(firedSetItemCalls).toBe(writesAfterFire)
+    expect(checkpointSetItemCalls).toBe(checkpointWritesAfterStart)
 
     jest.setSystemTime(T0 + 60_000)
     notifier.refresh()
     await flushTicks()
     expect(storedRecords()).toEqual([{ key, at: T0 }])
-    expect(setItemCalls).toBe(writesAfterFire)
+    expect(firedSetItemCalls).toBe(writesAfterFire)
+    expect(checkpointSetItemCalls).toBe(checkpointWritesAfterStart)
 
     notifier.stop()
+    expect(storedCheckpoint()).toEqual({ lastWall: T0 + 60_000 })
   })
 
   it('prunes keys older than the cutoff on load and on save', async () => {
@@ -552,9 +569,11 @@ describe('ScheduleNotifier fired ledger & resilience', () => {
   it('ignores a stale persisted lastWall checkpoint on restart (no outdated reminder burst)', async () => {
     const nowWall = Date.UTC(2026, 0, 15, 18, 0)
     const staleLastWall = nowWall - 3 * 24 * 60 * 60 * 1000 // 3 days old (> 24 h cap)
+    storageData.set(CHECKPOINT_KEY, JSON.stringify({ lastWall: staleLastWall }))
+    // Even a 6 h stale lastWall inside FIRED_KEY must never be adopted.
     storageData.set(
       FIRED_KEY,
-      JSON.stringify({ version: 1, lastWall: staleLastWall, fired: [] })
+      JSON.stringify({ version: 1, lastWall: nowWall - 6 * 3_600_000, fired: [] })
     )
     // Entry was due 10 h ago (outside 2 h standard window, inside 24 h widened window).
     currentEntries = [makeEntry({ id: 'entry-old', date: '2026-01-15', startTime: '08:00' })]
@@ -569,7 +588,156 @@ describe('ScheduleNotifier fired ledger & resilience', () => {
     await flushTicks()
 
     expect(showSpy).toHaveBeenCalledTimes(0)
-    expect(setItemCalls).toBe(0)
+    expect(firedSetItemCalls).toBe(0)
+    expect(storedCheckpoint()).toEqual({ lastWall: nowWall })
+    notifier.stop()
+  })
+
+  it('invalidates dispatch permission when the single OS notification deadline expires', async () => {
+    let firstGuard: (() => boolean) | undefined
+    osNotifySpy.mockImplementation(
+      async (_title: string, _body?: string, shouldDispatch?: () => boolean) => {
+        firstGuard = shouldDispatch
+        return new Promise<boolean>(() => {})
+      }
+    )
+
+    currentEntries = [makeEntry({ id: 'entry-deadline', date: '2026-01-15', startTime: '09:00' })]
+    const notifier = new notifierModule.ScheduleNotifier({
+      timeZone: 'UTC',
+      now: () => Date.UTC(2026, 0, 15, 9, 30),
+      perfNow: () => 1_000,
+      osNotifyTimeoutMs: 25
+    })
+    notifier.applyPreferences({
+      inAppEnabled: false,
+      browserEnabled: true,
+      quietStart: null,
+      quietEnd: null
+    })
+
+    notifier.start()
+    await flushTicks()
+    expect(firstGuard?.()).toBe(true)
+
+    // Without calling stop(), expiring the single deadline must invalidate dispatch.
+    await new Promise((r) => setTimeout(r, 50))
+    await flushTicks()
+    expect(firstGuard?.()).toBe(false)
+    expect(storedRecords()).toEqual([])
+    notifier.stop()
+  })
+
+  it('persists separate clock checkpoint at bounded interval and on exit to prevent false 6 h recovery sweeps', async () => {
+    let wall = Date.UTC(2026, 0, 15, 10, 0)
+    let mono = 1_000
+    currentEntries = []
+
+    const first = makeNotifier({
+      timeZone: 'UTC',
+      now: () => wall,
+      perfNow: () => mono,
+      checkpointIntervalMs: 5 * 60_000
+    })
+    jest.useFakeTimers()
+    first.start()
+    await flushTicks()
+    expect(firedSetItemCalls).toBe(0)
+    expect(storedCheckpoint()).toEqual({ lastWall: wall })
+
+    // Run quietly for 6 hours with zero reminders firing.
+    wall += 6 * 3_600_000
+    mono += 6 * 3_600_000
+    first.refresh()
+    await flushTicks()
+    expect(firedSetItemCalls).toBe(0)
+    expect(storedCheckpoint()).toEqual({ lastWall: wall })
+
+    // Advance 2 minutes (< interval) and stop: exit flush must write latest checkpoint.
+    wall += 2 * 60_000
+    mono += 2 * 60_000
+    first.refresh()
+    await flushTicks()
+    const writesBeforeStop = checkpointSetItemCalls
+    first.stop()
+    expect(checkpointSetItemCalls).toBe(writesBeforeStop + 1)
+    expect(storedCheckpoint()).toEqual({ lastWall: wall })
+
+    // Entry was due 4 h ago: restart 1 min later must NOT trigger a false recovery sweep.
+    wall += 60_000
+    currentEntries = [makeEntry({ id: 'entry-stale-6h', date: '2026-01-15', startTime: '12:00' })]
+    const second = makeNotifier({
+      timeZone: 'UTC',
+      now: () => wall,
+      perfNow: () => 5_000
+    })
+    second.start()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+    expect(firedSetItemCalls).toBe(0)
+    second.stop()
+  })
+
+  it('aborts indefinitely stalled HTTP fetches via fetchTimeoutMs and retains recovery checkpoint', async () => {
+    let wall = Date.UTC(2026, 0, 15, 10, 0)
+    let mono = 1_000
+    let stallNext = false
+    let abortedCount = 0
+    currentEntries = [makeEntry({ id: 'entry-timeout', date: '2026-01-15', startTime: '11:00' })]
+
+    fetchHandler = (url, init) => {
+      if (stallNext) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            abortedCount += 1
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      }
+      if (url.includes('/api/schedule/entries')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ entries: currentEntries }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ reminders: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    }
+
+    const notifier = makeNotifier({
+      timeZone: 'UTC',
+      now: () => wall,
+      perfNow: () => mono,
+      fetchTimeoutMs: 25
+    })
+    notifier.start()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+
+    // Wake after +6 h sleep while server hangs indefinitely.
+    wall += 6 * 3_600_000
+    mono += 1_000
+    stallNext = true
+    notifier.refresh()
+    await new Promise((r) => setTimeout(r, 60))
+    await flushTicks()
+    expect(abortedCount).toBeGreaterThanOrEqual(1)
+    expect(showSpy).toHaveBeenCalledTimes(0)
+
+    // Server recovers 30 s later: checkpoint was retained, so 11:00 UTC still fires.
+    wall += 30_000
+    mono += 30_000
+    stallNext = false
+    notifier.refresh()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(storedRecords()).toEqual([{ key: 'entry-timeout:2026-01-15:0', at: wall }])
     notifier.stop()
   })
 
