@@ -1,20 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from 'bun:test'
+import { notifications } from '@mantine/notifications'
 import type { ScheduleEntry } from '../src/shared/contracts/schedule.js'
+import { parseTime } from '../src/web/features/workspace/scheduler-preferences.js'
+import {
+  addElapsedMinutes,
+  isWithinQuietHours,
+  resolveWallTime
+} from '../src/web/services/schedule-clock.js'
 import { sharedDom } from './utils/dom-harness.js'
-
-/**
- * The fired-key ledger must expire.
- *
- * `persistFired` used to stamp `Date.now()` on every key on every 30s tick,
- * so each key was always younger than the 8-day cutoff `loadFired` prunes
- * by — nothing ever expired and the in-memory set and localStorage record
- * grew monotonically. The fix keeps each key's first-fire timestamp in a
- * `Map<string, number>` and prunes on load and on save.
- *
- * These tests drive the real `ScheduleNotifier` with a stubbed `fetch`
- * (its schedule API) and a fake clock: repeated ticks must not refresh a
- * key's timestamp, and keys older than the cutoff must be pruned.
- */
 
 let dom: ReturnType<typeof sharedDom>
 let notifierModule: typeof import('../src/web/services/schedule-notifier.js')
@@ -26,12 +19,15 @@ const realActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT
 
 const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
 const EIGHT_DAYS_MS = 8 * 24 * 60 * 60 * 1000
-// Local time on purpose: the notifier expands moments in local time.
 const T0 = new Date(2026, 0, 15, 10, 0, 0).getTime()
 
 const storageData = new Map<string, string>()
+let setItemCalls = 0
+let currentEntries: ScheduleEntry[] = []
+let fetchHandler: ((url: string) => Promise<Response>) | null = null
+let showSpy: ReturnType<typeof jest.spyOn>
 
-function entry(): ScheduleEntry {
+function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
   return {
     id: 'entry-1',
     title: 'Study',
@@ -47,25 +43,32 @@ function entry(): ScheduleEntry {
     notifications: { enabled: true, start: true, fiveMinBefore: false, customOffsets: [] },
     enabled: true,
     createdAt: new Date(T0).toISOString(),
-    updatedAt: new Date(T0).toISOString()
+    updatedAt: new Date(T0).toISOString(),
+    ...overrides
   }
 }
 
-function storedRecords(): Array<{ key: string; at: number }> {
+function storedEnvelope(): { version: number; lastWall?: number; fired: Array<{ key: string; at: number }> } | null {
   const raw = storageData.get(FIRED_KEY)
-  return raw ? (JSON.parse(raw) as Array<{ key: string; at: number }>) : []
+  if (!raw) return null
+  return JSON.parse(raw) as { version: number; lastWall?: number; fired: Array<{ key: string; at: number }> }
 }
 
-/** Flushes the microtask queue so an awaited `run()` tick settles (fake timers own the macrotask queue). */
+function storedRecords(): Array<{ key: string; at: number }> {
+  return storedEnvelope()?.fired ?? []
+}
+
 async function flushTicks(): Promise<void> {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
-function makeNotifier(): InstanceType<typeof notifierModule.ScheduleNotifier> {
-  const notifier = new notifierModule.ScheduleNotifier()
-  // Both emit channels off: the ledger behaviour is what is under test.
+function makeNotifier(
+  options: ConstructorParameters<typeof notifierModule.ScheduleNotifier>[0] = {},
+  inAppEnabled = true
+): InstanceType<typeof notifierModule.ScheduleNotifier> {
+  const notifier = new notifierModule.ScheduleNotifier(options)
   notifier.applyPreferences({
-    inAppEnabled: false,
+    inAppEnabled,
     browserEnabled: false,
     quietStart: null,
     quietEnd: null
@@ -78,10 +81,10 @@ beforeAll(async () => {
   globals.IS_REACT_ACT_ENVIRONMENT = true
   console.error = () => {}
 
-  // jsdom's localStorage throws on this origin; pin an in-memory one.
   const memoryStorage = {
     getItem: (key: string): string | null => storageData.get(key) ?? null,
     setItem: (key: string, value: string): void => {
+      setItemCalls += 1
       storageData.set(key, String(value))
     },
     removeItem: (key: string): void => {
@@ -100,8 +103,9 @@ beforeAll(async () => {
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : String(input)
+    if (fetchHandler) return fetchHandler(url)
     if (url.includes('/api/schedule/entries')) {
-      return new Response(JSON.stringify({ entries: [entry()] }), {
+      return new Response(JSON.stringify({ entries: currentEntries }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }
       })
@@ -115,22 +119,109 @@ beforeAll(async () => {
     throw new Error(`unexpected fetch ${url}`)
   }) as typeof fetch
 
+  showSpy = jest.spyOn(notifications, 'show').mockImplementation(() => '')
   notifierModule = await import('../src/web/services/schedule-notifier.js')
 })
 
 afterEach(() => {
   jest.useRealTimers()
   storageData.clear()
+  setItemCalls = 0
+  currentEntries = [makeEntry()]
+  fetchHandler = null
+  showSpy.mockClear()
 })
 
 afterAll(() => {
+  showSpy.mockRestore()
   console.error = realConsoleError
   globals.IS_REACT_ACT_ENVIRONMENT = realActEnvironment
   globalThis.fetch = realFetch
 })
 
-describe('ScheduleNotifier fired ledger', () => {
-  it('repeated ticks do not refresh a fired key timestamp', async () => {
+describe('schedule-clock IANA DST & validation', () => {
+  it('resolves New York spring-forward gap and fall-back overlap', () => {
+    // 2026-03-08: 02:00 jumps to 03:00 EST->EDT (07:00 UTC).
+    const gap = resolveWallTime(2026, 3, 8, 2, 30, 'America/New_York')
+    expect(gap?.kind).toBe('gap')
+    expect(gap?.instantMs).toBe(Date.UTC(2026, 2, 8, 7, 0))
+
+    // 2026-11-01: 01:30 occurs twice (EDT = 05:30 UTC, EST = 06:30 UTC). Must pick earlier.
+    const overlap = resolveWallTime(2026, 11, 1, 1, 30, 'America/New_York')
+    expect(overlap?.kind).toBe('overlap')
+    expect(overlap?.instantMs).toBe(Date.UTC(2026, 10, 1, 5, 30))
+
+    // Elapsed-ms reminder offset across DST spring-forward stays strictly -30 minutes.
+    const afterJump = resolveWallTime(2026, 3, 8, 3, 15, 'America/New_York')
+    expect(afterJump?.kind).toBe('exact')
+    if (!afterJump) throw new Error('expected afterJump to resolve')
+    expect(addElapsedMinutes(afterJump.instantMs, -30)).toBe(afterJump.instantMs - 30 * 60_000)
+  })
+
+  it('resolves Berlin spring-forward gap and fall-back overlap', () => {
+    // 2026-03-29: 02:00 CET jumps to 03:00 CEST (01:00 UTC).
+    const gap = resolveWallTime(2026, 3, 29, 2, 30, 'Europe/Berlin')
+    expect(gap?.kind).toBe('gap')
+    expect(gap?.instantMs).toBe(Date.UTC(2026, 2, 29, 1, 0))
+
+    // 2026-10-25: 02:30 occurs twice (CEST = 00:30 UTC, CET = 01:30 UTC).
+    const overlap = resolveWallTime(2026, 10, 25, 2, 30, 'Europe/Berlin')
+    expect(overlap?.kind).toBe('overlap')
+    expect(overlap?.instantMs).toBe(Date.UTC(2026, 9, 25, 0, 30))
+  })
+
+  it('handles non-hour (Lord Howe), quarter-hour (Kathmandu), and skipped date (Apia)', () => {
+    // Lord Howe 2026-10-04: 02:00 +10:30 -> 02:30 +11:00 (15:30 UTC).
+    const lhGap = resolveWallTime(2026, 10, 4, 2, 15, 'Australia/Lord_Howe')
+    expect(lhGap?.kind).toBe('gap')
+    expect(lhGap?.instantMs).toBe(Date.UTC(2026, 9, 3, 15, 30))
+
+    // Lord Howe 2026-04-05: 01:45 occurs twice (+11:00 = 14:45 UTC, +10:30 = 15:15 UTC).
+    const lhOverlap = resolveWallTime(2026, 4, 5, 1, 45, 'Australia/Lord_Howe')
+    expect(lhOverlap?.kind).toBe('overlap')
+    expect(lhOverlap?.instantMs).toBe(Date.UTC(2026, 3, 4, 14, 45))
+
+    // Kathmandu +05:45 (quarter-hour offset).
+    const ktm = resolveWallTime(2026, 5, 10, 12, 0, 'Asia/Kathmandu')
+    expect(ktm?.kind).toBe('exact')
+    expect(ktm?.instantMs).toBe(Date.UTC(2026, 4, 10, 6, 15))
+
+    // Apia skipped entire date 2011-12-30 (jumped straight to 2011-12-31 00:00 +14 = 2011-12-30 10:00 UTC).
+    const apia = resolveWallTime(2011, 12, 30, 12, 0, 'Pacific/Apia')
+    expect(apia?.kind).toBe('gap')
+    expect(apia?.instantMs).toBe(Date.UTC(2011, 11, 30, 10, 0))
+  })
+
+  it('rejects invalid IANA zones visibly instead of falling back to host zone', () => {
+    expect(() => resolveWallTime(2026, 1, 15, 9, 0, 'Mars/Olympus_Mons')).toThrow(RangeError)
+    expect(() => new notifierModule.ScheduleNotifier({ timeZone: 'Not/A_Zone' })).toThrow(RangeError)
+  })
+
+  it('evaluates midnight-crossing quiet hours in the explicit IANA zone', () => {
+    // 2026-01-15 03:30 UTC == 2026-01-14 22:30 EST (inside 22:00..07:00).
+    expect(
+      isWithinQuietHours(Date.UTC(2026, 0, 15, 3, 30), '22:00', '07:00', 'America/New_York')
+    ).toBe(true)
+    // 2026-01-15 12:30 UTC == 2026-01-15 07:30 EST (outside 22:00..07:00).
+    expect(
+      isWithinQuietHours(Date.UTC(2026, 0, 15, 12, 30), '22:00', '07:00', 'America/New_York')
+    ).toBe(false)
+  })
+
+  it('tightens parseTime to reject out-of-range HH:mm values', () => {
+    expect(parseTime('00:00')).toBe('00:00')
+    expect(parseTime('23:59')).toBe('23:59')
+    expect(parseTime('24:00')).toBeNull()
+    expect(parseTime('25:10')).toBeNull()
+    expect(parseTime('12:60')).toBeNull()
+    expect(parseTime('-1:00')).toBeNull()
+    expect(parseTime('9:00')).toBeNull()
+  })
+})
+
+describe('ScheduleNotifier fired ledger & resilience', () => {
+  it('repeated ticks do not refresh a fired key timestamp and skip redundant localStorage writes', async () => {
+    currentEntries = [makeEntry()]
     jest.useFakeTimers()
     jest.setSystemTime(T0)
 
@@ -139,29 +230,37 @@ describe('ScheduleNotifier fired ledger', () => {
     await flushTicks()
 
     const key = 'entry-1:2026-01-15:0'
+    expect(storedEnvelope()?.version).toBe(1)
     expect(storedRecords()).toEqual([{ key, at: T0 }])
+    const writesAfterFire = setItemCalls
+    expect(writesAfterFire).toBe(1)
 
     jest.setSystemTime(T0 + 30_000)
     notifier.refresh()
     await flushTicks()
     expect(storedRecords()).toEqual([{ key, at: T0 }])
+    expect(setItemCalls).toBe(writesAfterFire)
 
     jest.setSystemTime(T0 + 60_000)
     notifier.refresh()
     await flushTicks()
     expect(storedRecords()).toEqual([{ key, at: T0 }])
+    expect(setItemCalls).toBe(writesAfterFire)
 
     notifier.stop()
   })
 
   it('prunes keys older than the cutoff on load and on save', async () => {
+    currentEntries = [makeEntry()]
     jest.useFakeTimers()
     jest.setSystemTime(T0)
+    // Legacy bare FiredRecord[] array format — keys must survive upgrade verbatim.
     storageData.set(
       FIRED_KEY,
       JSON.stringify([
         { key: 'old-key', at: T0 - EIGHT_DAYS_MS - 1 },
-        { key: 'fresh-key', at: T0 - 24 * 60 * 60 * 1000 }
+        { key: 'fresh-key', at: T0 - 24 * 60 * 60 * 1000 },
+        { key: 123, at: 'bad' }
       ])
     )
 
@@ -169,18 +268,132 @@ describe('ScheduleNotifier fired ledger', () => {
     notifier.start()
     await flushTicks()
 
-    // The old key never entered the ledger; the fresh one kept its
-    // original timestamp (and the due entry fired alongside it).
     expect(storedRecords()).toEqual([
       { key: 'fresh-key', at: T0 - 24 * 60 * 60 * 1000 },
       { key: 'entry-1:2026-01-15:0', at: T0 }
     ])
 
-    // Nine days later both are past the cutoff and the next save prunes them.
     jest.setSystemTime(T0 + 9 * 24 * 60 * 60 * 1000)
     notifier.refresh()
     await flushTicks()
     expect(storedRecords()).toEqual([])
+
+    notifier.stop()
+  })
+
+  it('handles corrupt JSON without breaking the scheduler tick', async () => {
+    currentEntries = [makeEntry()]
+    jest.useFakeTimers()
+    jest.setSystemTime(T0)
+    storageData.set(FIRED_KEY, '{not-valid-json')
+
+    const notifier = makeNotifier()
+    notifier.start()
+    await flushTicks()
+
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(storedRecords()).toEqual([{ key: 'entry-1:2026-01-15:0', at: T0 }])
+    notifier.stop()
+  })
+
+  it('does not emit or record when both notification channels are disabled', async () => {
+    currentEntries = [makeEntry()]
+    jest.useFakeTimers()
+    jest.setSystemTime(T0)
+
+    const notifier = makeNotifier({}, false)
+    notifier.start()
+    await flushTicks()
+
+    expect(showSpy).toHaveBeenCalledTimes(0)
+    expect(storedRecords()).toEqual([])
+    notifier.stop()
+  })
+
+  it('enforces single-flight guard and stop() invalidation on overlapping refreshes', async () => {
+    let entriesFetchCount = 0
+    let resolveFirst!: (res: Response) => void
+    fetchHandler = (url) => {
+      if (url.includes('/api/schedule/entries')) {
+        entriesFetchCount += 1
+        if (entriesFetchCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ entries: [makeEntry()] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ reminders: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    }
+
+    jest.useFakeTimers()
+    jest.setSystemTime(T0)
+    const notifier = makeNotifier()
+    notifier.start()
+    notifier.refresh()
+    notifier.refresh()
+    expect(entriesFetchCount).toBe(1)
+
+    // Stopping before the in-flight fetch finishes must prevent emission & persistence.
+    notifier.stop()
+    resolveFirst(
+      new Response(JSON.stringify({ entries: [makeEntry()] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+    expect(storedRecords()).toEqual([])
+  })
+
+  it('widens missed sweep on +6 h forward jump and keeps standard window without re-firing on -6 h rollback', async () => {
+    let wall = Date.UTC(2026, 0, 15, 10, 0)
+    let mono = 1_000
+    currentEntries = [
+      makeEntry({
+        id: 'entry-sleep',
+        date: '2026-01-15',
+        startTime: '11:00'
+      })
+    ]
+
+    const notifier = makeNotifier({
+      timeZone: 'UTC',
+      now: () => wall,
+      perfNow: () => mono
+    })
+    jest.useFakeTimers()
+    notifier.start()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+
+    // +6 h forward jump / sleep: 11:00 UTC is 5 h in the past, caught by widened sweep.
+    wall += 6 * 3_600_000
+    mono += 1_000
+    notifier.refresh()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(storedRecords()).toEqual([{ key: 'entry-sleep:2026-01-15:0', at: wall }])
+
+    // -6 h rollback: large negative wallDelta - monoDelta must NOT widen, clear ledger, or re-fire.
+    const savedAt = wall
+    wall -= 6 * 3_600_000
+    mono += 1_000
+    notifier.refresh()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(storedRecords()).toEqual([{ key: 'entry-sleep:2026-01-15:0', at: savedAt }])
 
     notifier.stop()
   })

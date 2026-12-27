@@ -44,9 +44,11 @@ function readStorage(): string | null {
   }
 }
 
-function parseTime(value: unknown): string | null {
+const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+
+export function parseTime(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  return /^\d{2}:\d{2}$/.test(value) ? value : null
+  return TIME_RE.test(value) ? value : null
 }
 
 export function loadSchedulerPreferences(): SchedulerPreferences {

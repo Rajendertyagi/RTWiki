@@ -8,8 +8,8 @@ import { loadSchedulerPreferences } from '../workspace/scheduler-preferences.js'
  * Mounts the single Mantine <Notifications/> portal and owns the lifecycle of
  * the study Scheduler notification engine. Rendered once near the app root
  * (inside MantineProvider). Starts the engine on mount, refreshes it when the
- * tab regains focus, and stops it on unmount. Preferences are applied from the
- * persisted store so the engine respects the user's Scheduler settings.
+ * tab regains visibility/focus or returns from bfcache (`pageshow`), and stops
+ * it on unmount.
  */
 export function ScheduleNotifierHost(): JSX.Element {
   useEffect(() => {
@@ -21,10 +21,17 @@ export function ScheduleNotifierHost(): JSX.Element {
         scheduleNotifier.refresh()
       }
     }
+    const onWake = (): void => {
+      scheduleNotifier.refresh()
+    }
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onWake)
+    window.addEventListener('pageshow', onWake)
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('pageshow', onWake)
       scheduleNotifier.stop()
     }
   }, [])

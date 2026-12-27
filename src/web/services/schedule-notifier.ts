@@ -1,42 +1,56 @@
 import { notifications } from '@mantine/notifications'
 import type { Reminder, ScheduleEntry } from '@rtwiki/shared/contracts/schedule'
+import { z } from 'zod'
 import {
   defaultSchedulerPreferences,
   type SchedulerPreferences
 } from '../features/workspace/scheduler-preferences.js'
 import { listEntries, listReminders } from '../services/schedule-api.js'
 import { showOsNotification } from './os-notify.js'
+import {
+  addCalendarDays,
+  addElapsedMinutes,
+  assertValidTimeZone,
+  formatYmd,
+  getWallParts,
+  hostTimeZone,
+  isWithinQuietHours,
+  localYmd,
+  parseHourMinute,
+  parseYmd,
+  resolveWallTime
+} from './schedule-clock.js'
 
 /**
- * Study Scheduler notification engine (Slice 2).
+ * Study Scheduler notification engine (Phase 2 P2-1a).
  *
- * A single client-side controller that turns the per-entry / per-reminder
- * notification preferences (already stored via Slice 1) into fired
- * notifications. RTWiki is local-first with no push server, so this runs in the
- * browser: it periodically loads the timetable, expands each item into concrete
- * "notification moments" from its offset preferences, and fires in-app toasts
- * (always) plus optional browser notifications (when enabled + permitted).
- *
- * Design notes:
- * - Dedupe: each moment gets a stable key including its occurrence date, so a
- *   weekly period refires next week (different date) but never twice for the
- *   same occurrence. Fired keys persist across restarts (localStorage).
- * - Missed sweep: on startup and each tick, moments that became due while the
- *   app was closed (within MISSED_WINDOW_MS) are fired once.
- * - Quiet hours: moments due during the quiet window are deferred (not marked
- *   fired) so they can surface shortly after it ends, bounded by MISSED_WINDOW.
+ * Uses explicit IANA wall-clock/DST math from `schedule-clock.ts`, a single-flight
+ * tick guard with `stop()` invalidation, explicit clock-jump/rollback branches,
+ * Zod-validated legacy-compatible ledger storage, and dirty-flagged persistence.
  */
 
-const TICK_MS = 30_000
-const MISSED_WINDOW_MS = 2 * 60 * 60 * 1000
-const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
-const FIRED_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
+export const TICK_MS = 30_000
+export const MISSED_WINDOW_MS = 2 * 60 * 60 * 1000
+export const MAX_FORWARD_SWEEP_MS = 24 * 60 * 60 * 1000
+export const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
+export const FIRED_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
+
+const FiredRecordSchema = z.object({
+  key: z.string(),
+  at: z.number().finite()
+})
+
+const FiredEnvelopeSchema = z.object({
+  version: z.literal(1),
+  lastWall: z.number().finite().optional(),
+  fired: z.array(z.unknown())
+})
 
 interface NotificationMoment {
   key: string
   title: string
   body: string
-  when: Date
+  whenMs: number
   sourceId: string
   linkedPageId: string | null
 }
@@ -46,42 +60,27 @@ interface FiredRecord {
   at: number
 }
 
-function pad(n: number): string {
-  return n < 10 ? `0${n}` : String(n)
+interface FiredEnvelope {
+  version: 1
+  lastWall?: number
+  fired: FiredRecord[]
 }
 
-function ymd(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+export interface ScheduleNotifierOptions {
+  /** Explicit IANA time zone (throws if invalid). Defaults to host zone. */
+  timeZone?: string
+  /** Injectable wall clock (epoch ms). */
+  now?: () => number
+  /** Injectable monotonic clock (ms). */
+  perfNow?: () => number
 }
 
-function addMinutes(d: Date, minutes: number): Date {
-  const next = new Date(d)
-  next.setMinutes(next.getMinutes() + minutes)
-  return next
-}
-
-function atTime(day: Date, hhmm: string): Date {
-  const [h, m] = hhmm.split(':').map(Number)
-  const next = new Date(day)
-  next.setHours(h, m, 0, 0)
-  return next
-}
-
-function parseMin(hhmm: string): number {
-  const [h, m] = hhmm.split(':').map(Number)
-  return h * 60 + m
-}
-
-function isWithinQuiet(now: Date, start: string | null, end: string | null): boolean {
-  if (!start || !end || start === end) return false
-  const cur = now.getHours() * 60 + now.getMinutes()
-  const s = parseMin(start)
-  const e = parseMin(end)
-  if (s < e) return cur >= s && cur < e
-  return cur >= s || cur < e
-}
-
-function pushPeriodOffsets(out: NotificationMoment[], entry: ScheduleEntry, occ: Date): void {
+function pushPeriodOffsets(
+  out: NotificationMoment[],
+  entry: ScheduleEntry,
+  dateKey: string,
+  occMs: number
+): void {
   const prefs = entry.notifications
   const offsets: number[] = []
   if (prefs.start) offsets.push(0)
@@ -90,57 +89,64 @@ function pushPeriodOffsets(out: NotificationMoment[], entry: ScheduleEntry, occ:
   const body = `Starts at ${entry.startTime}`
   for (const o of offsets) {
     out.push({
-      key: `${entry.id}:${ymd(occ)}:${o}`,
+      key: `${entry.id}:${dateKey}:${o}`,
       title: entry.title,
       body,
-      when: addMinutes(occ, o),
+      whenMs: addElapsedMinutes(occMs, o),
       sourceId: entry.id,
       linkedPageId: entry.linkedPageId
     })
   }
 }
 
-function computeMoments(
+export function computeMoments(
   entries: ScheduleEntry[],
   reminders: Reminder[],
-  now: Date
+  nowMs: number,
+  timeZone: string
 ): NotificationMoment[] {
+  assertValidTimeZone(timeZone)
   const out: NotificationMoment[] = []
+  const nowParts = getWallParts(nowMs, timeZone)
 
-  // Weekly occurrences across [yesterday .. +7 days] so this and next week's
-  // instances (and recently-passed ones for the missed sweep) are covered.
-  const base = new Date(now)
-  base.setDate(base.getDate() - 1)
-  for (let i = 0; i < 9; i++) {
-    const day = new Date(base)
-    day.setDate(base.getDate() + i)
-    const dow = day.getDay()
+  // Weekly occurrences across [yesterday .. +7 days] in the target IANA zone.
+  for (let delta = -1; delta < 8; delta++) {
+    const cal = addCalendarDays(nowParts.year, nowParts.month, nowParts.day, delta)
+    const dateKey = formatYmd(cal.year, cal.month, cal.day)
     for (const e of entries) {
       if (!e.enabled || !e.notifications.enabled) continue
-      if (e.recurrenceKind === 'weekly') {
-        if (!e.weekdays?.includes(dow)) continue
-        pushPeriodOffsets(out, e, atTime(day, e.startTime))
-      }
+      if (e.recurrenceKind !== 'weekly') continue
+      if (!e.weekdays?.includes(cal.weekday)) continue
+      const hm = parseHourMinute(e.startTime)
+      if (!hm) continue
+      const resolved = resolveWallTime(cal.year, cal.month, cal.day, hm.hour, hm.minute, timeZone)
+      if (!resolved) continue
+      pushPeriodOffsets(out, e, dateKey, resolved.instantMs)
     }
   }
 
   for (const e of entries) {
     if (!e.enabled || !e.notifications.enabled) continue
-    if (e.recurrenceKind === 'oneoff' && e.date) {
-      pushPeriodOffsets(out, e, atTime(new Date(`${e.date}T00:00:00`), e.startTime))
-    }
+    if (e.recurrenceKind !== 'oneoff' || !e.date) continue
+    const ymd = parseYmd(e.date)
+    const hm = parseHourMinute(e.startTime)
+    if (!ymd || !hm) continue
+    const resolved = resolveWallTime(ymd.year, ymd.month, ymd.day, hm.hour, hm.minute, timeZone)
+    if (!resolved) continue
+    pushPeriodOffsets(out, e, e.date, resolved.instantMs)
   }
 
   for (const r of reminders) {
     if (!r.enabled || !r.notifications.enabled) continue
-    const due = new Date(r.dueDatetime)
-    if (Number.isNaN(due.getTime())) continue
+    const dueMs = Date.parse(r.dueDatetime)
+    if (!Number.isFinite(dueMs)) continue
+    const dateKey = localYmd(dueMs, timeZone)
     for (const o of r.notifications.customOffsets ?? []) {
       out.push({
-        key: `${r.id}:${ymd(due)}:${o}`,
+        key: `${r.id}:${dateKey}:${o}`,
         title: r.title,
         body: r.message ?? '',
-        when: addMinutes(due, o),
+        whenMs: addElapsedMinutes(dueMs, o),
         sourceId: r.id,
         linkedPageId: r.linkedPageId
       })
@@ -153,12 +159,26 @@ function computeMoments(
 export class ScheduleNotifier {
   private prefs: SchedulerPreferences = defaultSchedulerPreferences()
   private timer: ReturnType<typeof setInterval> | null = null
-  // Key -> the moment it first fired. The timestamp is written once, when the
-  // key first fires, and never refreshed: `persistFired` used to stamp
-  // `Date.now()` on every key on every tick, so the 8-day cutoff in
-  // `loadFired` could never expire anything and the ledger grew forever.
   private fired = new Map<string, number>()
+  private dirty = false
   private started = false
+  private inFlight = false
+  private pendingRefresh = false
+  private runGen = 0
+  private lastWall: number | null = null
+  private lastMono: number | null = null
+  private readonly timeZone: string
+  private readonly nowFn: () => number
+  private readonly perfNowFn: () => number
+
+  constructor(options: ScheduleNotifierOptions = {}) {
+    const tz = options.timeZone !== undefined ? options.timeZone : hostTimeZone()
+    this.timeZone = assertValidTimeZone(tz)
+    this.nowFn = options.now ?? (() => Date.now())
+    this.perfNowFn =
+      options.perfNow ??
+      (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
+  }
 
   applyPreferences(prefs: SchedulerPreferences): void {
     this.prefs = prefs
@@ -167,9 +187,11 @@ export class ScheduleNotifier {
   start(): void {
     if (this.started) return
     this.started = true
+    this.lastWall = this.nowFn()
+    this.lastMono = this.perfNowFn()
     this.loadFired()
-    void this.run()
-    this.timer = setInterval(() => void this.run(), TICK_MS)
+    this.scheduleRun()
+    this.timer = setInterval(() => this.scheduleRun(), TICK_MS)
   }
 
   stop(): void {
@@ -178,18 +200,64 @@ export class ScheduleNotifier {
       this.timer = null
     }
     this.started = false
+    this.pendingRefresh = false
+    this.runGen += 1
   }
 
   refresh(): void {
-    if (this.started) void this.run()
+    if (!this.started) return
+    this.scheduleRun()
   }
 
   fireTest(): void {
-    this.emit('Test notification', 'Scheduler notifications are working.', null)
+    void this.emit('Test notification', 'Scheduler notifications are working.', null, this.runGen)
   }
 
-  private async run(): Promise<void> {
-    const now = new Date()
+  private scheduleRun(): void {
+    if (this.inFlight) {
+      this.pendingRefresh = true
+      return
+    }
+    this.inFlight = true
+    const gen = this.runGen
+    void this.run(gen).finally(() => {
+      this.inFlight = false
+      if (this.started && this.pendingRefresh && gen === this.runGen) {
+        this.pendingRefresh = false
+        this.scheduleRun()
+      } else {
+        this.pendingRefresh = false
+      }
+    })
+  }
+
+  private computeSweepWindowMs(nowWall: number, nowMono: number): number {
+    const prevWall = this.lastWall
+    const prevMono = this.lastMono
+    this.lastWall = nowWall
+    this.lastMono = nowMono
+    if (prevWall === null || prevMono === null) return MISSED_WINDOW_MS
+
+    const wallDelta = nowWall - prevWall
+    const monoDelta = nowMono - prevMono
+
+    // Branch 1: Clock rollback — keep standard window, never widen negatively or clear ledger.
+    if (wallDelta < 0) return MISSED_WINDOW_MS
+
+    // Branch 2: Forward jump / sleep — widen sweep up to 24 h.
+    if (wallDelta > 3 * TICK_MS || wallDelta - monoDelta > 3 * TICK_MS) {
+      return Math.min(Math.max(MISSED_WINDOW_MS, wallDelta), MAX_FORWARD_SWEEP_MS)
+    }
+
+    // Branch 3: Normal elapsed time.
+    return MISSED_WINDOW_MS
+  }
+
+  private async run(gen: number): Promise<void> {
+    const nowWall = this.nowFn()
+    const nowMono = this.perfNowFn()
+    const sweepWindowMs = this.computeSweepWindowMs(nowWall, nowMono)
+
     let entries: ScheduleEntry[] = []
     let reminders: Reminder[] = []
     try {
@@ -199,49 +267,110 @@ export class ScheduleNotifier {
     } catch {
       return
     }
+    if (!this.started || gen !== this.runGen) return
 
-    const moments = computeMoments(entries, reminders, now)
-    const quiet = isWithinQuiet(now, this.prefs.quietStart, this.prefs.quietEnd)
+    const moments = computeMoments(entries, reminders, nowWall, this.timeZone)
+    const quiet = isWithinQuietHours(nowWall, this.prefs.quietStart, this.prefs.quietEnd, this.timeZone)
+    const failedOsThisTick = new Set<string>()
 
     for (const m of moments) {
-      const t = m.when.getTime()
-      if (t > now.getTime()) continue
-      if (t < now.getTime() - MISSED_WINDOW_MS) continue
+      if (!this.started || gen !== this.runGen) return
+      if (m.whenMs > nowWall) continue
+      if (m.whenMs < nowWall - sweepWindowMs) continue
       if (this.fired.has(m.key)) continue
       if (quiet) continue
-      this.emit(m.title, m.body, m.linkedPageId)
-      // Only reached when the key has not fired before (the `has` check
-      // above), so this is the one write of its timestamp.
-      this.fired.set(m.key, Date.now())
+      if (!this.prefs.inAppEnabled && !this.prefs.browserEnabled) continue
+      if (failedOsThisTick.has(m.key)) continue
+
+      const accepted = await this.emit(m.title, m.body, m.linkedPageId, gen)
+      if (!this.started || gen !== this.runGen) return
+
+      if (accepted) {
+        this.fired.set(m.key, this.nowFn())
+        this.dirty = true
+      } else {
+        failedOsThisTick.add(m.key)
+      }
     }
 
-    this.persistFired()
+    this.persistFired(nowWall)
   }
 
-  private emit(title: string, body: string, _linkedPageId: string | null): void {
-    if (this.prefs.inAppEnabled) {
+  private async emit(
+    title: string,
+    body: string,
+    _linkedPageId: string | null,
+    gen: number
+  ): Promise<boolean> {
+    if (!this.started && title !== 'Test notification') return false
+    if (gen !== this.runGen) return false
+
+    const inApp = this.prefs.inAppEnabled
+    const os = this.prefs.browserEnabled
+    if (!inApp && !os) return false
+
+    if (inApp) {
       notifications.show({
         title,
         message: body || undefined,
         autoClose: 8000
       })
+      if (os && gen === this.runGen) {
+        void showOsNotification(title, body || undefined).catch(() => false)
+      }
+      return true
     }
-    if (this.prefs.browserEnabled) {
-      // Native toast in the desktop shell, Web Notification API otherwise.
-      void showOsNotification(title, body || undefined)
+
+    // OS-only: record occurrence only when the request is accepted.
+    try {
+      return await showOsNotification(title, body || undefined)
+    } catch {
+      return false
     }
   }
 
   private loadFired(): void {
+    this.fired.clear()
+    this.dirty = false
     try {
       if (typeof window === 'undefined' || !window.localStorage) return
       const raw = window.localStorage.getItem(FIRED_KEY)
       if (!raw) return
-      const parsed = JSON.parse(raw) as FiredRecord[]
-      const cutoff = Date.now() - FIRED_MAX_AGE_MS
-      for (const rec of parsed) {
-        if (typeof rec?.key === 'string' && typeof rec.at === 'number' && rec.at >= cutoff) {
-          this.fired.set(rec.key, rec.at)
+      const parsed: unknown = JSON.parse(raw)
+      const nowWall = this.nowFn()
+      const cutoff = nowWall - FIRED_MAX_AGE_MS
+
+      let records: unknown[]
+      if (Array.isArray(parsed)) {
+        // Legacy bare FiredRecord[] array — preserve keys and mark dirty to upgrade envelope.
+        records = parsed
+        this.dirty = true
+      } else {
+        const env = FiredEnvelopeSchema.safeParse(parsed)
+        if (!env.success) {
+          this.fired.clear()
+          return
+        }
+        records = env.data.fired
+        if (env.data.lastWall !== undefined && this.lastWall !== null) {
+          // Carry forward persisted lastWall only when earlier than current wall clock
+          // so restart catch-up can detect sleep/downtime without widening on rollback.
+          if (env.data.lastWall < this.lastWall) {
+            this.lastWall = env.data.lastWall
+          }
+        }
+      }
+
+      for (const item of records) {
+        const rec = FiredRecordSchema.safeParse(item)
+        if (!rec.success) {
+          this.dirty = true
+          continue
+        }
+        if (rec.data.at >= cutoff) {
+          this.fired.set(rec.data.key, rec.data.at)
+        } else {
+          this.dirty = true
         }
       }
     } catch {
@@ -249,19 +378,23 @@ export class ScheduleNotifier {
     }
   }
 
-  private persistFired(): void {
+  private persistFired(nowWall: number): void {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return
-      const cutoff = Date.now() - FIRED_MAX_AGE_MS
-      // Prune the in-memory ledger as well as the stored one, and write each
-      // key's original timestamp — never a fresh one. Refreshing it here is
-      // what kept every key permanently younger than the cutoff.
+      const cutoff = nowWall - FIRED_MAX_AGE_MS
       for (const [key, at] of this.fired) {
-        if (at < cutoff) this.fired.delete(key)
+        if (at < cutoff) {
+          this.fired.delete(key)
+          this.dirty = true
+        }
       }
+      if (!this.dirty) return
+
       const records: FiredRecord[] = []
       for (const [key, at] of this.fired) records.push({ key, at })
-      window.localStorage.setItem(FIRED_KEY, JSON.stringify(records))
+      const envelope: FiredEnvelope = { version: 1, lastWall: nowWall, fired: records }
+      window.localStorage.setItem(FIRED_KEY, JSON.stringify(envelope))
+      this.dirty = false
     } catch {
       // Privacy modes can throw; the in-memory ledger still prevents duplicates
       // for this session.
