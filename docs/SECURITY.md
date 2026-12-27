@@ -434,10 +434,8 @@ and it is not a forensic risk for a note the user permanently deleted. Do not de
 "containing no deleted content" without this qualification — trashed rows and retained revisions are
 still live data in the backup.
 
-**Backups carry no attachment bytes held outside the database.** A fully migrated database needs
-exactly one file. The exception is a database caught mid-migration by `dropStoredName()`, where some
-rows still have `data IS NULL` and their bytes remain in `data/attachments/`. The backup service
-**refuses** in that state rather than producing a file that looks complete and is not — see §8.1.
+**Backups carry no attachment bytes held outside the database.** Attachments are stored as BLOBs in
+SQLite, so a backup is a single self-contained file — see §8.1.
 
 ### 8.1 How a backup is taken — measured constraints, now enforced
 
@@ -502,22 +500,13 @@ property of the Bun build. `FULL` rather than `NORMAL` deliberately: autosave co
 whereas `NORMAL` in WAL mode trades power-loss durability for throughput. The wrong trade for
 someone's notes.
 
-**Attachments are BLOBs, so a fully migrated database needs exactly one file — with one measured
-exception.** Bytes live in `attachments.data` (`src/server/database/migrations.ts:245`) and no route
-reads them from disk, so there is nothing else to copy. The exception:
-`dropStoredName()` (`:323-336`) deliberately **retains** the `stored_name` column when any row still
-has `data IS NULL`, and logs `attachment_backfill_incomplete`. A database in that state still has
-bytes in `data/attachments/`, so **that** database needs the directory too. A backup routine must
-detect it with `SELECT count(*) FROM attachments WHERE data IS NULL` and either back up the directory
-or refuse — silently omitting it is exactly the content loss `AGENTS.md` §4 forbids.
-**It refuses**, and says so: `countAttachmentsAwaitingBytes()` in
-`src/server/backup/validation.ts` makes a one-file backup a two-part backup and double the restore
-path, which is the worse trade for a state that resolves on the next boot. Note the window is narrow
-and easy to misjudge — migration `008_drop_stored_name` rebuilds the table with `data BLOB NOT NULL`,
-so on a fully-migrated database the `data IS NULL` check cannot match at all. It is reachable only
-between `007_attachment_blobs` (which adds a *nullable* column) and `008` (which is deliberately
-skipped while any row still has bytes on disk). A guard that refused unconditionally would therefore
-stop every backup forever.
+**Attachments are BLOBs, so a backup is one self-contained file.** In the Rust backend
+(`src-tauri/src/core/db/migrations/001_initial.sql`), all new attachments store their bytes in
+`attachments.data` with `bytes_stored = 1` (`src-tauri/src/features/attachments/repo.rs`), and no
+route reads attachment bytes from disk. The legacy Bun-era `dropStoredName()` mid-migration
+exception (`007_attachment_blobs` → `008_drop_stored_name`) is retired. Defensive read-side guards
+still return `404` on download/view and `422` (`bytes_unavailable`) on Markdown conversion if a
+corrupted row ever has `data = NULL`.
 
 **A standing check, not a one-off:** the bundled SQLite version is a property of the **Bun**
 version, not of anything `package.json` pins, so no dependency bump would ever flag it. Measured

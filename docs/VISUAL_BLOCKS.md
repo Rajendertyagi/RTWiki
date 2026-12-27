@@ -1,8 +1,8 @@
 # Visual Knowledge Blocks
 
-Rich Documents support four visual block types alongside BlockNote's
-defaults: **Formula**, **Diagram**, and **Callouts**, plus a **Diagram** block
-that renders any Mermaid type. All behave like ordinary document blocks —
+Rich Documents support three visual block types alongside BlockNote's
+defaults: **Formula**, **Diagram**, and **Callouts** (with **Diagram**
+rendering any Mermaid, PlantUML, or Graphviz diagram). All behave like ordinary document blocks —
 preview-first, editable on demand, autosaved through the standard pipeline, and
 stored inside the canonical BlockNote JSON with no schema migration
 ([ADR-004](adr/ADR-004-canonical-block-json-format.md)).
@@ -17,15 +17,11 @@ separate Mind Map block and page type were retired.
 | Block | Stored type | Source lives in | Rendering |
 | --- | --- | --- | --- |
 | Formula | `mathBlock` (+ inline `math`) | Plain-text content (LaTeX) | Official `@blocknote/math-block` 0.57 / KaTeX |
-| Diagram | `diagram` | Plain-text content (Mermaid) | RTWiki secure Mermaid pipeline |
-| Diagram (legacy read alias) | `mindMap` | Plain-text content (Mermaid mindmap syntax) | Same pipeline, plus zoom controls |
+| Diagram | `diagram` | Plain-text content (Mermaid, PlantUML, or Graphviz) | RTWiki secure diagram pipeline |
 | Callout | `callout` | Editable inline rich text + `variant` prop | Native custom block, theme-token styling |
 
-The `mindMap` row is a **read alias, not an insertion**: both names are built by
-one factory in `blocks/diagram.tsx`, nothing offers `mindMap`, and it exists so a
-document written before the retirement still loads as a live diagram. Only
-documents that already contain the block are affected by the zoom controls it
-carries.
+The retired `mindMap` block alias has been removed (Package B); Mermaid's
+`mindmap` syntax is created and rendered as a standard `diagram` block.
 
 Insertion controls live directly on the persistent Rich Note toolbar — one
 compact icon per entry (Formula, Diagram, the five Callouts, Table, Quote,
@@ -69,8 +65,7 @@ containers.
 ### Live editing (Diagram)
 
 Both blocks are preview-first. The normal view shows only the rendered,
-sanitized SVG with a compact toolbar (Edit, Fit/Actual, and zoom on a legacy
-`mindMap` block). Choosing **Edit** opens a split editor:
+sanitized SVG with a compact toolbar (Edit and Fit/Actual). Choosing **Edit** opens a split editor:
 
 - **Source** on the left, **live rendered preview** on the right.
 - Typing re-renders the preview automatically (debounced) — you do **not**
@@ -81,8 +76,7 @@ sanitized SVG with a compact toolbar (Edit, Fit/Actual, and zoom on a legacy
   source stays editable, so you can fix it in place.
 - On narrow viewports the split stacks vertically (source above preview).
 - **Fit width** (default) scales the SVG to the column; **Actual size** lets
-  the pane scroll. A legacy `mindMap` block adds **zoom** controls (50%–200%,
-  resize-based so the SVG is never clipped); a `diagram` block does not.
+  the pane scroll.
 
 ### Diagram view controls
 

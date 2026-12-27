@@ -789,7 +789,7 @@ The spike harnesses are **not** checked in by decision: the important experiment
 2. ~~Package 1 (`7d964f9` audited NO GO -> §17 remediation -> final re-audit **APPROVED** at `86c1d09`).~~ (Done)
 3. ~~Package 2 (Groups A -> B -> C -> audit -> Activation Cleanup: `47bf15b`, `4d5f628`, `fae1b12`, `7684180`, plus greenfield legacy strip `217e26d`).~~ (Done)
 4. Package 3 (plan audit of §9.3 -> implementation -> audit -> commit; release gate stays blocked until Packages 1–3 operate together cleanly).
-5. Packages A/B (baseline schema + compatibility removals) -> audits -> commits.
+5. ~~Packages A/B (baseline schema + compatibility removals) -> audits -> commits.~~ (Done; Package B committed at `a761bce`)
 6. Phase 2.
 
 ## 16. Reconciliation with the durability plan
