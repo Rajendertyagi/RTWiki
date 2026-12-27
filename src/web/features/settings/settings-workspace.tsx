@@ -2,10 +2,8 @@ import {
   Alert,
   Box,
   Button,
-  Checkbox,
   Divider,
   Group,
-  Radio,
   ScrollArea,
   SegmentedControl,
   Stack,
@@ -82,6 +80,7 @@ import {
 } from '../workspace/scheduler-preferences.js'
 import { BackupPanel } from './backup-panel.js'
 import { DebugLogViewer } from './debug-log-viewer.js'
+import { DesktopSettingsSection } from './desktop-settings-section.js'
 import classes from './settings.module.css'
 
 type Section =
@@ -197,6 +196,7 @@ export function SettingsWorkspace({
   )
   const [nativeMode] = useState<boolean>(() => isNativeMode())
   const [autostart, setAutostart] = useState<AutostartState>({ available: false, enabled: false })
+  const [autostartError, setAutostartError] = useState<string | null>(null)
   const [serverSettings, setServerSettings] = useState<ServerPortSettings | null>(null)
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null)
   const [appearance, setAppearance] = useState<AppearanceSettings | null>(null)
@@ -216,7 +216,8 @@ export function SettingsWorkspace({
   // the per-effect `cancelled` flag used to do — except the reads now outlive
   // the effect that started them, because Retry calls this loader directly.
   const settingsMounted = useRef(true)
-
+  const loadControllerRef = useRef<AbortController | null>(null)
+  const loadSeqRef = useRef(0)
   useEffect(() => {
     if (!nativeMode) return
     void getAutostartState().then(setAutostart)
@@ -240,11 +241,19 @@ export function SettingsWorkspace({
    * shown.
    */
   const loadSettings = useCallback(async (): Promise<void> => {
+    loadControllerRef.current?.abort()
+    const controller = new AbortController()
+    loadControllerRef.current = controller
+    const seq = ++loadSeqRef.current
     const [serverResult, desktopResult, appearanceResult, aiToolsResult] = await Promise.allSettled(
-      [getServerSettings(), getDesktopSettings(), getAppearanceSettings(), getAiToolsSettings()]
+      [
+        getServerSettings(controller.signal),
+        getDesktopSettings(controller.signal),
+        getAppearanceSettings(controller.signal),
+        getAiToolsSettings(controller.signal)
+      ]
     )
-    if (!settingsMounted.current) return
-
+    if (!settingsMounted.current || seq !== loadSeqRef.current || controller.signal.aborted) return
     if (serverResult.status === 'fulfilled') {
       setServerSettings(serverResult.value)
       setPortField(String(serverResult.value.configuredPort))
@@ -288,6 +297,7 @@ export function SettingsWorkspace({
     void loadSettings()
     return () => {
       settingsMounted.current = false
+      loadControllerRef.current?.abort()
     }
   }, [loadSettings])
 
@@ -341,9 +351,14 @@ export function SettingsWorkspace({
   }
 
   const handleAutostartToggle = (checked: boolean): void => {
-    void setAutostartEnabled(checked).then((ok) => {
-      if (!ok) return
-      setAutostart((prev) => ({ ...prev, enabled: checked }))
+    void setAutostartEnabled(checked).then((result) => {
+      if (!settingsMounted.current) return
+      if (!result.ok) {
+        setAutostartError(result.message)
+        return
+      }
+      setAutostartError(null)
+      setAutostart((prev) => ({ ...prev, enabled: result.enabled }))
     })
   }
 
@@ -843,108 +858,24 @@ export function SettingsWorkspace({
           ) : null}
 
           {section === 'desktop' ? (
-            <Stack gap="sm" className={classes.section}>
-              <Title order={5}>{UI_TEXT.settingsDesktop}</Title>
-              <Text size="xs" c="dimmed">
-                {nativeMode ? UI_TEXT.desktopModeLabel : UI_TEXT.desktopBrowserModeLabel}
-              </Text>
-              <Group justify="space-between" wrap="nowrap">
-                <div>
-                  <Text size="sm" w={500}>
-                    {UI_TEXT.desktopAutostart}
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {autostart.available
-                      ? UI_TEXT.desktopAutostartHint
-                      : UI_TEXT.desktopAutostartUnavailable}
-                  </Text>
-                </div>
-                <Switch
-                  checked={autostart.enabled}
-                  disabled={!autostart.available}
-                  onChange={(event) => handleAutostartToggle(event.currentTarget.checked)}
-                  aria-label={UI_TEXT.desktopAutostart}
-                  data-testid="desktop-autostart"
-                />
-              </Group>
-
-              <Title order={6}>{UI_TEXT.desktopPort}</Title>
-              <Group gap="xs" align="end">
-                <TextInput
-                  label={UI_TEXT.desktopPort}
-                  value={portField}
-                  inputMode="numeric"
-                  disabled={restarting}
-                  onChange={(event) => setPortField(event.currentTarget.value)}
-                  data-testid="desktop-port"
-                />
-                <Button
-                  variant="light"
-                  onClick={handlePortSave}
-                  disabled={restarting}
-                  data-testid="desktop-port-save"
-                >
-                  {UI_TEXT.desktopPortSave}
-                </Button>
-              </Group>
-              <Text size="xs" c="dimmed">
-                {UI_TEXT.desktopPortHint}
-              </Text>
-              {portMessage ? (
-                <Text size="xs" data-testid="desktop-port-message">
-                  {portMessage}
-                </Text>
-              ) : null}
-              {restarting && serverSettings ? (
-                <Text size="xs" data-testid="desktop-restarting">
-                  {UI_TEXT.desktopRestarting.replace('{port}', String(serverSettings.port))}
-                </Text>
-              ) : null}
-              {serverSettings?.restartRequired && !restarting ? (
-                nativeMode ? (
-                  <Button variant="light" onClick={handleRestart} data-testid="desktop-restart">
-                    {UI_TEXT.desktopRestartNow}
-                  </Button>
-                ) : (
-                  <Text size="xs" c="dimmed">
-                    {UI_TEXT.desktopRestartBrowserHint}
-                  </Text>
-                )
-              ) : null}
-
-              <Title order={6}>{UI_TEXT.desktopCloseBehavior}</Title>
-              <Radio.Group
-                value={desktopSettings?.closeBehavior ?? 'ask'}
-                onChange={handleCloseBehavior}
-                aria-label={UI_TEXT.desktopCloseBehavior}
-                data-testid="desktop-close-behavior"
-              >
-                <Stack gap={4}>
-                  <Radio value="ask" label={UI_TEXT.desktopCloseAsk} disabled={!nativeMode} />
-                  <Radio
-                    value="minimize"
-                    label={UI_TEXT.desktopCloseMinimize}
-                    disabled={!nativeMode}
-                  />
-                  <Radio value="quit" label={UI_TEXT.desktopCloseQuit} disabled={!nativeMode} />
-                </Stack>
-              </Radio.Group>
-              <Text size="xs" c="dimmed">
-                {nativeMode ? UI_TEXT.desktopCloseHint : UI_TEXT.desktopCloseUnavailable}
-              </Text>
-              <Checkbox
-                checked={desktopSettings?.rememberCloseChoice ?? false}
-                onChange={(event) => handleRememberCloseChoice(event.currentTarget.checked)}
-                label={UI_TEXT.desktopRememberCloseChoice}
-                description={UI_TEXT.desktopRememberCloseChoiceHint}
-                disabled={!nativeMode}
-              />
-              {closeMessage ? (
-                <Text size="xs" c="red" data-testid="desktop-close-message">
-                  {closeMessage}
-                </Text>
-              ) : null}
-            </Stack>
+            <DesktopSettingsSection
+              className={classes.section}
+              nativeMode={nativeMode}
+              autostart={autostart}
+              autostartError={autostartError}
+              onAutostartToggle={handleAutostartToggle}
+              portField={portField}
+              onPortFieldChange={setPortField}
+              onPortSave={handlePortSave}
+              portMessage={portMessage}
+              restarting={restarting}
+              serverSettings={serverSettings}
+              onRestart={handleRestart}
+              desktopSettings={desktopSettings}
+              onCloseBehaviorChange={handleCloseBehavior}
+              onRememberCloseChoiceChange={handleRememberCloseChoice}
+              closeMessage={closeMessage}
+            />
           ) : null}
 
           {section === 'debugLogs' ? (

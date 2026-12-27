@@ -48,6 +48,21 @@ const REQUIRED_WINDOW_PERMISSIONS = [
   'core:window:allow-close'
 ] as const
 
+/**
+ * Plugin permissions required by `native-bridge.ts` in both bundled and
+ * loopback contexts.
+ */
+const REQUIRED_PLUGIN_PERMISSIONS = [
+  'autostart:allow-enable',
+  'autostart:allow-disable',
+  'autostart:allow-is-enabled',
+  'notification:allow-notify',
+  'notification:allow-request-permission',
+  'notification:allow-is-permission-granted'
+] as const
+
+const PERMISSIONS_DIR = join(import.meta.dir, '..', 'src-tauri', 'permissions')
+
 /** The loopback host the webview is pointed at (see sidecar::base_url). */
 const LOOPBACK_HOST = '127.0.0.1'
 
@@ -72,6 +87,12 @@ describe('desktop shell capabilities', () => {
 
   test('targets the main window so the grants apply to the shell', () => {
     expect(readCapability().windows).toContain('main')
+  })
+
+  test('omits redundant maximize/unmaximize commands covered by toggle-maximize', () => {
+    const granted = grantedPermissions(readCapability())
+    expect(granted.has('core:window:allow-maximize')).toBe(false)
+    expect(granted.has('core:window:allow-unmaximize')).toBe(false)
   })
 })
 
@@ -114,5 +135,24 @@ describe('loopback remote capability', () => {
       (url) => !url.startsWith(`http://${LOOPBACK_HOST}`)
     )
     expect(offenders).toEqual([])
+  })
+
+  test('grants all least-privilege autostart and notification plugin permissions', () => {
+    const granted = grantedPermissions(readCapability(REMOTE_CAPABILITY_PATH))
+    const missing = REQUIRED_PLUGIN_PERMISSIONS.filter((permission) => !granted.has(permission))
+    expect(missing).toEqual([])
+  })
+
+  test('does not grant core:default to the loopback remote origin', () => {
+    expect(grantedPermissions(readCapability(REMOTE_CAPABILITY_PATH)).has('core:default')).toBe(
+      false
+    )
+  })
+
+  test('does not duplicate app_ready across close-dialog and restore-shell permissions', () => {
+    const closeDialogToml = readFileSync(join(PERMISSIONS_DIR, 'close-dialog.toml'), 'utf8')
+    const restoreShellToml = readFileSync(join(PERMISSIONS_DIR, 'restore-shell.toml'), 'utf8')
+    expect(restoreShellToml).toContain('"app_ready"')
+    expect(closeDialogToml).not.toContain('"app_ready"')
   })
 })
