@@ -128,19 +128,19 @@ Page error mapping (shared): `400` validation (`invalid_request`), `404 {"error"
 | 5 | `POST /api/pages/batch-move` | — | JSON ≤ 4 MiB: `{moves:[{id,newParentId,newPosition} × 1..500]}` | `200 {"movedIds":[…],"total":<n>}` | `400` hierarchy/invalid (nothing moved), `404` page/parent missing (nothing moved), `415`, `413` | yes (`postApiPagesBatchMove`) | pages |
 | 6 | `POST /api/pages/batch-restore` | — | JSON ≤ 4 MiB: `{ids:[uuid × 1..500]}` | `200 {"restoredIds":[…],"total":<n>}` | `400`, `410` expired snapshot (nothing restored), `415`, `413` | yes (`postApiPagesBatchRestore`) | pages |
 | 7 | `GET /api/pages/trash` | — | none | `200 {"pages":[Page…],"total":<n>}` (full Page DTOs) | page-error mapping | **no** | no |
-| 8 | `GET /api/pages/{id}` | path `id` (any string) | none | `200 {"page":Page}` | `404 {"error":"Page not found"}` | yes (`getApiPagesById`) | pages |
+| 8 | `GET /api/pages/{id}` | path `id` (any string) | none | `200 {"page":Page}` | `404 {"error":"Page not found","code":"not_found"}` | yes (`getApiPagesById`) | pages |
 | 9 | `PATCH /api/pages/{id}` | path `id` | JSON ≤ 4 MiB: `UpdatePageSchema` (`version` required) | `200 {"page":Page}` | `400` (incl. presence rejection of `pageType`/`parentId`), `404`, `409` conflict, `415`, `413` | yes (`patchApiPagesById`) | pages |
 | 10 | `DELETE /api/pages/{id}` | path `id` | none | `200 {"ok":true}` (soft delete) | `404` | yes (`deleteApiPagesById`) | pages |
-| 11 | `GET /api/pages/{id}/attachments` | path `id` | none | `200 {"attachments":[AiAttachmentSummary…],"total":<n>}` | `404 {"error":"Page not found"}` | yes (`getApiPagesByIdAttachments`) | pages |
+| 11 | `GET /api/pages/{id}/attachments` | path `id` | none | `200 {"attachments":[AiAttachmentSummary…],"total":<n>}` | `404 {"error":"Page not found","code":"not_found"}` | yes (`getApiPagesByIdAttachments`) | pages |
 | 12 | `GET /api/pages/{id}/backlinks` | path `id` | none | `200 {"backlinks":[{id,title,snippet}…]}` ordered `updated_at DESC` | none for an unknown id (empty list) | **no** | no |
 | 13 | `GET /api/pages/{id}/links` | path `id` | none | `200 {"links":[{id,title,snippet}…]}` ordered `updated_at DESC` | none for an unknown id (empty list) | **no** | no |
 | 14 | `GET /api/pages/{id}/revisions` | path `id` | none | `200 {"revisions":[RevisionSnapshot…]}` | `404` page not found (probe includes trashed pages) | **no** | no |
-| 15 | `POST /api/pages/{id}/revisions/{revId}/restore` | path `id`, `revId` | none | `200 {"page":Page}` | `404 {"error":"Page not found in trash"}`, `410` | **no** | no |
+| 15 | `POST /api/pages/{id}/revisions/{revId}/restore` | path `id`, `revId` | none | `200 {"page":Page}` | `404 {"error":"Page not found in trash","code":"not_found"}`, `410` | **no** | no |
 | 16 | `POST /api/pages/{id}/convert` | path `id` | JSON ≤ 4 MiB: `{targetType, expectedVersion ≥ 1}` | `200 {"page":Page,"conversion":{"from","to","lossy"},"warning"?:string}` | `400` invalid/unavailable pair, `404`, `409`, `415`, `413` | yes (`postApiPagesByIdConvert`) | pages |
 | 17 | `POST /api/pages/{id}/move` | path `id` | JSON ≤ 4 MiB: `{newParentId: uuid|null (required key), newPosition ≥ 0}` | `200 {"page":Page,"originParentId","originSiblings":[{id,position}],"destinationParentId","destinationSiblings":[…]}` | `400` hierarchy/invalid, `404`, `415`, `413` | yes (`postApiPagesByIdMove`) | pages |
 | 18 | `POST /api/pages/{id}/duplicate` | path `id` | none | `201 {"page":Page}` | `404` | yes (`postApiPagesByIdDuplicate`) | pages |
-| 19 | `POST /api/pages/{id}/restore` | path `id` | none | `200 {"page":Page}` | `404 {"error":"Page not found in trash"}`; **`500`** for expired recovery data (this route does not map 410 — preserved Bun parity) | yes (`postApiPagesByIdRestore`) | pages |
-| 20 | `DELETE /api/pages/{id}/permanent` | `confirm=permanent` required | none | `200 {"ok":true}` | `400 {"error":"Permanent deletion requires confirmation","code":"confirmation_required"}`, `404 {"error":"Page not found in trash"}` | **no** | no |
+| 19 | `POST /api/pages/{id}/restore` | path `id` | none | `200 {"page":Page}` | `404 {"error":"Page not found in trash","code":"not_found"}`; **`500`** for expired recovery data (this route does not map 410 — preserved Bun parity) | yes (`postApiPagesByIdRestore`) | pages |
+| 20 | `DELETE /api/pages/{id}/permanent` | `confirm=permanent` required | none | `200 {"ok":true}` | `400 {"error":"Permanent deletion requires confirmation","code":"confirmation_required"}`, `404 {"error":"Page not found in trash","code":"not_found"}` | **no** | no |
 
 Notes:
 - `GET /api/pages` query semantics: `q` is a substring search over `search_index` limited to 200 UTF-16 units; an empty `q` is no search (whitespace-only takes the plain branch in the repository). `limit` default 50, integer 1–100; `offset` default 0, non-negative integer; `template`/`snippet` accept only the literal `true` when present. Ordering is `updated_at DESC, rowid DESC` (the plan's P2.3 records why this is not a stable snapshot). Each listed `Page` carries `backlinkCount`; single-page responses do not.
@@ -156,7 +156,7 @@ Notes:
 | # | Method + path | Query / path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|---|
 | 21 | `GET /api/pages/{id}/diagrams` | path `id` | none | `200 {"diagrams":[{index,blockId?,language,source,truncated}…],"total":<n>}` | `404` page, `422` malformed stored content | yes (`getApiPagesByIdDiagrams`) | pages |
-| 22 | `GET /api/pages/{id}/diagrams/{index}` | path `id`, `index` | none | `200 {"diagram":{…}}` | precedence: `404` page → `400` bad index → `422` malformed content → `404 {"error":"Diagram not found"}` | yes (`getApiPagesByIdDiagramsByIndex`) | pages |
+| 22 | `GET /api/pages/{id}/diagrams/{index}` | path `id`, `index` | none | `200 {"diagram":{…}}` | precedence: `404` page → `400` bad index → `422` malformed content → `404 {"error":"Diagram not found","code":"not_found"}` | yes (`getApiPagesByIdDiagramsByIndex`) | pages |
 | 23 | `PATCH /api/pages/{id}/diagrams/{index}` | path `id`, `index` | JSON ≤ 4 MiB: `{version ≥ 1, source ≤ 100 000 chars, language?: "mermaid"\|"plantuml"\|"graphviz"}` | `200 {"page":Page}` | `400` bad index/body, `404` page, `409` conflict, `422`, `415`, `413` | yes (`patchApiPagesByIdDiagramsByIndex`) | pages |
 
 Notes: `blockId` is omitted entirely when absent (never `null`). Index is parsed from the path as a non-negative integer (the documented schema says `i64 minimum 0`; runtime text parsing yields 400 otherwise). The PATCH composes content surgery then the normal version-checked page update.
@@ -174,10 +174,10 @@ Mounted at `/api/attachments`. Metadata JSON from `toResponse` is `{id,url,mimeT
 | # | Method + path | Query / path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|---|
 | 25 | `GET /api/attachments` | `limit` (default 50, 1–100), `offset` (≥ 0) | none | `200 {"attachments":[AiAttachmentSummary…],"total":<n>}` | `400` invalid pagination | yes (`getApiAttachments`) | attachments |
-| 26 | `POST /api/attachments` | — | multipart/form-data ≤ 100 MiB, field `file` (last wins) | `201 {"attachment":{…},"warning"?{code,message}}` | `413 {"error":"That file is too large"}`, `400 {"error":"No file provided"}`, `400` empty file, `415` unsupported type/SVG/pixels/legacy/password/encrypted, `400` generic ingest refusal with code, `500` | yes (`postApiAttachments`) | attachments |
+| 26 | `POST /api/attachments` | — | multipart/form-data ≤ 100 MiB, field `file` (last wins) | `201 {"attachment":{…},"warning"?{code,message}}` | `413 {"error":"That file is too large","code":"too_large"}`, `400 {"error":"No file provided","code":"no_file"}`, `400` empty file, `415` unsupported type/SVG/pixels/legacy/password/encrypted, `400` generic ingest refusal with code, `500` | yes (`postApiAttachments`) | attachments |
 | 27 | `GET /api/attachments/trash` | — | none | `200 {"attachments":[toResponse…],"total":<n>}` | `500` | **no** | no |
-| 28 | `GET /api/attachments/{id}` | path `id` | none | `200` streamed bytes | `404 {"error":"Not found"}` (missing, trashed, or legacy NULL bytes) | yes (`getApiAttachmentsById`) | attachments |
-| 29 | `GET /api/attachments/{id}/view` | path `id` | none | `200` streamed inline document | `400 {"error":"Not a document"}`, `404` (not servable / no bytes) | **no** | no |
+| 28 | `GET /api/attachments/{id}` | path `id` | none | `200` streamed bytes | `404 {"error":"Not found","code":"not_found"}` (missing, trashed, or legacy NULL bytes) | yes (`getApiAttachmentsById`) | attachments |
+| 29 | `GET /api/attachments/{id}/view` | path `id` | none | `200` streamed inline document | `400 {"error":"Not a document","code":"invalid_request"}`, `404` (not servable / no bytes) | **no** | no |
 | 30 | `GET /api/attachments/{id}/text` | path `id` | none | `200 {"text","kind","format","extracted"}` | `404` | yes (`getApiAttachmentsByIdText`) | attachments |
 | 31 | `GET /api/attachments/{id}/markdown` | path `id` | none | `200 {"markdown","truncated","images":[…],"warnings":[…]}` | `404`; `413` stored bytes over 100 MiB; `415` not a document/not convertible; `422` with `code` `legacy_view_only` \| `bytes_unavailable` \| `conversion_failed` | yes (`getApiAttachmentsByIdMarkdown`) | attachments |
 | 32 | `DELETE /api/attachments/{id}` | path `id` | none | `200 {"ok":true}` (soft delete) | `404` | **no** | no |
@@ -216,17 +216,17 @@ Mounted at `/api/schedule` (with `/presets` nested). JSON bodies use the shared 
 |---|---|---|---|---|---|---|
 | 40 | `GET /api/schedule/entries` | none | `200 {"entries":[ScheduleEntry…]}` | 500 | yes (`getApiScheduleEntries`) | schedule |
 | 41 | `POST /api/schedule/entries` | JSON ≤ 1 MiB: `scheduleEntrySchema` | `201 {"entry":ScheduleEntry}` | `400` validation | **no** | no |
-| 42 | `GET /api/schedule/entries/{id}` | none | `200 {"entry":…}` | `404 {"error":"Entry not found"}` | yes (`getApiScheduleEntriesById`) | schedule |
+| 42 | `GET /api/schedule/entries/{id}` | none | `200 {"entry":…}` | `404 {"error":"Entry not found","code":"not_found"}` | yes (`getApiScheduleEntriesById`) | schedule |
 | 43 | `PATCH /api/schedule/entries/{id}` | JSON ≤ 1 MiB | `200 {"entry":…}` | `400`, `404` | **no** | no |
 | 44 | `DELETE /api/schedule/entries/{id}` | none | `200 {"ok":true}` | `404` | **no** | no |
 | 45 | `GET /api/schedule/reminders` | none | `200 {"reminders":[Reminder…]}` | 500 | yes (`getApiScheduleReminders`) | schedule |
 | 46 | `POST /api/schedule/reminders` | JSON ≤ 1 MiB | `201 {"reminder":…}` | `400` | **no** | no |
-| 47 | `GET /api/schedule/reminders/{id}` | none | `200 {"reminder":…}` | `404 {"error":"Reminder not found"}` | yes (`getApiScheduleRemindersById`) | schedule |
+| 47 | `GET /api/schedule/reminders/{id}` | none | `200 {"reminder":…}` | `404 {"error":"Reminder not found","code":"not_found"}` | yes (`getApiScheduleRemindersById`) | schedule |
 | 48 | `PATCH /api/schedule/reminders/{id}` | JSON ≤ 1 MiB | `200 {"reminder":…}` | `400`, `404` | **no** | no |
 | 49 | `DELETE /api/schedule/reminders/{id}` | none | `200 {"ok":true}` | `404` | **no** | no |
 | 50 | `GET /api/schedule/presets` | none | `200 {"presets":[SchedulePreset…]}` | 500 | **no** | no |
 | 51 | `POST /api/schedule/presets` | JSON ≤ 1 MiB: `{name 1–120, data:{periods:[…],reminders:[…]}}` | `201 {"preset":…}` | `400` | **no** | no |
-| 52 | `PATCH /api/schedule/presets/{id}` | JSON ≤ 1 MiB: `{name?, data?}` | `200 {"preset":…}` | `400`, `404 {"error":"Preset not found"}` | **no** | no |
+| 52 | `PATCH /api/schedule/presets/{id}` | JSON ≤ 1 MiB: `{name?, data?}` | `200 {"preset":…}` | `400`, `404 {"error":"Preset not found","code":"not_found"}` | **no** | no |
 | 53 | `DELETE /api/schedule/presets/{id}` | none | `200 {"ok":true}` | `404` | **no** | no |
 | 54 | `POST /api/schedule/presets/apply` | JSON ≤ 1 MiB: `{source:{type:"builtin",key}\|{type:"custom",id}, mode:"replace"\|"add"}`; `?confirm=permanent` required for `replace` | `200 {"ok":true}` (a pre-replace snapshot is written and logged when replacing) | `400 {"error":"Replacing the timetable requires confirmation","code":"confirmation_required"}`, `400` validation, `500` snapshot-failed message | **no** | no |
 
@@ -243,7 +243,7 @@ Mounted at `/api/settings`. PUT bodies are capped at 4 KiB; every PUT merges int
 | # | Method + path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|
 | 55 | `GET /api/settings/server` | none | `200 {"port":<live>,"configuredPort":<n>,"defaultPort":8080,"restartRequired":false}` | 500 | yes (`getApiSettingsServer`) | settings |
-| 56 | `PUT /api/settings/server` | `{port: 1024–65535}` | `200 {"port":<saved>,"restartRequired":<bool>}` | `400 {"error":"Port must be an integer between 1024 and 65535"}` | **no** | no |
+| 56 | `PUT /api/settings/server` | `{port: 1024–65535}` | `200 {"port":<saved>,"restartRequired":<bool>}` | `400 {"error":"Port must be an integer between 1024 and 65535","code":"invalid_request"}` | **no** | no |
 | 57 | `GET /api/settings/desktop` | none | `200 {"closeBehavior":"ask"\|"minimize"\|"quit","rememberCloseChoice":<bool>}` | 500 | yes (`getApiSettingsDesktop`) | settings |
 | 58 | `PUT /api/settings/desktop` | `{closeBehavior?, rememberCloseChoice?}` | `200` same shape | `400` validation | **no** | no |
 | 59 | `GET /api/settings/appearance` | none | `200 {"themeId","colorScheme","themes":[{"id","name"}…]}` | 500 | yes (`getApiSettingsAppearance`) | settings |
@@ -255,14 +255,14 @@ Notes: `enabled: null` keeps the stored flag (`??` merge); `groups` merges per k
 
 ## 15. Backup
 
-Mounted at `/api/backup`. Every handler answers `503 {"error":"Backup is unavailable"}` when the data directory is empty (default test instance). None is in OpenAPI or the AI manifest; `restore` is destructive and must never become an AI tool.
+Mounted at `/api/backup`. Every handler answers `503 {"error":"Backup is unavailable","code":"service_unavailable"}` when the data directory is empty (default test instance). None is in OpenAPI or the AI manifest; `restore` is destructive and must never become an AI tool.
 
 | # | Method + path | Query / body | Headers | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|---|
 | 63 | `GET /api/backup` | none | — | `200 {"backups":[{slot,filename,path,byteSize,modifiedAt}…],"settings":{"slots":{daily:{enabled,intervalHours,lastRunAt},…}},"due":[slots],"filenames":{daily,weekly,monthly},"prePreset":[{filename,path,byteSize,modifiedAt}…]}` | `503`, `500` | **no** | no |
-| 64 | `GET /api/backup/inspect` | `file=<bare filename>` | — | `200` validation outcome: `{"ok":true,"candidate":{…}}` or `{"ok":false,"reason":<reason>}`; also `{"kind":"unavailable"}` / `{"kind":"path-outside-backups","filename"}` | `400 {"error":"A backup file is required"}`, `503`, `500` | **no** | no |
+| 64 | `GET /api/backup/inspect` | `file=<bare filename>` | — | `200` validation outcome: `{"ok":true,"candidate":{…}}` or `{"ok":false,"reason":<reason>}`; also `{"kind":"unavailable"}` / `{"kind":"path-outside-backups","filename"}` | `400 {"error":"A backup file is required","code":"invalid_request"}`, `503`, `500` | **no** | no |
 | 65 | `PUT /api/backup/settings` | JSON ≤ 1 MiB `{slots:{daily\|weekly\|monthly:{enabled?,intervalHours?}}}` | — | `200` backup settings JSON (same shape as `settings` above) | `400` invalid settings/interval, `503`, `500` | **no** | no |
-| 66 | `POST /api/backup/run` | JSON ≤ 1 MiB `{slot}` | — | `200 {"ok":true,"slot","byteSize"}` | `400 {"error":"Unknown backup period"}`, `409 {"ok":false,"reason":"unavailable"\|"mid-migration-attachments"\|"insufficient-disk-space"\|"write-failed"}`, `503`, `500`, `415`/`413` | **no** | no |
+| 66 | `POST /api/backup/run` | JSON ≤ 1 MiB `{slot}` | — | `200 {"ok":true,"slot","byteSize"}` | `400 {"error":"Unknown backup period","code":"invalid_request"}`, `409 {"ok":false,"reason":"unavailable"\|"mid-migration-attachments"\|"insufficient-disk-space"\|"write-failed"}`, `503`, `500`, `415`/`413` | **no** | no |
 | 67 | `POST /api/backup/restore` | JSON ≤ 1 MiB `{file, operationId?}` (`operationId` a UUID; generated when absent) | `x-rtwiki-shutdown-token` required | `202 {"ok":true,"operationId":"<uuid>","stage":"accepted","state":"starting"}` (the operation runs in the background; its outcome is read from row 68) | `503` first; then `403 {"error":"Invalid shutdown token"}`; `400 {"error":"A backup file is required"}` / `{"error":"operationId must be a UUID"}`; `409 {"ok":false,"reason":{kind:"restore-in-progress"\|"duplicate-operation",operationId}\|{kind:"admission-closed"}}`; `415`/`413` | **no** | no |
 | 68 | `GET /api/backup/restore/status` | `operationId=<uuid>` (optional filter) | — | `200 {"operation":{operationId,stage,state,candidateFilename,preRestoreFilename,workerState,updatedAt}}`, or `200 {"operation":null}` when nothing is recorded | `404 {"error":"Unknown restore operation"}` for an explicit unknown id; `503`; `500` | **no** | no |
 
@@ -289,8 +289,8 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 
 | # | Method + path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|
-| 71 | `POST /api/client-errors` | JSON ≤ 8 KiB: `ClientErrorSchema` (event enum of 8, pageType enum defaulting to `unknown`, bounded optional strings, correlationId 4–64 `[A-Za-z0-9-]`, optional ISO datetime) | `200 {"ok":true,"id":<correlationId>}` (one scrubbed warn log line) | `403`; `400 {"error":"Expected application/json"}`; `413 {"error":"Payload too large"}`; `429 {"error":"Too many reports"}` (20/min); `400 {"error":"Invalid report"}`; `400 {"error":"Invalid JSON"}`; `405` for non-POST on `/` | **no** | no |
-| 72 | `POST /api/client-debug-events` | JSON ≤ 32 KiB: strict `{session, events:[1..100]}` | `200 {"ok":true,"accepted":<n>}` (appends JSONL to `logs/rtwiki-debug.jsonl`) | `403`; `400` media type; `413`; `429 {"error":"Too many batches"}` (120/min); `400 {"error":"Invalid batch"}`; `405` | **no** | no |
+| 71 | `POST /api/client-errors` | JSON ≤ 8 KiB: `ClientErrorSchema` (event enum of 8, pageType enum defaulting to `unknown`, bounded optional strings, correlationId 4–64 `[A-Za-z0-9-]`, optional ISO datetime) | `200 {"ok":true,"id":<correlationId>}` (one scrubbed warn log line) | `403`; `400 {"error":"Expected application/json","code":"invalid_request"}`; `413 {"error":"Payload too large","code":"payload_too_large"}`; `429 {"error":"Too many reports","code":"rate_limited"}` (20/min); `400 {"error":"Invalid report","code":"invalid_request"}`; `400 {"error":"Invalid JSON","code":"invalid_request"}`; `405` for non-POST on `/` | **no** | no |
+| 72 | `POST /api/client-debug-events` | JSON ≤ 32 KiB: strict `{session, events:[1..100]}` | `200 {"ok":true,"accepted":<n>}` (appends JSONL to `logs/rtwiki-debug.jsonl`) | `403`; `400` media type; `413`; `429 {"error":"Too many batches","code":"rate_limited"}` (120/min); `400 {"error":"Invalid batch","code":"invalid_request"}`; `405` | **no** | no |
 
 ## 18. Static fallback (frontend assets and SPA)
 
