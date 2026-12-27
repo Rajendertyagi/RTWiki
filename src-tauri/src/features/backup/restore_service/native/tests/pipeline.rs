@@ -1,4 +1,4 @@
-﻿use super::super::backup_io::{
+use super::super::backup_io::{
   is_full, is_readonly, run_backup, BackupStepOutcome, BusyTimeoutRestore,
 };
 use super::super::*;
@@ -457,4 +457,92 @@ fn apply_and_verify_connection_pragmas_sets_all_three_without_touching_journal_m
     .expect("journal_mode after");
   assert_eq!(before_mode, after_mode);
   assert!(crate::core::db::pragmas::readback_mismatches(&conn).is_empty());
+}
+
+#[test]
+fn validate_staged_backup_file_rejects_same_size_tampering_and_returns_page_size() {
+  use crate::features::backup::restore_service::file_ops::file_size_and_sha256;
+  use crate::features::backup::validation::validate_staged_backup_file;
+
+  let dir = TempDir::new("staged-tamper");
+  let log = crate::core::logging::create_console_logger();
+  let db = dir.path().join("staged.sqlite");
+  {
+    let mut conn = rusqlite::Connection::open(&db).expect("open db");
+    crate::core::db::migrations::run_migrations(&mut conn, log.as_ref()).expect("migrate");
+  }
+  let (size, sha256) = file_size_and_sha256(&db).expect("hash");
+
+  // Unmodified candidate passes and reports its real page_size.
+  let page_size = validate_staged_backup_file(&db, size, &sha256, log.as_ref())
+    .expect("valid staged candidate should pass");
+  assert!(page_size > 0);
+
+  // Flip one byte in place (exact same byte size): SHA-256 must catch it.
+  let mut bytes = std::fs::read(&db).expect("read bytes");
+  let last = bytes.len() - 1;
+  bytes[last] ^= 0x01;
+  assert_eq!(bytes.len() as u64, size);
+  std::fs::write(&db, &bytes).expect("write tampered");
+
+  let err = validate_staged_backup_file(&db, size, &sha256, log.as_ref())
+    .expect_err("same-size tampered candidate must be refused");
+  assert!(
+    err.contains("changed after it was staged"),
+    "expected identity mismatch error, got: {err}"
+  );
+}
+
+#[test]
+fn run_backup_restores_previous_busy_timeout_on_success_and_error() {
+  use super::super::backup_io::run_backup;
+  use crate::core::db::pragmas::read_pragma;
+
+  let source = rusqlite::Connection::open_in_memory().expect("source");
+  source
+    .execute_batch(
+      "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t (v) VALUES ('ok');",
+    )
+    .expect("seed source");
+  let mut dest = rusqlite::Connection::open_in_memory().expect("dest");
+  dest
+    .busy_timeout(Duration::from_millis(1234))
+    .expect("set sentinel busy_timeout");
+
+  let outcome = run_backup(&source, &mut dest, Duration::from_millis(50)).expect("backup");
+  assert_eq!(outcome, super::super::backup_io::BackupStepOutcome::Done);
+  assert_eq!(
+    read_pragma(&dest, "busy_timeout"),
+    Some(1234),
+    "previous busy_timeout must be restored after run_backup succeeds"
+  );
+
+  // Error path: SQLite Online Backup fails with SQLITE_READONLY when the
+  // destination is in WAL mode with a different page_size than the source.
+  let dir = TempDir::new("backup-timeout-err");
+  let src_path = dir.path().join("src-4k.sqlite");
+  let dst_path = dir.path().join("dst-8k.sqlite");
+  let src_file = rusqlite::Connection::open(&src_path).expect("open src");
+  src_file
+    .execute_batch("PRAGMA page_size = 4096; CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+    .expect("seed src");
+  let mut dst_file = rusqlite::Connection::open(&dst_path).expect("open dst");
+  dst_file
+    .execute_batch(
+      "PRAGMA page_size = 8192; PRAGMA journal_mode = WAL; CREATE TABLE t (x INTEGER);",
+    )
+    .expect("seed dst");
+  dst_file
+    .busy_timeout(Duration::from_millis(1234))
+    .expect("set sentinel busy_timeout on dst");
+
+  assert!(
+    run_backup(&src_file, &mut dst_file, Duration::from_millis(50)).is_err(),
+    "mismatched WAL page_size must fail run_backup"
+  );
+  assert_eq!(
+    read_pragma(&dst_file, "busy_timeout"),
+    Some(1234),
+    "previous busy_timeout must be restored after run_backup fails"
+  );
 }

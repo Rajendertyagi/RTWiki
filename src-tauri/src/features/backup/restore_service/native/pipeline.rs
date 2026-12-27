@@ -1,5 +1,5 @@
 use super::super::candidate::resolve_backup_candidate;
-use super::super::file_ops::{file_size_and_sha256, RestoreFileOps};
+use super::super::file_ops::RestoreFileOps;
 use super::super::gate::restore_gate;
 use super::super::generation::write_generation_into_candidate;
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
@@ -125,20 +125,13 @@ pub(super) async fn perform_native_restore_pipeline(
       return NativeRestoreOutcome::NeedsRecovery { detail, lease };
     }
   };
-  let (candidate, staged_page_size) =
-    match validate_staged(&mut lease, &staged, logger.clone()).await {
-      Ok(result) => result,
-      Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
-      Err(StepFailure::Abnormal(detail)) => {
-        return NativeRestoreOutcome::NeedsRecovery { detail, lease };
-      }
-    };
-  if candidate.byte_size != staged.byte_size() {
-    return fail_before_close(
-      "the staged backup changed after it was validated".to_string(),
-      lease,
-    );
-  }
+  let staged_page_size = match validate_staged(&mut lease, &staged, logger.clone()).await {
+    Ok(page_size) => page_size,
+    Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
+    Err(StepFailure::Abnormal(detail)) => {
+      return NativeRestoreOutcome::NeedsRecovery { detail, lease };
+    }
+  };
   match verify_page_size_compatibility(&worker, staged_page_size).await {
     Ok(()) => {}
     Err(StepFailure::Refused(detail)) => return fail_before_close(detail, lease),
@@ -333,7 +326,7 @@ async fn validate_staged(
   lease: &mut Option<BackupGuard>,
   staged: &Arc<StagedCandidate>,
   logger: SharedLogger,
-) -> Result<(crate::features::backup::models::BackupCandidate, i64), StepFailure> {
+) -> Result<i64, StepFailure> {
   // Keep the staged candidate alive until the validator (blocking body) exits.
   let keepalive = Arc::clone(staged);
   let path = staged.path().to_path_buf();
@@ -341,73 +334,16 @@ async fn validate_staged(
   let expected_sha256 = staged.sha256().to_string();
   match leased_step(lease, move || {
     let _staged_owner = keepalive;
-    let stat = std::fs::metadata(&path)
-      .map_err(|err| format!("the staged backup cannot be inspected: {err}"))?;
-    if !stat.is_file() {
-      return Err("the staged backup is not a file".to_string());
-    }
-    let modified_ms = stat
-      .modified()
-      .ok()
-      .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-      .map(|duration| duration.as_millis() as i64)
-      .unwrap_or(0);
-    // Open once under Windows FILE_SHARE_READ write-exclusion: verify SHA-256,
-    // read page_size, and validate integrity/FK/schema on this same boundary.
-    let insp = match crate::core::db::inspect::open_for_inspection(&path) {
-      crate::core::db::inspect::InspectOpen::Ready(insp) => insp,
-      crate::core::db::inspect::InspectOpen::Missing => {
-        return Err("the staged backup file is missing".to_string());
-      }
-      crate::core::db::inspect::InspectOpen::EmptyFile
-      | crate::core::db::inspect::InspectOpen::CorruptHeader(_) => {
-        return Err("the staged backup did not pass validation (NotADatabase)".to_string());
-      }
-      crate::core::db::inspect::InspectOpen::IoOrLockError(detail) => {
-        return Err(format!("the staged backup cannot be opened: {detail}"));
-      }
-    };
-    let (actual_size, actual_sha256) = file_size_and_sha256(&path)
-      .map_err(|err| format!("the staged backup identity cannot be read: {err}"))?;
-    if actual_size != expected_size || actual_sha256 != expected_sha256 {
-      return Err("the staged backup changed after it was validated".to_string());
-    }
-    let staged_page_size = crate::core::db::pragmas::read_pragma(insp.conn(), "page_size")
-      .ok_or_else(|| "the staged backup reported no page_size".to_string())?;
-    let required = crate::core::db::migrations::required_migration_names();
-    match crate::features::backup::validation::validate_connection_with_required(
-      insp.conn(),
-      &required,
+    crate::features::backup::validation::validate_staged_backup_file(
+      &path,
+      expected_size,
+      &expected_sha256,
       logger.as_ref(),
-    ) {
-      Ok(None) => {}
-      Ok(Some(reason)) => {
-        return Err(format!("the backup did not pass validation ({reason:?})"));
-      }
-      Err(err) => {
-        return Err(format!(
-          "the backup did not pass validation (Corrupt: {err})"
-        ));
-      }
-    }
-    drop(insp);
-    let modified_at = chrono::DateTime::<chrono::Utc>::from(
-      std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified_ms.max(0) as u64),
     )
-    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-    .to_string();
-    Ok((
-      crate::features::backup::models::BackupCandidate {
-        path,
-        byte_size: actual_size,
-        modified_at,
-      },
-      staged_page_size,
-    ))
   })
   .await
   {
-    Ok(Ok(result)) => Ok(result),
+    Ok(Ok(page_size)) => Ok(page_size),
     Ok(Err(detail)) => Err(StepFailure::Refused(detail)),
     Err(join) => Err(StepFailure::Abnormal(join)),
   }

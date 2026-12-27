@@ -167,9 +167,6 @@
     "src-tauri/src/features/backup/schedule/runner.rs": {
       "maxInlineTestLines": 43
     },
-    "src-tauri/src/features/backup/validation.rs": {
-      "maxInlineTestLines": 161
-    },
     "src-tauri/src/features/import/pipeline/commit.rs": {
       "maxLines": 565,
       "maxInlineTestLines": 266

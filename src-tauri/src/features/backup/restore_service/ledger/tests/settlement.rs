@@ -217,3 +217,55 @@ fn recovery_manifest_entries_are_validated_before_they_are_written() {
     vec![valid]
   );
 }
+
+#[test]
+fn record_or_adopt_terminal_rolls_back_update_when_retention_prune_fails() {
+  use crate::core::config::RESTORE_CONTROL_RETAINED_OPERATIONS;
+  let dir = TempDir::new("tx-rollback-after-update");
+  let ledger = ControlLedger::open(dir.path()).expect("ledger");
+
+  // Seed enough terminal rows so the next terminal write triggers a DELETE in
+  // `prune_retained_operations`.
+  for index in 0..RESTORE_CONTROL_RETAINED_OPERATIONS {
+    let id = format!("op-seed-{index}");
+    ledger
+      .record_accepted(&record(&id, LedgerStage::Accepted))
+      .expect("seed accepted");
+    ledger
+      .record_terminal(&id, LedgerStage::Failed, Some("seed"), "t0")
+      .expect("seed failed");
+  }
+  ledger
+    .record_accepted(&record("op-target", LedgerStage::Accepted))
+    .expect("target accepted");
+
+  // Inject failure AFTER the UPDATE inside the same immediate transaction.
+  {
+    let conn =
+      super::super::connection::open_control_connection(ledger.path(), true).expect("open control");
+    conn
+      .execute_batch(
+        "CREATE TRIGGER fail_retention_prune BEFORE DELETE ON restore_operations \
+         BEGIN SELECT RAISE(ABORT, 'injected prune failure'); END;",
+      )
+      .expect("create trigger");
+  }
+
+  let err = ledger
+    .record_or_adopt_terminal("op-target", LedgerStage::Failed, Some("boom"), "t1")
+    .expect_err("retention failure must abort the transaction");
+  assert!(err.0.contains("injected prune failure"), "{err:?}");
+
+  // Read straight from disk (bypassing the write-failure latch): the UPDATE
+  // must have rolled back cleanly so `op-target` is still `accepted`.
+  let conn =
+    super::super::connection::open_control_connection(ledger.path(), false).expect("read control");
+  let stage: String = conn
+    .query_row(
+      "SELECT stage FROM restore_operations WHERE operation_id = 'op-target'",
+      [],
+      |row| row.get(0),
+    )
+    .expect("query stage");
+  assert_eq!(stage, "accepted", "failed prune must roll back the UPDATE");
+}
