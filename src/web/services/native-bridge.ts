@@ -53,19 +53,53 @@ export async function setAutostartEnabled(enabled: boolean): Promise<boolean> {
   }
 }
 
+const PERMISSION_TIMEOUT_MS = 5_000
+
+async function withPermissionTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /**
  * Sends a native OS toast through the shell. Returns false when unavailable,
- * permission is not granted, or the shell rejects the call.
+ * permission is not granted, permission request times out, `shouldDispatch()`
+ * returns false, or the shell rejects the call.
  */
-export async function sendNativeNotification(title: string, body?: string): Promise<boolean> {
+export async function sendNativeNotification(
+  title: string,
+  body?: string,
+  shouldDispatch?: () => boolean
+): Promise<boolean> {
   if (!isNativeMode()) return false
+  if (shouldDispatch && !shouldDispatch()) return false
   try {
     const notify = await import('@tauri-apps/plugin-notification')
-    let granted = await notify.isPermissionGranted()
+    if (shouldDispatch && !shouldDispatch()) return false
+    const alreadyGranted = await withPermissionTimeout(
+      notify.isPermissionGranted(),
+      PERMISSION_TIMEOUT_MS
+    )
+    if (alreadyGranted === null) return false
+    let granted = alreadyGranted
     if (!granted) {
-      granted = (await notify.requestPermission()) === 'granted'
+      if (shouldDispatch && !shouldDispatch()) return false
+      const permission = await withPermissionTimeout(
+        notify.requestPermission(),
+        PERMISSION_TIMEOUT_MS
+      )
+      granted = permission === 'granted'
     }
     if (!granted) return false
+    if (shouldDispatch && !shouldDispatch()) return false
     notify.sendNotification({ title, body })
     return true
   } catch {

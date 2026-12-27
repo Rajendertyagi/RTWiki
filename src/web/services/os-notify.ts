@@ -10,7 +10,13 @@ import { showBrowserNotification } from './browser-notify.js'
 import { sendNativeNotification } from './native-bridge.js'
 
 /** Emits an OS-level notification. Returns true when one was shown. */
-export async function showOsNotification(title: string, body?: string): Promise<boolean> {
-  if (await sendNativeNotification(title, body)) return true
+export async function showOsNotification(
+  title: string,
+  body?: string,
+  shouldDispatch?: () => boolean
+): Promise<boolean> {
+  if (shouldDispatch && !shouldDispatch()) return false
+  if (await sendNativeNotification(title, body, shouldDispatch)) return true
+  if (shouldDispatch && !shouldDispatch()) return false
   return showBrowserNotification(title, body)
 }

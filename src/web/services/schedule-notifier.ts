@@ -25,13 +25,16 @@ import {
  * Study Scheduler notification engine (Phase 2 P2-1a).
  *
  * Uses explicit IANA wall-clock/DST math from `schedule-clock.ts`, a single-flight
- * tick guard with `stop()` invalidation, explicit clock-jump/rollback branches,
- * Zod-validated legacy-compatible ledger storage, and dirty-flagged persistence.
+ * tick guard with native `AbortController` cancellation and `stop()` invalidation,
+ * bounded OS notification emission, explicit clock-jump/rollback branches with a
+ * successful-sweep checkpoint, Zod-validated legacy-compatible ledger storage, and
+ * dirty-flagged persistence.
  */
 
 export const TICK_MS = 30_000
 export const MISSED_WINDOW_MS = 2 * 60 * 60 * 1000
 export const MAX_FORWARD_SWEEP_MS = 24 * 60 * 60 * 1000
+export const OS_NOTIFY_TIMEOUT_MS = 5_000
 export const FIRED_KEY = 'rtwiki.scheduler.fired.v1'
 export const FIRED_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000
 
@@ -73,6 +76,8 @@ export interface ScheduleNotifierOptions {
   now?: () => number
   /** Injectable monotonic clock (ms). */
   perfNow?: () => number
+  /** Injectable timeout (ms) bounding each OS notification attempt. */
+  osNotifyTimeoutMs?: number
 }
 
 function pushPeriodOffsets(
@@ -156,6 +161,27 @@ export function computeMoments(
   return out
 }
 
+async function boundedOsNotify(
+  title: string,
+  body: string | undefined,
+  shouldDispatch: () => boolean,
+  timeoutMs: number
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      showOsNotification(title, body, shouldDispatch),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs)
+      })
+    ])
+  } catch {
+    return false
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export class ScheduleNotifier {
   private prefs: SchedulerPreferences = defaultSchedulerPreferences()
   private timer: ReturnType<typeof setInterval> | null = null
@@ -163,13 +189,16 @@ export class ScheduleNotifier {
   private dirty = false
   private started = false
   private inFlight = false
+  private inFlightGen = -1
   private pendingRefresh = false
+  private activeAbort: AbortController | null = null
   private runGen = 0
   private lastWall: number | null = null
   private lastMono: number | null = null
   private readonly timeZone: string
   private readonly nowFn: () => number
   private readonly perfNowFn: () => number
+  private readonly osNotifyTimeoutMs: number
 
   constructor(options: ScheduleNotifierOptions = {}) {
     const tz = options.timeZone !== undefined ? options.timeZone : hostTimeZone()
@@ -178,6 +207,7 @@ export class ScheduleNotifier {
     this.perfNowFn =
       options.perfNow ??
       (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()))
+    this.osNotifyTimeoutMs = options.osNotifyTimeoutMs ?? OS_NOTIFY_TIMEOUT_MS
   }
 
   applyPreferences(prefs: SchedulerPreferences): void {
@@ -202,6 +232,8 @@ export class ScheduleNotifier {
     this.started = false
     this.pendingRefresh = false
     this.runGen += 1
+    this.activeAbort?.abort()
+    this.activeAbort = null
   }
 
   refresh(): void {
@@ -210,18 +242,28 @@ export class ScheduleNotifier {
   }
 
   fireTest(): void {
-    void this.emit('Test notification', 'Scheduler notifications are working.', null, this.runGen)
+    void this.emit('Test notification', 'Scheduler notifications are working.', null, this.runGen, true)
   }
 
   private scheduleRun(): void {
-    if (this.inFlight) {
+    // Only coalesce against an active run of the *current* generation.
+    // If stop()+start() happened while an old request was unwinding, start the
+    // new generation's sweep immediately so the restart never loses its refresh.
+    if (this.inFlight && this.inFlightGen === this.runGen) {
       this.pendingRefresh = true
       return
     }
-    this.inFlight = true
     const gen = this.runGen
-    void this.run(gen).finally(() => {
+    const controller = new AbortController()
+    this.activeAbort = controller
+    this.inFlight = true
+    this.inFlightGen = gen
+    void this.run(gen, controller.signal).finally(() => {
+      if (this.inFlightGen !== gen) return
       this.inFlight = false
+      if (this.activeAbort === controller) {
+        this.activeAbort = null
+      }
       if (this.started && this.pendingRefresh && gen === this.runGen) {
         this.pendingRefresh = false
         this.scheduleRun()
@@ -231,11 +273,14 @@ export class ScheduleNotifier {
     })
   }
 
+  /**
+   * Computes the sweep window purely from the last *successful* checkpoint.
+   * Does not advance `lastWall`/`lastMono` until the sweep succeeds so a failed
+   * network fetch during sleep recovery never loses the widened window.
+   */
   private computeSweepWindowMs(nowWall: number, nowMono: number): number {
     const prevWall = this.lastWall
     const prevMono = this.lastMono
-    this.lastWall = nowWall
-    this.lastMono = nowMono
     if (prevWall === null || prevMono === null) return MISSED_WINDOW_MS
 
     const wallDelta = nowWall - prevWall
@@ -253,7 +298,7 @@ export class ScheduleNotifier {
     return MISSED_WINDOW_MS
   }
 
-  private async run(gen: number): Promise<void> {
+  private async run(gen: number, signal: AbortSignal): Promise<void> {
     const nowWall = this.nowFn()
     const nowMono = this.perfNowFn()
     const sweepWindowMs = this.computeSweepWindowMs(nowWall, nowMono)
@@ -261,20 +306,20 @@ export class ScheduleNotifier {
     let entries: ScheduleEntry[] = []
     let reminders: Reminder[] = []
     try {
-      const [e, r] = await Promise.all([listEntries(), listReminders()])
+      const [e, r] = await Promise.all([listEntries(signal), listReminders(signal)])
       entries = e
       reminders = r
     } catch {
       return
     }
-    if (!this.started || gen !== this.runGen) return
+    if (signal.aborted || !this.started || gen !== this.runGen) return
 
     const moments = computeMoments(entries, reminders, nowWall, this.timeZone)
     const quiet = isWithinQuietHours(nowWall, this.prefs.quietStart, this.prefs.quietEnd, this.timeZone)
     const failedOsThisTick = new Set<string>()
 
     for (const m of moments) {
-      if (!this.started || gen !== this.runGen) return
+      if (signal.aborted || !this.started || gen !== this.runGen) return
       if (m.whenMs > nowWall) continue
       if (m.whenMs < nowWall - sweepWindowMs) continue
       if (this.fired.has(m.key)) continue
@@ -282,8 +327,8 @@ export class ScheduleNotifier {
       if (!this.prefs.inAppEnabled && !this.prefs.browserEnabled) continue
       if (failedOsThisTick.has(m.key)) continue
 
-      const accepted = await this.emit(m.title, m.body, m.linkedPageId, gen)
-      if (!this.started || gen !== this.runGen) return
+      const accepted = await this.emit(m.title, m.body, m.linkedPageId, gen, false)
+      if (signal.aborted || !this.started || gen !== this.runGen) return
 
       if (accepted) {
         this.fired.set(m.key, this.nowFn())
@@ -293,6 +338,9 @@ export class ScheduleNotifier {
       }
     }
 
+    // Commit the successful-sweep checkpoint only after the full sweep succeeds.
+    this.lastWall = nowWall
+    this.lastMono = nowMono
     this.persistFired(nowWall)
   }
 
@@ -300,10 +348,11 @@ export class ScheduleNotifier {
     title: string,
     body: string,
     _linkedPageId: string | null,
-    gen: number
+    gen: number,
+    isTest: boolean
   ): Promise<boolean> {
-    if (!this.started && title !== 'Test notification') return false
-    if (gen !== this.runGen) return false
+    const shouldDispatch = isTest ? () => true : () => this.started && gen === this.runGen
+    if (!shouldDispatch()) return false
 
     const inApp = this.prefs.inAppEnabled
     const os = this.prefs.browserEnabled
@@ -315,18 +364,14 @@ export class ScheduleNotifier {
         message: body || undefined,
         autoClose: 8000
       })
-      if (os && gen === this.runGen) {
-        void showOsNotification(title, body || undefined).catch(() => false)
+      if (os && shouldDispatch()) {
+        void boundedOsNotify(title, body || undefined, shouldDispatch, this.osNotifyTimeoutMs)
       }
       return true
     }
 
-    // OS-only: record occurrence only when the request is accepted.
-    try {
-      return await showOsNotification(title, body || undefined)
-    } catch {
-      return false
-    }
+    // OS-only: bounded wait, record occurrence only when accepted.
+    return boundedOsNotify(title, body || undefined, shouldDispatch, this.osNotifyTimeoutMs)
   }
 
   private loadFired(): void {
@@ -353,9 +398,10 @@ export class ScheduleNotifier {
         }
         records = env.data.fired
         if (env.data.lastWall !== undefined && this.lastWall !== null) {
-          // Carry forward persisted lastWall only when earlier than current wall clock
-          // so restart catch-up can detect sleep/downtime without widening on rollback.
-          if (env.data.lastWall < this.lastWall) {
+          // Only adopt a persisted clock checkpoint if it is not in the future
+          // and is fresh within MAX_FORWARD_SWEEP_MS (ignore stale checkpoints).
+          const age = this.lastWall - env.data.lastWall
+          if (age >= 0 && age <= MAX_FORWARD_SWEEP_MS) {
             this.lastWall = env.data.lastWall
           }
         }

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from 'bun:
 import { notifications } from '@mantine/notifications'
 import type { ScheduleEntry } from '../src/shared/contracts/schedule.js'
 import { parseTime } from '../src/web/features/workspace/scheduler-preferences.js'
+import * as osNotify from '../src/web/services/os-notify.js'
 import {
   addElapsedMinutes,
   isWithinQuietHours,
@@ -24,8 +25,9 @@ const T0 = new Date(2026, 0, 15, 10, 0, 0).getTime()
 const storageData = new Map<string, string>()
 let setItemCalls = 0
 let currentEntries: ScheduleEntry[] = []
-let fetchHandler: ((url: string) => Promise<Response>) | null = null
+let fetchHandler: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
 let showSpy: ReturnType<typeof jest.spyOn>
+let osNotifySpy: ReturnType<typeof jest.spyOn>
 
 function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
   return {
@@ -101,9 +103,9 @@ beforeAll(async () => {
     configurable: true
   })
 
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : String(input)
-    if (fetchHandler) return fetchHandler(url)
+    if (fetchHandler) return fetchHandler(url, init)
     if (url.includes('/api/schedule/entries')) {
       return new Response(JSON.stringify({ entries: currentEntries }), {
         status: 200,
@@ -120,6 +122,7 @@ beforeAll(async () => {
   }) as typeof fetch
 
   showSpy = jest.spyOn(notifications, 'show').mockImplementation(() => '')
+  osNotifySpy = jest.spyOn(osNotify, 'showOsNotification').mockImplementation(async () => false)
   notifierModule = await import('../src/web/services/schedule-notifier.js')
 })
 
@@ -130,6 +133,8 @@ afterEach(() => {
   currentEntries = [makeEntry()]
   fetchHandler = null
   showSpy.mockClear()
+  osNotifySpy.mockClear()
+  osNotifySpy.mockImplementation(async () => false)
 })
 
 afterAll(() => {
@@ -396,5 +401,207 @@ describe('ScheduleNotifier fired ledger & resilience', () => {
     expect(storedRecords()).toEqual([{ key: 'entry-sleep:2026-01-15:0', at: savedAt }])
 
     notifier.stop()
+  })
+
+  it('bounds stalled OS permission/notification requests so future ticks are never blocked', async () => {
+    currentEntries = [makeEntry({ id: 'entry-os', date: '2026-01-15', startTime: '09:00' })]
+    // First attempt stalls forever; second attempt resolves true.
+    let callCount = 0
+    osNotifySpy.mockImplementation(async () => {
+      callCount += 1
+      if (callCount === 1) return new Promise<boolean>(() => {})
+      return true
+    })
+
+    const notifier = new notifierModule.ScheduleNotifier({
+      timeZone: 'UTC',
+      now: () => Date.UTC(2026, 0, 15, 9, 30),
+      perfNow: () => 1_000,
+      osNotifyTimeoutMs: 25
+    })
+    notifier.applyPreferences({
+      inAppEnabled: false,
+      browserEnabled: true,
+      quietStart: null,
+      quietEnd: null
+    })
+
+    notifier.start()
+    await new Promise((r) => setTimeout(r, 60))
+    await flushTicks()
+    expect(callCount).toBe(1)
+    expect(storedRecords()).toEqual([])
+
+    // Scheduler must not be stuck: next refresh runs and records the accepted occurrence.
+    notifier.refresh()
+    await flushTicks()
+    expect(callCount).toBe(2)
+    expect(storedRecords()).toHaveLength(1)
+    notifier.stop()
+  })
+
+  it('preserves widened sleep-recovery window when a network fetch fails during wake', async () => {
+    let wall = Date.UTC(2026, 0, 15, 10, 0)
+    let mono = 1_000
+    let failNext = false
+    currentEntries = [makeEntry({ id: 'entry-wake', date: '2026-01-15', startTime: '11:00' })]
+
+    fetchHandler = (url) => {
+      if (failNext) return Promise.reject(new Error('network offline'))
+      if (url.includes('/api/schedule/entries')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ entries: currentEntries }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ reminders: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    }
+
+    const notifier = makeNotifier({
+      timeZone: 'UTC',
+      now: () => wall,
+      perfNow: () => mono
+    })
+    jest.useFakeTimers()
+    notifier.start()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+
+    // Wake after +6 h sleep while network is still down.
+    wall += 6 * 3_600_000
+    mono += 1_000
+    failNext = true
+    notifier.refresh()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(0)
+
+    // Network recovers 30 s later: checkpoint must not have advanced, so 11:00 UTC still fires.
+    wall += 30_000
+    mono += 30_000
+    failNext = false
+    notifier.refresh()
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    expect(storedRecords()).toEqual([{ key: 'entry-wake:2026-01-15:0', at: wall }])
+    notifier.stop()
+  })
+
+  it('aborts active fetch on stop() and runs immediately on restart without losing the refresh', async () => {
+    let fetchCount = 0
+    let firstSignal: AbortSignal | undefined
+    let resolveFirst!: (res: Response) => void
+    fetchHandler = (url, init) => {
+      if (url.includes('/api/schedule/entries')) {
+        fetchCount += 1
+        if (fetchCount === 1) {
+          firstSignal = init?.signal ?? undefined
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ entries: [makeEntry()] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          })
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ reminders: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    }
+
+    jest.useFakeTimers()
+    jest.setSystemTime(T0)
+    const notifier = makeNotifier()
+    notifier.start()
+    expect(fetchCount).toBe(1)
+
+    // Stop and immediately restart while the first fetch is still in flight.
+    notifier.stop()
+    expect(firstSignal?.aborted).toBe(true)
+    notifier.start()
+    await flushTicks()
+
+    // Restart must have triggered its own immediate fetch and fired once.
+    expect(fetchCount).toBe(2)
+    expect(showSpy).toHaveBeenCalledTimes(1)
+
+    // Late resolution of the cancelled first request must be ignored.
+    resolveFirst(
+      new Response(JSON.stringify({ entries: [makeEntry()] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    )
+    await flushTicks()
+    expect(showSpy).toHaveBeenCalledTimes(1)
+    notifier.stop()
+  })
+
+  it('ignores a stale persisted lastWall checkpoint on restart (no outdated reminder burst)', async () => {
+    const nowWall = Date.UTC(2026, 0, 15, 18, 0)
+    const staleLastWall = nowWall - 3 * 24 * 60 * 60 * 1000 // 3 days old (> 24 h cap)
+    storageData.set(
+      FIRED_KEY,
+      JSON.stringify({ version: 1, lastWall: staleLastWall, fired: [] })
+    )
+    // Entry was due 10 h ago (outside 2 h standard window, inside 24 h widened window).
+    currentEntries = [makeEntry({ id: 'entry-old', date: '2026-01-15', startTime: '08:00' })]
+
+    const notifier = makeNotifier({
+      timeZone: 'UTC',
+      now: () => nowWall,
+      perfNow: () => 1_000
+    })
+    jest.useFakeTimers()
+    notifier.start()
+    await flushTicks()
+
+    expect(showSpy).toHaveBeenCalledTimes(0)
+    expect(setItemCalls).toBe(0)
+    notifier.stop()
+  })
+
+  it('passes a live generation guard to OS dispatch so stop() cancels late native emission', async () => {
+    let capturedGuard: (() => boolean) | undefined
+    osNotifySpy.mockImplementation(
+      async (_title: string, _body?: string, shouldDispatch?: () => boolean) => {
+        capturedGuard = shouldDispatch
+        return new Promise<boolean>(() => {})
+      }
+    )
+
+    currentEntries = [makeEntry({ id: 'entry-gen', date: '2026-01-15', startTime: '09:00' })]
+    const notifier = new notifierModule.ScheduleNotifier({
+      timeZone: 'UTC',
+      now: () => Date.UTC(2026, 0, 15, 9, 30),
+      perfNow: () => 1_000,
+      osNotifyTimeoutMs: 500
+    })
+    notifier.applyPreferences({
+      inAppEnabled: false,
+      browserEnabled: true,
+      quietStart: null,
+      quietEnd: null
+    })
+
+    notifier.start()
+    await flushTicks()
+    expect(capturedGuard?.()).toBe(true)
+
+    notifier.stop()
+    expect(capturedGuard?.()).toBe(false)
+    expect(storedRecords()).toEqual([])
   })
 })
