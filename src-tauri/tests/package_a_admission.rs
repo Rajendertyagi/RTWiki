@@ -508,7 +508,6 @@ async fn locked_db_port_probe_fails_closed_while_known_port_health_detects_insta
   }
   let _ = std::fs::remove_file(format!("{}-wal", paths.database_path.display()));
   let _ = std::fs::remove_file(format!("{}-shm", paths.database_path.display()));
-  let db_before = sha256_file(&paths.database_path);
 
   // Start Instance 1 on the configured non-default port (it now owns `rtwiki.sqlite`).
   let first = match start_backend(&paths, test_options(8080, true))
@@ -519,6 +518,26 @@ async fn locked_db_port_probe_fails_closed_while_known_port_health_detects_insta
     BackendStart::ExistingInstance { url } => panic!("unexpected existing instance {url}"),
   };
   assert_eq!(first.current_port(), configured_port);
+
+  // Capture DB and sidecar state AFTER Instance 1 starts (immediately before
+  // the refused second startup attempt) so legitimate Instance 1 init writes
+  // are excluded from the non-mutation assertion (C01).
+  let sidecar_paths = [
+    paths.database_path.clone(),
+    Path::new(&format!("{}-wal", paths.database_path.display())).to_path_buf(),
+    Path::new(&format!("{}-shm", paths.database_path.display())).to_path_buf(),
+    Path::new(&format!("{}-journal", paths.database_path.display())).to_path_buf(),
+  ];
+  let snapshot_state = || -> Vec<(String, Option<String>)> {
+    sidecar_paths
+      .iter()
+      .map(|p| {
+        let hash = p.exists().then(|| sha256_file(p));
+        (p.display().to_string(), hash)
+      })
+      .collect()
+  };
+  let state_before = snapshot_state();
 
   // 1. DB-based port resolution (`resolve_port_from_db = true`) must fail closed.
   let locked_err = match start_backend(&paths, test_options(8080, true)).await {
@@ -531,9 +550,9 @@ async fn locked_db_port_probe_fails_closed_while_known_port_health_detects_insta
     locked_err.error
   );
   assert_eq!(
-    sha256_file(&paths.database_path),
-    db_before,
-    "failed port probe must not mutate the locked database"
+    snapshot_state(),
+    state_before,
+    "failed port probe must not mutate the locked database or any sidecar (-wal/-shm/-journal)"
   );
 
   // 2. Known-port `/health` discovery (`resolve_port_from_db = false`) still works.
