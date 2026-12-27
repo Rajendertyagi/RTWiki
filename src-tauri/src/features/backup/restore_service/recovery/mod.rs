@@ -18,13 +18,13 @@ use super::ledger::{
   inspect_control_ledger_offline, ControlLedger, ControlLedgerRead, ControlLedgerSnapshot,
   LedgerStage, ManifestEntry, RestoreOperationRecord,
 };
-use super::verify::prove_database;
+use super::native::restore_into_destination_file;
+use super::types::with_suffix;
+use super::verify::{prove_database, prove_database_connection};
 use crate::core::config::DATABASE_FILENAME;
+use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::core::logging::Logger;
-use manifest::{
-  current_live_manifest, manifest_complete, preserve_live_path_files, quarantine_files,
-  restore_snapshot_into, verify_manifest,
-};
+use manifest::{current_live_manifest, ensure_quarantined_and_verified, preserve_live_path_files};
 use std::path::{Path, PathBuf};
 
 /// The complete set of files SQLite associates with the live database: the
@@ -33,7 +33,8 @@ use std::path::{Path, PathBuf};
 /// documents that a database and its hot journal must stay together for
 /// automatic crash recovery, so quarantine planning and live-path preservation
 /// both use this one set and the files always move together.
-const LIVE_DATABASE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+pub(in crate::features::backup::restore_service) const LIVE_DATABASE_SUFFIXES: [&str; 4] =
+  ["", "-wal", "-shm", "-journal"];
 
 /// Subdirectory of the recovery quarantine that preserves live-path files
 /// found after the quarantine was verified (the destination of an interrupted
@@ -210,8 +211,33 @@ pub fn recover_recorded_database(
   let plan = recorded_recovery_for(data_dir, operation_id)?;
   let ledger = ControlLedger::open_existing(data_dir)?;
   let preserved = data_dir.join(&plan.preserved_filename);
-  // 1. Verify exact recorded identity (filename, byte size, SHA-256) and full
-  //    database proof before moving or restoring anything (C2).
+  // 1. Refuse unrecorded sidecars beside the recorded single-file snapshot,
+  //    verify exact recorded identity (filename, byte size, SHA-256), and open
+  //    the preserved snapshot ONCE through the unified non-mutating inspector.
+  //    The same `InspectConnection` guard proves integrity/generation and
+  //    drives the native Backup API copy below (no second open or copy).
+  for suffix in LIVE_DATABASE_SUFFIXES
+    .iter()
+    .copied()
+    .filter(|s| !s.is_empty())
+  {
+    let sidecar = with_suffix(&preserved, suffix);
+    match sidecar.try_exists() {
+      Ok(true) => {
+        return Err(format!(
+          "the recorded preserved database {} has an unrecorded {suffix} sidecar; refusing to trust or recover from it",
+          plan.preserved_filename
+        ));
+      }
+      Ok(false) => {}
+      Err(err) => {
+        return Err(format!(
+          "the recorded preserved database {} sidecar ({suffix}) cannot be checked ({err}); nothing was changed",
+          plan.preserved_filename
+        ));
+      }
+    }
+  }
   let (actual_size, actual_sha256) =
     super::file_ops::file_size_and_sha256(&preserved).map_err(|err| {
       format!("the recorded preserved database cannot be read ({err}); nothing was changed")
@@ -222,7 +248,29 @@ pub fn recover_recorded_database(
       plan.preserved_filename
     ));
   }
-  prove_database(&preserved, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
+  let preserved_insp = match open_for_inspection(&preserved) {
+    InspectOpen::Ready(insp) => insp,
+    InspectOpen::Missing => {
+      return Err("the recorded preserved database is missing; nothing was changed".to_string());
+    }
+    InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => {
+      return Err(
+        "the recorded preserved database did not verify (NotADatabase); nothing was changed"
+          .to_string(),
+      );
+    }
+    InspectOpen::IoOrLockError(detail) => {
+      return Err(format!(
+        "the recorded preserved database cannot be opened ({detail}); nothing was changed"
+      ));
+    }
+  };
+  prove_database_connection(
+    preserved_insp.conn(),
+    &[plan.expected_generation.as_str()],
+    logger,
+  )
+  .map_err(|detail| {
     format!("the recorded preserved database did not verify ({detail}); nothing was changed")
   })?;
 
@@ -252,25 +300,29 @@ pub fn recover_recorded_database(
   std::fs::create_dir_all(&quarantine)
     .map_err(|err| format!("the recovery quarantine cannot be created: {err}"))?;
 
-  // 3/4. File by file, resuming: a file already in the quarantine with its
-  // recorded identity is kept, a missing one is moved, and an unexpected extra
-  // file is always refused by `verify_manifest` (even on resume).
-  if !manifest_complete(&quarantine, &manifest)? {
-    quarantine_files(data_dir, &quarantine, &manifest)?;
-  }
-  verify_manifest(&quarantine, &manifest)?;
+  // 3/4. File by file, resuming: each quarantined file is verified once (no
+  // duplicate hash pass on resume), missing files are moved after identity
+  // verification, and unexpected extra files in the quarantine are refused.
+  ensure_quarantined_and_verified(data_dir, &quarantine, &manifest)?;
 
-  // 5. Now that `verify_manifest` proved the original live files are safely
-  //    quarantined, enter the distinct recovery phase and preserve every file
-  //    still at the live path (an interrupted attempt's destination) into the
-  //    quarantine's `live-path` subdirectory. A phase marker alone never
-  //    authorizes deletion: these files are moved with a recorded identity,
-  //    never removed, so the Backup API copy runs over an empty destination and
-  //    stays idempotent across crashes. Never skip restoration based on an
-  //    existing file that merely happens to carry generation O (H2).
+  // 5. Now that `ensure_quarantined_and_verified` proved the original live
+  //    files are safely quarantined, enter the distinct recovery phase and
+  //    preserve every file still at the live path (an interrupted attempt's
+  //    destination) into the quarantine's `live-path` subdirectory. A phase
+  //    marker alone never authorizes deletion: these files are moved with a
+  //    recorded identity, never removed, so the Backup API copy runs over an
+  //    empty destination and stays idempotent across crashes. Never skip
+  //    restoration based on an existing file that merely happens to carry
+  //    generation O (H2).
   let live = data_dir.join(DATABASE_FILENAME);
   preserve_live_path_files(&ledger, &plan.operation_id, data_dir, &quarantine)?;
-  restore_snapshot_into(&preserved, &live)?;
+  restore_into_destination_file(
+    preserved_insp.conn(),
+    &live,
+    std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),
+    "the recovery destination",
+  )?;
+  drop(preserved_insp);
   prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
     format!("the recovered database did not verify ({detail}); the recovery record is kept")
   })?;

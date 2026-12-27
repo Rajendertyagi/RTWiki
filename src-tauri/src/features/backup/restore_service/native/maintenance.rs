@@ -10,10 +10,10 @@ use super::backup_io::{
 };
 use super::leased_step;
 use super::NativeRestoreOutcome;
+use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::core::db::DbWorker;
 use crate::core::logging::SharedLogger;
 use crate::features::backup::BackupGuard;
-use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,10 +148,29 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
     if let Err(detail) = note_stage(&ledger, &operation_id, LedgerStage::Restoring, &now) {
       break 'phase MaintenanceOutcome::VerifyFailed { detail };
     }
-    let staged_source = match Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_ONLY)
-    {
-      Ok(conn) => conn,
-      Err(err) => {
+    let staged_source = match open_for_inspection(&staged) {
+      InspectOpen::Ready(insp) => insp,
+      InspectOpen::Missing => {
+        break 'phase MaintenanceOutcome::CopyRefused {
+          detail: "the staged candidate is missing".to_string(),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
+        }
+      }
+      InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => {
+        break 'phase MaintenanceOutcome::CopyRefused {
+          detail: "the staged candidate is not a valid SQLite database".to_string(),
+          original_proven: prove_original_connection(
+            maintenance.connection(),
+            &original,
+            logger.as_ref(),
+          ),
+        }
+      }
+      InspectOpen::IoOrLockError(err) => {
         break 'phase MaintenanceOutcome::CopyRefused {
           detail: format!("the staged candidate cannot be opened: {err}"),
           original_proven: prove_original_connection(
@@ -162,7 +181,11 @@ pub(super) fn run_maintenance(inputs: MaintenanceInputs) -> MaintenanceOutcome {
         }
       }
     };
-    let copy = run_backup(&staged_source, maintenance.connection_mut(), retry_budget);
+    let copy = run_backup(
+      staged_source.conn(),
+      maintenance.connection_mut(),
+      retry_budget,
+    );
     match copy {
       Ok(BackupStepOutcome::Done) => {}
       Ok(BackupStepOutcome::BusyExhausted) => {

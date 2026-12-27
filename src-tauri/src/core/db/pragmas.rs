@@ -111,7 +111,7 @@ pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
 
 /// Reads back the connection pragmas and describes every mismatch as
 /// `pragma expected X, got Y` (no user content). Empty when all applied.
-fn readback_mismatches(conn: &Connection) -> Vec<String> {
+pub(crate) fn readback_mismatches(conn: &Connection) -> Vec<String> {
   CONNECTION_PRAGMAS
     .iter()
     .filter_map(|(name, expected)| {

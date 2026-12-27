@@ -239,6 +239,49 @@ async fn a_hot_journal_at_quarantine_time_moves_with_its_database() {
   );
 }
 
+#[tokio::test]
+async fn recovery_refuses_unrecorded_sidecar_beside_preserved_snapshot() {
+  for suffix in ["-wal", "-shm", "-journal"] {
+    let dir = TempDir::new(&format!(
+      "preserved-sidecar{}",
+      suffix.trim_start_matches('-')
+    ));
+    let preserved = dir.path().join("rtwiki.pre-restore-recorded.sqlite");
+    make_preserved(dir.path(), "Recorded", "generation-recorded", &preserved).await;
+
+    let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+    ledger
+      .record_accepted(&unresolved_record(
+        &preserved,
+        "generation-recorded",
+        "generation-restored",
+      ))
+      .expect("record");
+
+    let sidecar = with_suffix(&preserved, suffix);
+    let sentinel = b"unrecorded sidecar bytes";
+    std::fs::write(&sidecar, sentinel).expect("write sidecar");
+    let preserved_before = std::fs::read(&preserved).expect("read preserved before");
+
+    let err = recover_recorded_database(dir.path(), OPERATION_ID, console().as_ref())
+      .expect_err("unrecorded sidecar beside preserved snapshot must be refused");
+    assert!(
+      err.contains(suffix),
+      "expected suffix {suffix} in refusal error, got: {err}"
+    );
+    assert_eq!(
+      std::fs::read(&preserved).expect("read preserved after"),
+      preserved_before,
+      "preserved snapshot must stay untouched"
+    );
+    assert_eq!(
+      std::fs::read(&sidecar).expect("read sidecar after"),
+      sentinel,
+      "unrecorded sidecar must stay untouched"
+    );
+  }
+}
+
 /// Two unresolved operations with recovery evidence are ambiguous: the
 /// selection refuses instead of ordering them, and the dialog therefore has
 /// no operation to offer. An exact operation id (which only startup can

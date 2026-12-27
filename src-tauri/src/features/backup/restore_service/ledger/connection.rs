@@ -151,25 +151,6 @@ const fn col(
   }
 }
 
-/// Complete column metadata of schema version 2, validated before in-place upgrade.
-pub(super) const V2_COLUMNS: [ExpectedColumn; 15] = [
-  col("operation_id", "TEXT", false, 1),
-  col("stage", "TEXT", true, 0),
-  col("original_generation", "TEXT", true, 0),
-  col("restored_generation", "TEXT", true, 0),
-  col("candidate_filename", "TEXT", false, 0),
-  col("preserved_filename", "TEXT", false, 0),
-  col("preserved_sha256", "TEXT", false, 0),
-  col("preserved_size", "INTEGER", false, 0),
-  col("quarantine_filename", "TEXT", false, 0),
-  col("manifest", "TEXT", false, 0),
-  col("detail", "TEXT", false, 0),
-  col("created_at", "TEXT", true, 0),
-  col("updated_at", "TEXT", true, 0),
-  col("phase", "TEXT", true, 0),
-  col("recovery_manifest", "TEXT", false, 0),
-];
-
 /// Complete column metadata of schema version 3.
 pub(super) const V3_COLUMNS: [ExpectedColumn; 16] = [
   col("operation_id", "TEXT", false, 1),
@@ -346,15 +327,6 @@ pub(super) fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Restore
   row_to_record_with_planned(row, planned)
 }
 
-fn row_to_record_v2(row: &rusqlite::Row<'_>) -> rusqlite::Result<RestoreOperationRecord> {
-  row_to_record_with_planned(row, None)
-}
-
-pub(super) const SELECT_COLUMNS_V2: &str =
-  "operation_id, stage, original_generation, restored_generation, \
-   candidate_filename, preserved_filename, preserved_sha256, preserved_size, \
-   quarantine_filename, manifest, detail, created_at, updated_at, phase, recovery_manifest";
-
 pub(super) const SELECT_COLUMNS: &str =
   "operation_id, stage, original_generation, restored_generation, \
    candidate_filename, preserved_filename, preserved_sha256, preserved_size, \
@@ -366,17 +338,6 @@ pub(super) fn read_operations(conn: &Connection) -> rusqlite::Result<Vec<Restore
   let sql = format!("SELECT {SELECT_COLUMNS} FROM restore_operations ORDER BY rowid DESC");
   let mut stmt = conn.prepare(&sql)?;
   let mapped = stmt.query_map([], row_to_record)?;
-  mapped.collect()
-}
-
-/// Reads every retained v2 operation (before migration or read-only inspection),
-/// newest first.
-pub(super) fn read_operations_v2(
-  conn: &Connection,
-) -> rusqlite::Result<Vec<RestoreOperationRecord>> {
-  let sql = format!("SELECT {SELECT_COLUMNS_V2} FROM restore_operations ORDER BY rowid DESC");
-  let mut stmt = conn.prepare(&sql)?;
-  let mapped = stmt.query_map([], row_to_record_v2)?;
   mapped.collect()
 }
 

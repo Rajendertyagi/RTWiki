@@ -1,10 +1,31 @@
 use super::super::ledger::{ControlLedger, ManifestEntry};
-use super::super::native::restore_into_destination_file;
 use super::super::types::with_suffix;
 use super::{timestamp, LIVE_DATABASE_SUFFIXES, LIVE_PATH_QUARANTINE_SUBDIR};
 use crate::core::config::DATABASE_FILENAME;
-use rusqlite::{Connection, OpenFlags};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+/// Checks whether `path` is a regular file, distinguishing a genuinely absent
+/// entry (`Ok(false)`) from permission/I/O errors (`Err`).
+fn is_existing_file(path: &Path) -> Result<bool, String> {
+  match std::fs::metadata(path) {
+    Ok(meta) => Ok(meta.is_file()),
+    Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+    Err(err) => Err(format!("{} cannot be inspected: {err}", path.display())),
+  }
+}
+
+/// Lists every entry path inside `directory`, propagating directory-entry errors
+/// instead of silently skipping unreadable entries.
+fn read_dir_entries(directory: &Path, label: &str) -> Result<Vec<std::fs::DirEntry>, String> {
+  let reader =
+    std::fs::read_dir(directory).map_err(|err| format!("{label} cannot be listed: {err}"))?;
+  let mut out = Vec::new();
+  for entry in reader {
+    out.push(entry.map_err(|err| format!("{label} entry cannot be read: {err}"))?);
+  }
+  Ok(out)
+}
 
 /// The manifest of the files that would be quarantined now: every existing
 /// live database file with its exact identity. The complete associated set
@@ -12,12 +33,14 @@ use std::path::{Path, PathBuf};
 /// journal always moves into the quarantine together with its database.
 pub(super) fn current_live_manifest(data_dir: &Path) -> Result<Vec<ManifestEntry>, String> {
   let live = data_dir.join(DATABASE_FILENAME);
-  file_manifest(
-    LIVE_DATABASE_SUFFIXES
-      .iter()
-      .map(|suffix| with_suffix(&live, suffix))
-      .filter(|path| path.is_file()),
-  )
+  let mut existing = Vec::new();
+  for suffix in LIVE_DATABASE_SUFFIXES {
+    let path = with_suffix(&live, suffix);
+    if is_existing_file(&path)? {
+      existing.push(path);
+    }
+  }
+  file_manifest(existing)
 }
 
 /// The exact identity (bare name, size, SHA-256) of each given file.
@@ -41,18 +64,29 @@ fn file_manifest(files: impl IntoIterator<Item = PathBuf>) -> Result<Vec<Manifes
 /// A name in `directory` that does not exist yet: the source's name, then
 /// `name.1`, `name.2`, ... so a second leftover generation never overwrites the
 /// first preserved one.
-fn unique_preserved_name(directory: &Path, source: &Path) -> String {
+fn unique_preserved_name(directory: &Path, source: &Path) -> Result<String, String> {
   let base = source
     .file_name()
     .map(|name| name.to_string_lossy().into_owned())
     .unwrap_or_default();
   let mut name = base.clone();
   let mut counter = 1;
-  while directory.join(&name).exists() {
-    name = format!("{base}.{counter}");
-    counter += 1;
+  loop {
+    let candidate = directory.join(&name);
+    match candidate.try_exists() {
+      Ok(true) => {
+        name = format!("{base}.{counter}");
+        counter += 1;
+      }
+      Ok(false) => return Ok(name),
+      Err(err) => {
+        return Err(format!(
+          "{} cannot be inspected: {err}",
+          candidate.display()
+        ));
+      }
+    }
   }
-  name
 }
 
 /// Preserves every file left at the live path into `quarantine/live-path`,
@@ -75,16 +109,23 @@ pub(super) fn preserve_live_path_files(
   // it on the next open.
   for suffix in LIVE_DATABASE_SUFFIXES {
     let source = with_suffix(&live, suffix);
-    if !source.exists() {
-      continue;
-    }
-    if !source.is_file() {
+    let meta = match std::fs::metadata(&source) {
+      Ok(meta) => meta,
+      Err(err) if err.kind() == ErrorKind::NotFound => continue,
+      Err(err) => {
+        return Err(format!(
+          "the live-path entry {} cannot be inspected ({err}); nothing was deleted",
+          source.display()
+        ));
+      }
+    };
+    if !meta.is_file() {
       return Err(format!(
         "the live-path entry {} is not a file; refusing to recover over it (nothing was deleted)",
         source.display()
       ));
     }
-    let name = unique_preserved_name(&subdir, &source);
+    let name = unique_preserved_name(&subdir, &source)?;
     std::fs::rename(&source, subdir.join(&name)).map_err(|err| {
       format!(
         "the live-path file {} could not be preserved into the quarantine ({err}); nothing was deleted",
@@ -92,12 +133,8 @@ pub(super) fn preserve_live_path_files(
       )
     })?;
   }
-  let entries = file_manifest(
-    std::fs::read_dir(&subdir)
-      .map_err(|err| format!("the recovery live-path quarantine cannot be listed: {err}"))?
-      .flatten()
-      .map(|entry| entry.path()),
-  )?;
+  let dir_entries = read_dir_entries(&subdir, "the recovery live-path quarantine")?;
+  let entries = file_manifest(dir_entries.into_iter().map(|entry| entry.path()))?;
   let recorded = ledger
     .record_recovery(operation_id, &entries, &timestamp())
     .map_err(|err| err.0)?;
@@ -126,10 +163,7 @@ pub(super) fn verify_preserved_files(
     }
   }
   let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
-  for entry in std::fs::read_dir(directory)
-    .map_err(|err| format!("the recovery live-path quarantine cannot be listed: {err}"))?
-    .flatten()
-  {
+  for entry in read_dir_entries(directory, "the recovery live-path quarantine")? {
     let name = entry.file_name().to_string_lossy().into_owned();
     if !recorded.contains(&name.as_str()) {
       return Err(format!(
@@ -140,42 +174,31 @@ pub(super) fn verify_preserved_files(
   Ok(())
 }
 
-/// Whether every manifest file is already in `directory` with its recorded
-/// identity (an interrupted quarantine that completed its moves).
-pub(super) fn manifest_complete(
-  directory: &Path,
-  manifest: &[ManifestEntry],
-) -> Result<bool, String> {
-  for entry in manifest {
-    let path = directory.join(&entry.name);
-    if !path.is_file() {
-      return Ok(false);
-    }
-    let (size, sha256) = super::super::file_ops::file_size_and_sha256(&path)
-      .map_err(|err| format!("a quarantined file cannot be hashed: {err}"))?;
-    if size != entry.size || sha256 != entry.sha256 {
-      return Ok(false);
-    }
-  }
-  Ok(true)
-}
-
-/// Moves each manifest file from the data directory into the quarantine:
-/// already-present files are kept, missing ones are moved, and a source whose
-/// identity is not the recorded one is refused (never quarantine a different
-/// file). Extra files in the quarantine are refused.
-pub(super) fn quarantine_files(
+/// Ensures every recorded manifest file is present in `quarantine` with its
+/// recorded size and SHA-256 (hashing each file at most once per call) and
+/// that no unexpected extra files exist in `quarantine` (checked even on
+/// resume). Already-present files with mismatched identity are refused instead
+/// of overwritten.
+pub(super) fn ensure_quarantined_and_verified(
   data_dir: &Path,
   quarantine: &Path,
   manifest: &[ManifestEntry],
 ) -> Result<(), String> {
   for entry in manifest {
     let target = quarantine.join(&entry.name);
-    if target.is_file() {
+    if is_existing_file(&target)? {
+      let (size, sha256) = super::super::file_ops::file_size_and_sha256(&target)
+        .map_err(|err| format!("a quarantined file cannot be hashed: {err}"))?;
+      if size != entry.size || sha256 != entry.sha256 {
+        return Err(format!(
+          "the quarantine file {} does not match its recorded identity",
+          entry.name
+        ));
+      }
       continue;
     }
     let source = data_dir.join(&entry.name);
-    if !source.is_file() {
+    if !is_existing_file(&source)? {
       return Err(format!(
         "the recorded file {} is missing from both the data directory and the quarantine",
         entry.name
@@ -197,9 +220,7 @@ pub(super) fn quarantine_files(
     })?;
   }
   let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
-  let entries = std::fs::read_dir(quarantine)
-    .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
-  for entry in entries.flatten() {
+  for entry in read_dir_entries(quarantine, "the recovery quarantine")? {
     let name = entry.file_name().to_string_lossy().into_owned();
     // The live-path subdirectory is verified against its own recorded
     // manifest; it is never part of the quarantine manifest.
@@ -213,56 +234,4 @@ pub(super) fn quarantine_files(
     }
   }
   Ok(())
-}
-
-/// Every recorded file is present with its recorded size and hash, and no
-/// unexpected extra files exist in the quarantine directory (checked even when
-/// resuming an already-complete quarantine).
-pub(super) fn verify_manifest(directory: &Path, manifest: &[ManifestEntry]) -> Result<(), String> {
-  for entry in manifest {
-    let path = directory.join(&entry.name);
-    let (size, sha256) = super::super::file_ops::file_size_and_sha256(&path).map_err(|err| {
-      format!(
-        "the quarantine does not hold the recorded file {} ({err})",
-        entry.name
-      )
-    })?;
-    if size != entry.size || sha256 != entry.sha256 {
-      return Err(format!(
-        "the quarantine file {} does not match its recorded identity",
-        entry.name
-      ));
-    }
-  }
-  let recorded: Vec<&str> = manifest.iter().map(|entry| entry.name.as_str()).collect();
-  let entries = std::fs::read_dir(directory)
-    .map_err(|err| format!("the recovery quarantine cannot be listed: {err}"))?;
-  for entry in entries.flatten() {
-    let name = entry.file_name().to_string_lossy().into_owned();
-    // The live-path subdirectory is verified against its own recorded
-    // manifest; it is never part of the quarantine manifest.
-    if name == LIVE_PATH_QUARANTINE_SUBDIR {
-      continue;
-    }
-    if !recorded.contains(&name.as_str()) {
-      return Err(format!(
-        "the recovery quarantine holds an unexpected file ({name}) that is not in the recorded manifest"
-      ));
-    }
-  }
-  Ok(())
-}
-
-/// Restores `preserved` into `destination` through the Backup API. The
-/// destination is opened (or created) but never deleted: an interrupted
-/// attempt's file is overwritten transactionally.
-pub(super) fn restore_snapshot_into(preserved: &Path, destination: &Path) -> Result<(), String> {
-  let source = Connection::open_with_flags(preserved, OpenFlags::SQLITE_OPEN_READ_ONLY)
-    .map_err(|err| format!("the recorded database cannot be opened: {err}"))?;
-  restore_into_destination_file(
-    &source,
-    destination,
-    std::time::Duration::from_millis(crate::core::config::RESTORE_BACKUP_RETRY_BUDGET_MS),
-    "the recovery destination",
-  )
 }

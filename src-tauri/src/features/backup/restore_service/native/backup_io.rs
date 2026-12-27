@@ -1,4 +1,4 @@
-﻿use super::super::verify::{prove_database, prove_database_connection};
+use super::super::verify::{prove_database, prove_database_connection};
 use crate::core::config::{RESTORE_BACKUP_PAGES_PER_STEP, RESTORE_BACKUP_RETRY_DELAY_MS};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
@@ -86,6 +86,11 @@ pub(in crate::features::backup::restore_service) fn run_backup(
         }
         let remaining = deadline.saturating_duration_since(now);
         std::thread::sleep(remaining.min(Duration::from_millis(RESTORE_BACKUP_RETRY_DELAY_MS)));
+        if std::time::Instant::now() >= deadline {
+          // Check again immediately before retrying so a contention retry never
+          // starts past the retry budget.
+          return Ok(BackupStepOutcome::BusyExhausted);
+        }
       }
       // `More`, and any future non-terminal variant: keep stepping. Only
       // `Done` is success.
@@ -103,7 +108,7 @@ fn backup_into_connection(
   retry_budget: Duration,
   label: &str,
 ) -> Result<(), String> {
-  use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
+  use crate::core::db::pragmas::{readback_mismatches, BUSY_TIMEOUT_MS};
 
   // The guard restores the connection's previous timeout on every exit path,
   // including the `?`s below (a stepped timeout must never outlive its step).
@@ -114,10 +119,11 @@ fn backup_into_connection(
   restore
     .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
     .map_err(|err| format!("{label} settings failed: {err}"))?;
-  let synchronous = read_pragma(&restore, "synchronous");
-  if synchronous != Some(SYNCHRONOUS_FULL) {
+  let mismatches = readback_mismatches(&restore);
+  if !mismatches.is_empty() {
     return Err(format!(
-      "{label} did not take synchronous = FULL (got {synchronous:?})"
+      "{label} did not take required settings ({})",
+      mismatches.join("; ")
     ));
   }
   match run_backup(source, &mut restore, retry_budget) {
@@ -144,22 +150,35 @@ fn backup_into_connection(
 
 /// Copies `source` into a brand-new `destination` file using exclusive file
 /// creation (`OpenOptions::create_new(true)`), refusing to overwrite an
-/// existing file or pre-existing `-wal`/`-shm` sidecars. Used by Step 13 for
-/// new pre-restore preservation snapshots.
+/// existing file or pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`).
+/// Used by Step 13 for new pre-restore preservation snapshots.
 pub(in crate::features::backup::restore_service) fn backup_to_exclusive_new_file(
   source: &Connection,
   destination: &Path,
   retry_budget: Duration,
   label: &str,
 ) -> Result<(), String> {
+  use super::super::recovery::LIVE_DATABASE_SUFFIXES;
   use super::super::types::with_suffix;
 
-  for suffix in ["-wal", "-shm"] {
+  for suffix in LIVE_DATABASE_SUFFIXES
+    .iter()
+    .copied()
+    .filter(|s| !s.is_empty())
+  {
     let sidecar = with_suffix(destination, suffix);
-    if sidecar.exists() {
-      return Err(format!(
-        "{label} target already has a {suffix} sidecar; refusing to overwrite"
-      ));
+    match sidecar.try_exists() {
+      Ok(true) => {
+        return Err(format!(
+          "{label} target already has a {suffix} sidecar; refusing to overwrite"
+        ));
+      }
+      Ok(false) => {}
+      Err(err) => {
+        return Err(format!(
+          "{label} target sidecar {suffix} cannot be checked: {err}"
+        ));
+      }
     }
   }
   let file = std::fs::OpenOptions::new()
@@ -173,7 +192,7 @@ pub(in crate::features::backup::restore_service) fn backup_to_exclusive_new_file
     .map_err(|err| format!("{label} cannot be opened: {err}"))
     .and_then(|dest_conn| backup_into_connection(source, dest_conn, retry_budget, label));
   if outcome.is_err() {
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in LIVE_DATABASE_SUFFIXES {
       let _ = std::fs::remove_file(with_suffix(destination, suffix));
     }
   }

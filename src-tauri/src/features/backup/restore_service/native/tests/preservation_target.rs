@@ -182,3 +182,33 @@ fn recovery_restore_into_destination_overwrites_existing_target_transactionally(
     .expect("query title");
   assert_eq!(title, "Recovered Title");
 }
+
+#[test]
+fn backup_to_exclusive_new_file_refuses_preexisting_journal_sidecar() {
+  let dir = TempDir::new("exclusive-journal-collision");
+  let source_path = dir.path().join("source.sqlite");
+  let dest_path = dir.path().join("preserved.sqlite");
+  let journal_path = dir.path().join("preserved.sqlite-journal");
+
+  let source = Connection::open(&source_path).expect("source");
+  source
+    .execute_batch("CREATE TABLE pages (title TEXT); INSERT INTO pages VALUES ('Source');")
+    .expect("seed source");
+  let sentinel = b"pre-existing rollback journal";
+  std::fs::write(&journal_path, sentinel).expect("seed journal");
+
+  let err = backup_to_exclusive_new_file(
+    &source,
+    &dest_path,
+    Duration::from_secs(2),
+    "the preserved snapshot",
+  )
+  .expect_err("pre-existing -journal must be refused");
+  assert!(err.contains("-journal"), "unexpected error: {err}");
+  assert!(!dest_path.exists(), "destination must not be created");
+  assert_eq!(
+    std::fs::read(&journal_path).expect("read journal"),
+    sentinel,
+    "pre-existing -journal must not be deleted or modified"
+  );
+}
