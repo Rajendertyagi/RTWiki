@@ -81,15 +81,25 @@ async fn reminders_crud_and_validation() {
   for (body, message) in cases {
     let res = post_json(&fx.router, "/api/schedule/reminders", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
 
   let res = delete(&fx.router, &format!("/api/schedule/reminders/{id}")).await;
   assert_eq!(json_body(&res), json!({"ok": true}));
   let res = get(&fx.router, &format!("/api/schedule/reminders/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Reminder not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Reminder not found", "code": "not_found"})
+  );
   let res = delete(&fx.router, &format!("/api/schedule/reminders/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Reminder not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Reminder not found", "code": "not_found"})
+  );
 }

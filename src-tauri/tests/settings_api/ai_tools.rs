@@ -69,7 +69,11 @@ async fn ai_tools_merge_validation_and_manifest_effect() {
   ] {
     let res = put_json(&fx.router, "/api/settings/ai-tools", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
 
   // The Phase 4 manifest endpoint reflects the write: schedule

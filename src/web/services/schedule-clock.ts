@@ -161,7 +161,13 @@ function offsetMsAt(instantMs: number, timeZone: string): number {
 }
 
 /** Compares a wall-clock instant's local `(y, m, d, h, min)` against a target tuple as UTC ms. */
-function wallAsUtcMs(year: number, month: number, day: number, hour: number, minute: number): number {
+function wallAsUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number
+): number {
   return Date.UTC(year, month - 1, day, hour, minute, 0, 0)
 }
 

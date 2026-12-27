@@ -630,8 +630,6 @@ test.describe('visual knowledge blocks', () => {
     await expect(page.getByTestId('diagram-preview')).toBeVisible()
   })
 
-
-
   test('callout: switch variant after insertion preserves rich text', async ({ page, request }) => {
     const title = uniqueTitle('VB CalloutSwitch')
     const p = await seedRich(request, title, [

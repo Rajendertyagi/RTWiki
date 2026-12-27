@@ -1,0 +1,303 @@
+{
+  "clientErrorEvents": [
+    "react_error_boundary",
+    "window_error",
+    "unhandled_rejection",
+    "rich_note_parse_error",
+    "rich_note_save_error",
+    "rich_note_init_error",
+    "html_preview_error",
+    "render_mount_execute"
+  ],
+  "clientErrorPageTypes": ["rich", "html", "dashboard", "unknown"],
+  "debugEventCategories": ["ui", "editor", "autosave", "preview", "navigation", "error"],
+  "debugSourceFields": ["preview", "html", "css", "javascript"],
+  "debugEventNames": {
+    "ui": [
+      "ui_tree_row_open",
+      "ui_subfile_open",
+      "ui_card_open",
+      "ui_tab_select",
+      "ui_tab_reorder",
+      "ui_context_menu_action",
+      "ui_return_to_preview",
+      "ui_refresh_preview",
+      "ui_rename_start",
+      "ui_rename_commit",
+      "ui_rename_cancel",
+      "ui_drag_start",
+      "ui_drag_hint_changed",
+      "ui_drag_drop",
+      "ui_drag_cancel",
+      "ui_browser_reload_restore"
+    ],
+    "editor": [
+      "editor_mount",
+      "editor_unmount",
+      "editor_field_selected",
+      "editor_transaction",
+      "editor_draft_created",
+      "editor_draft_replaced",
+      "editor_source_switch_requested",
+      "editor_source_switch_completed",
+      "editor_stale_update_rejected",
+      "editor_block_render_requested",
+      "editor_block_render_succeeded",
+      "editor_block_render_failed",
+      "editor_mermaid_lazy_load_failed",
+      "editor_format_requested",
+      "editor_format_applied",
+      "editor_format_failed",
+      "editor_language_load_failed"
+    ],
+    "autosave": [
+      "autosave_scheduled",
+      "autosave_cancelled",
+      "autosave_flush_requested",
+      "autosave_request_started",
+      "autosave_success",
+      "autosave_failure",
+      "autosave_revision_applied",
+      "autosave_stale_ignored"
+    ],
+    "preview": [
+      "preview_render_requested",
+      "preview_render_built",
+      "preview_iframe_ready",
+      "preview_runtime_error",
+      "preview_manual_refresh",
+      "preview_blank_detected"
+    ],
+    "navigation": [
+      "nav_tab_opened",
+      "nav_tab_activated",
+      "nav_tab_closed",
+      "nav_active_page_changed",
+      "nav_source_view_changed",
+      "nav_session_state_stored",
+      "nav_session_restored",
+      "nav_session_invalid_discarded"
+    ],
+    "error": ["error_boundary", "error_global", "error_unhandled_rejection", "error_api_failure"]
+  },
+  "clientErrorVectors": [
+    {
+      "name": "valid_minimal_defaults_page_type",
+      "accept": true,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd1234"
+      }
+    },
+    {
+      "name": "valid_with_unknown_field_stripped",
+      "accept": true,
+      "payload": {
+        "event": "react_error_boundary",
+        "pageType": "rich",
+        "correlationId": "trace-0001",
+        "clientTimestamp": "2024-02-29T12:30:45.123Z",
+        "extraIgnored": "safe-to-strip"
+      }
+    },
+    {
+      "name": "valid_leap_year_2000",
+      "accept": true,
+      "payload": {
+        "event": "html_preview_error",
+        "correlationId": "corr-2000",
+        "clientTimestamp": "2000-02-29T00:00:00Z"
+      }
+    },
+    {
+      "name": "reject_unknown_event",
+      "accept": false,
+      "payload": {
+        "event": "arbitrary_event",
+        "correlationId": "abcd1234"
+      }
+    },
+    {
+      "name": "reject_unknown_page_type",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "pageType": "admin",
+        "correlationId": "abcd1234"
+      }
+    },
+    {
+      "name": "reject_short_correlation_id",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abc"
+      }
+    },
+    {
+      "name": "reject_invalid_correlation_id_chars",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd_1234"
+      }
+    },
+    {
+      "name": "reject_invalid_calendar_date_feb_30",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd1234",
+        "clientTimestamp": "2024-02-30T00:00:00Z"
+      }
+    },
+    {
+      "name": "reject_non_leap_year_feb_29",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd1234",
+        "clientTimestamp": "2023-02-29T00:00:00Z"
+      }
+    },
+    {
+      "name": "reject_timezone_offset_instead_of_z",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd1234",
+        "clientTimestamp": "2024-01-01T00:00:00+05:30"
+      }
+    },
+    {
+      "name": "reject_null_optional_component",
+      "accept": false,
+      "payload": {
+        "event": "window_error",
+        "correlationId": "abcd1234",
+        "component": null
+      }
+    }
+  ],
+  "debugEventBatchVectors": [
+    {
+      "name": "valid_minimal_batch",
+      "accept": true,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "editor",
+            "evt": "editor_transaction",
+            "pageId": "0f0a7c1e-8d21-4c9a-b2e3-5f6a7b8c9d01",
+            "field": "html",
+            "rev": 0,
+            "gen": 1,
+            "len": 120,
+            "hash": "deadbeef",
+            "durMs": 12.5,
+            "result": "ok",
+            "code": "save_ok"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_category_event_mismatch",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "ui",
+            "evt": "editor_transaction"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_unknown_envelope_field",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "extra": true,
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "ui",
+            "evt": "ui_tab_select"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_unknown_event_field",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "ui",
+            "evt": "ui_tab_select",
+            "secret": "smuggled"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_empty_events_array",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": []
+      }
+    },
+    {
+      "name": "reject_zero_timestamp",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 0,
+            "cat": "error",
+            "evt": "error_global"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_bad_hash_length",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "editor",
+            "evt": "editor_mount",
+            "hash": "DEADBEEF"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_bad_result_enum",
+      "accept": false,
+      "payload": {
+        "session": "sess-12345678",
+        "events": [
+          {
+            "ts": 1700000000000,
+            "cat": "autosave",
+            "evt": "autosave_success",
+            "result": "partial"
+          }
+        ]
+      }
+    }
+  ]
+}

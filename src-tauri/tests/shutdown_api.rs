@@ -222,7 +222,10 @@ async fn token_issuance_cross_origin_refused() {
       "{headers:?}: {}",
       res.body
     );
-    assert_eq!(json_body(&res), json!({"error": "Forbidden"}));
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Forbidden", "code": "forbidden"})
+    );
   }
 }
 
@@ -243,7 +246,10 @@ async fn shutdown_wrong_or_missing_token_refused() {
   )
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid shutdown token", "code": "forbidden"})
+  );
   assert!(!fx.state.shutdown_intent.is_requested());
 
   // Wrong token: same refusal, and the real token never appears.
@@ -259,7 +265,10 @@ async fn shutdown_wrong_or_missing_token_refused() {
   )
   .await;
   assert_eq!(res.status, StatusCode::FORBIDDEN);
-  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid shutdown token", "code": "forbidden"})
+  );
   assert!(!res.body.contains(TOKEN), "token leaked: {}", res.body);
   assert!(!fx.state.shutdown_intent.is_requested());
 }
@@ -334,7 +343,10 @@ async fn shutdown_method_refusals() {
       "{method}: {}",
       res.body
     );
-    assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Method not allowed", "code": "method_not_allowed"})
+    );
   }
   assert!(!fx.state.shutdown_intent.is_requested());
 
@@ -348,6 +360,9 @@ async fn shutdown_method_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   assert!(!fx.state.shutdown_intent.is_requested());
 }

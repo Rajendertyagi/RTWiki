@@ -12,12 +12,18 @@ async fn upload_markdown_and_import_routes_are_mounted() {
   // parseBody returns {} for it (no content-type check on this route).
   let res = send(&fx.router, Method::POST, "/api/attachments").await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "No file provided"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "No file provided", "code": "invalid_request"})
+  );
 
   // Markdown: unknown id is 404.
   let res = get(&fx.router, "/api/attachments/missing/markdown").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   // Markdown: a legacy binary Office row is view-only (no parser needed).
   seed_attachment(

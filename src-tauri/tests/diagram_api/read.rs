@@ -105,7 +105,10 @@ async fn empty_and_non_diagram_pages() {
   assert_eq!(json_body(&res), json!({"diagrams": [], "total": 0}));
   let res = get(&fx.router, &format!("/api/pages/{prose_id}/diagrams/0")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Diagram not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Diagram not found", "code": "not_found"})
+  );
 
   // Non-diagram page type: same empty answers.
   let markdown = create_ok(
@@ -153,7 +156,7 @@ async fn malformed_stored_content_answers_422() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": "Stored rich content is not valid JSON."}),
+      json!({"error": "Stored rich content is not valid JSON.", "code": "invalid_request"}),
       "{path}"
     );
   }
@@ -169,7 +172,7 @@ async fn malformed_stored_content_answers_422() {
   assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Stored rich content is not valid JSON."})
+    json!({"error": "Stored rich content is not valid JSON.", "code": "invalid_request"})
   );
 
   // Valid JSON, wrong shape.
@@ -178,7 +181,7 @@ async fn malformed_stored_content_answers_422() {
   assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Stored rich content is not a block array."})
+    json!({"error": "Stored rich content is not a block array.", "code": "invalid_request"})
   );
 
   // Malformed diagram-page content.

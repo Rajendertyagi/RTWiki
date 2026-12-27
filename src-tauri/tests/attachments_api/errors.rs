@@ -25,7 +25,7 @@ async fn database_failures_log_the_detail_and_answer_the_generic_500() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": "Internal server error"}),
+      json!({"error": "Internal server error", "code": "internal_error"}),
       "{path}"
     );
     let body = String::from_utf8_lossy(&res.body);

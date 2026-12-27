@@ -136,7 +136,10 @@ async fn upload_commit_failures_log_the_detail_and_keep_the_public_body() {
   )
   .await;
   assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(res.json(), json!({"error": "Could not store the file"}));
+  assert_eq!(
+    res.json(),
+    json!({"error": "Could not store the file", "code": "internal_error"})
+  );
 
   let events = fx.logger.events();
   assert_eq!(events.len(), 1, "one logged failure: {events:?}");
@@ -172,7 +175,10 @@ async fn upload_malformed_multipart_logs_and_answers_the_generic_500() {
   )
   .await;
   assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(res.json(), json!({"error": "Internal server error"}));
+  assert_eq!(
+    res.json(),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
 
   let events = fx.logger.events();
   assert_eq!(events.len(), 1, "one logged failure: {events:?}");
@@ -216,7 +222,10 @@ async fn upload_readback_miss_logs_the_invariant_and_keeps_the_public_body() {
   )
   .await;
   assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(res.json(), json!({"error": "Could not store the file"}));
+  assert_eq!(
+    res.json(),
+    json!({"error": "Could not store the file", "code": "internal_error"})
+  );
 
   let events = fx.logger.events();
   assert_eq!(events.len(), 1, "one logged failure: {events:?}");

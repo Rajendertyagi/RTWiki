@@ -42,7 +42,10 @@ async fn markdown_refusal_order_404_415_422_legacy_422_unavailable_413() {
   // 404: no row at all.
   let res = get(&fx.router, "/api/attachments/missing/markdown").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   // 415: a living image is not a document, even though it has bytes.
   seed_attachment(
@@ -62,7 +65,7 @@ async fn markdown_refusal_order_404_415_422_legacy_422_unavailable_413() {
   assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Only documents can be converted"})
+    json!({"error": "Only documents can be converted", "code": "unsupported_media_type"})
   );
 
   // 422 legacy: refused before the stored bytes are consulted.
@@ -156,6 +159,6 @@ async fn markdown_refusal_order_404_415_422_legacy_422_unavailable_413() {
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
   assert_eq!(
     json_body(&res),
-    json!({"error": "This document is too large to convert."})
+    json!({"error": "This document is too large to convert.", "code": "payload_too_large"})
   );
 }

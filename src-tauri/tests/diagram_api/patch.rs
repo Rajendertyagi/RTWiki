@@ -172,7 +172,10 @@ async fn patch_stale_version_answers_409_and_changes_nothing() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": CONFLICT_MESSAGE, "code": "version_conflict"})
+  );
 
   // Nothing was written by the stale attempt.
   let after_stale = get_page_ok(&fx.router, &page_id).await;

@@ -161,7 +161,10 @@ async fn view_refuses_images_signatureless_and_legacy_office() {
   // Image: 400 Not a document.
   let res = get(&fx.router, "/api/attachments/img1/view").await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Not a document"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not a document", "code": "invalid_request"})
+  );
 
   // Signature-less: bytes download as forced attachment, view refuses 404.
   let res = get(&fx.router, "/api/attachments/txt1").await;
@@ -175,7 +178,10 @@ async fn view_refuses_images_signatureless_and_legacy_office() {
   );
   let res = get(&fx.router, "/api/attachments/txt1/view").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   // Legacy Office: download 200, view 404.
   let res = get(&fx.router, "/api/attachments/doc1").await;
@@ -219,7 +225,10 @@ async fn legacy_null_data_rows_404_on_bytes_but_text_survives() {
   for id in ["legacy1", "legacy2"] {
     let res = get(&fx.router, &format!("/api/attachments/{id}")).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "download {id}");
-    assert_eq!(json_body(&res), json!({"error": "Not found"}));
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Not found", "code": "not_found"})
+    );
     let res = get(&fx.router, &format!("/api/attachments/{id}/view")).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "view {id}");
   }
@@ -256,7 +265,11 @@ async fn missing_and_trashed_ids_404_everywhere() {
   ] {
     let res = get(&fx.router, path).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
-    assert_eq!(json_body(&res), json!({"error": "Not found"}), "{path}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Not found", "code": "not_found"}),
+      "{path}"
+    );
   }
 }
 

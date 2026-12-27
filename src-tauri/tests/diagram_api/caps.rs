@@ -42,7 +42,10 @@ async fn count_and_depth_caps_on_read_and_edit() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Diagram not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Diagram not found", "code": "not_found"})
+  );
 
   // Depth 64 is reachable and editable.
   let at_cap = create_ok(
@@ -137,7 +140,7 @@ async fn title_length_counts_code_points_end_to_end() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too big: expected string to have <=200 characters"})
+    json!({"error": "Too big: expected string to have <=200 characters", "code": "invalid_request"})
   );
 
   // BMP boundary unchanged.
@@ -145,7 +148,7 @@ async fn title_length_counts_code_points_end_to_end() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too big: expected string to have <=200 characters"})
+    json!({"error": "Too big: expected string to have <=200 characters", "code": "invalid_request"})
   );
   create_ok(&fx.router, json!({"title": "x".repeat(200)})).await;
 
@@ -173,7 +176,7 @@ async fn title_length_counts_code_points_end_to_end() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too big: expected string to have <=200 characters"})
+    json!({"error": "Too big: expected string to have <=200 characters", "code": "invalid_request"})
   );
 }
 

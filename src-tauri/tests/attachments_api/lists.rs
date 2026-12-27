@@ -106,7 +106,7 @@ async fn living_list_paginates_newest_first_and_refuses_bad_windows() {
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
     assert_eq!(
       json_body(&res),
-      json!({"error": PAGINATION_MESSAGE}),
+      json!({"error": PAGINATION_MESSAGE, "code": "invalid_request"}),
       "{query}"
     );
   }
@@ -365,7 +365,7 @@ async fn page_attachments_list_in_reference_order() {
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{page}");
     assert_eq!(
       json_body(&res),
-      json!({"error": "Page not found"}),
+      json!({"error": "Page not found", "code": "not_found"}),
       "{page}"
     );
   }

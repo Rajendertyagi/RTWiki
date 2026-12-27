@@ -47,7 +47,6 @@
   --accent-fg: var(--mantine-color-violet-light-color);
 }
 
-
 .card:hover,
 .card:focus-within {
   box-shadow: var(--mantine-shadow-sm);

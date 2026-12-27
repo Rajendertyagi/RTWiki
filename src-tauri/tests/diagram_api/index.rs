@@ -15,7 +15,7 @@ async fn missing_and_trashed_page_answer_404_before_index() {
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}: {}", res.body);
     assert_eq!(
       json_body(&res),
-      json!({"error": "Page not found"}),
+      json!({"error": "Page not found", "code": "not_found"}),
       "{path}"
     );
   }
@@ -27,7 +27,10 @@ async fn missing_and_trashed_page_answer_404_before_index() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
 
   // Trashed pages are not found either (living-page read).
   let page_id = rich_page_with_diagrams(&fx.router).await;
@@ -41,7 +44,7 @@ async fn missing_and_trashed_page_answer_404_before_index() {
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}: {}", res.body);
     assert_eq!(
       json_body(&res),
-      json!({"error": "Page not found"}),
+      json!({"error": "Page not found", "code": "not_found"}),
       "{path}"
     );
   }
@@ -66,7 +69,7 @@ async fn index_parsing_and_out_of_range() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": INDEX_MESSAGE}),
+      json!({"error": INDEX_MESSAGE, "code": "invalid_request"}),
       "GET {bad}"
     );
     let res = patch_json(
@@ -83,7 +86,7 @@ async fn index_parsing_and_out_of_range() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": INDEX_MESSAGE}),
+      json!({"error": INDEX_MESSAGE, "code": "invalid_request"}),
       "PATCH {bad}"
     );
   }
@@ -104,7 +107,7 @@ async fn index_parsing_and_out_of_range() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": "Diagram not found"}),
+      json!({"error": "Diagram not found", "code": "not_found"}),
       "GET {index}"
     );
     let res = patch_json(
@@ -121,7 +124,7 @@ async fn index_parsing_and_out_of_range() {
     );
     assert_eq!(
       json_body(&res),
-      json!({"error": "Diagram not found"}),
+      json!({"error": "Diagram not found", "code": "not_found"}),
       "PATCH {index}"
     );
   }

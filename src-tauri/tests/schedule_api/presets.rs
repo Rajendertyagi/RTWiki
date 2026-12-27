@@ -132,7 +132,11 @@ async fn presets_list_create_update_delete() {
   ] {
     let res = post_json(&fx.router, "/api/schedule/presets", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
   // Update with an empty name takes the standard message.
   let res = patch_json(
@@ -144,7 +148,7 @@ async fn presets_list_create_update_delete() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too small: expected string to have >=1 characters"})
+    json!({"error": "Too small: expected string to have >=1 characters", "code": "invalid_request"})
   );
 
   // Unknown ids 404; built-ins cannot be deleted (no custom row).
@@ -155,10 +159,16 @@ async fn presets_list_create_update_delete() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Preset not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Preset not found", "code": "not_found"})
+  );
   let res = delete(&fx.router, "/api/schedule/presets/builtin:blank").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Preset not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Preset not found", "code": "not_found"})
+  );
 
   // Delete the custom preset; the list returns to built-ins only.
   let res = delete(&fx.router, &format!("/api/schedule/presets/{preset_id}")).await;
@@ -168,7 +178,10 @@ async fn presets_list_create_update_delete() {
   // There is no GET-by-id preset route in Bun.
   let res = get(&fx.router, &format!("/api/schedule/presets/{preset_id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +458,7 @@ async fn a_failed_snapshot_refuses_the_replace_and_keeps_the_timetable() {
   );
   assert_eq!(
     json_body(&res),
-    json!({"error": SNAPSHOT_FAILED_MESSAGE}),
+    json!({"error": SNAPSHOT_FAILED_MESSAGE, "code": "internal_error"}),
     "the refusal explains itself"
   );
   assert_eq!(
@@ -490,7 +503,11 @@ async fn preset_apply_validation_and_resolution() {
   ] {
     let res = post_json(&fx.router, "/api/schedule/presets/apply", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
 
   // Resolution failures are service validation errors (400).
@@ -503,7 +520,7 @@ async fn preset_apply_validation_and_resolution() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Unknown built-in preset: builtin:nope"})
+    json!({"error": "Unknown built-in preset: builtin:nope", "code": "invalid_request"})
   );
 
   let missing = "00000000-0000-4000-8000-000000000000";
@@ -516,7 +533,7 @@ async fn preset_apply_validation_and_resolution() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
   assert_eq!(
     json_body(&res),
-    json!({"error": format!("Preset not found: {missing}")})
+    json!({"error": format!("Preset not found: {missing}"), "code": "invalid_request"})
   );
   assert_eq!(
     entry_count(&fx.router).await,

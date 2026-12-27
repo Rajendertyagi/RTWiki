@@ -233,7 +233,7 @@ async fn upload_over_limit_is_413_before_buffering() {
     .expect("body");
   assert_eq!(
     serde_json::from_slice::<Value>(&bytes).expect("json"),
-    json!({"error": "That file is too large"})
+    json!({"error": "That file is too large", "code": "payload_too_large"})
   );
 }
 

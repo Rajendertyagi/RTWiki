@@ -74,7 +74,11 @@ async fn appearance_listing_merge_and_validation() {
   ] {
     let res = put_json(&fx.router, "/api/settings/appearance", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
   // Every refusal happened before any write: the stored pair is still the
   // last successful update.

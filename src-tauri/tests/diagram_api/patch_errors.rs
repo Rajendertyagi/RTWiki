@@ -53,7 +53,11 @@ async fn patch_body_validation_messages() {
   for (body, message) in cases {
     let res = patch_json(&fx.router, &path, &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
 
   // Non-object bodies take the object message.
@@ -71,7 +75,11 @@ async fn patch_body_validation_messages() {
     )
     .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{raw}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{raw}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{raw}"
+    );
   }
 
   // Unknown keys are stripped, never rejected.
@@ -98,7 +106,10 @@ async fn patch_precedence_body_guard_and_validator_before_handler() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": VERSION_REQUIRED}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": VERSION_REQUIRED, "code": "invalid_request"})
+  );
 
   // Wrong media type + missing page: the guard wins over everything.
   let res = send(
@@ -117,7 +128,7 @@ async fn patch_precedence_body_guard_and_validator_before_handler() {
   );
   assert_eq!(
     json_body(&res),
-    json!({"error": "Content-Type must be application/json"})
+    json!({"error": "Content-Type must be application/json", "code": "unsupported_media_type"})
   );
 
   // Malformed JSON + missing page: 400 Invalid JSON from the guard.
@@ -130,7 +141,10 @@ async fn patch_precedence_body_guard_and_validator_before_handler() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
+  );
 
   // Invalid body + bad index + existing page: body error wins.
   let page_id = rich_page_with_diagrams(&fx.router).await;
@@ -141,7 +155,10 @@ async fn patch_precedence_body_guard_and_validator_before_handler() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": VERSION_REQUIRED}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": VERSION_REQUIRED, "code": "invalid_request"})
+  );
 }
 
 #[tokio::test]
@@ -167,7 +184,10 @@ async fn patch_not_found_cases() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Diagram not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Diagram not found", "code": "not_found"})
+  );
 
   // Empty rich content: not_found, not malformed.
   let empty = create_ok(&fx.router, json!({"title": "Empty", "content": "[]"})).await;
@@ -183,7 +203,10 @@ async fn patch_not_found_cases() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Diagram not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Diagram not found", "code": "not_found"})
+  );
 
   // Trashed page: page-not-found (the living read fails first).
   let page_id = rich_page_with_diagrams(&fx.router).await;
@@ -199,5 +222,8 @@ async fn patch_not_found_cases() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
 }

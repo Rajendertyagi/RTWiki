@@ -252,8 +252,6 @@ test.describe('diagram view controls', () => {
     await expect.poll(state).toEqual({ x: '0px', scale: '1' })
   })
 
-
-
   // The three tests below each guard one reported fault. Every one was reproduced
   // on screen first and the measurement is in the comment, because a fault that
   // "looks inverted" and a fault caused by two swapped signs produce the same test

@@ -9,7 +9,10 @@ async fn unknown_settings_paths_and_methods_are_json_not_found() {
   let fx = make_fixture();
   let res = get(&fx.router, "/api/settings/unknown").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   // POST /server/restart is not an endpoint (Bun parity).
   let res = send(
     &fx.router,
@@ -21,7 +24,10 @@ async fn unknown_settings_paths_and_methods_are_json_not_found() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   // Wrong method on a known path falls through to notFound, not 405.
   let res = send(
     &fx.router,
@@ -33,7 +39,10 @@ async fn unknown_settings_paths_and_methods_are_json_not_found() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 }
 
 #[tokio::test]
@@ -50,7 +59,10 @@ async fn database_failures_log_the_detail_and_answer_the_generic_500() {
     "{}",
     res.body
   );
-  assert_eq!(json_body(&res), json!({"error": "Internal server error"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
 
   let events = fx.logger.events();
   assert_eq!(events.len(), 1, "one logged failure: {events:?}");

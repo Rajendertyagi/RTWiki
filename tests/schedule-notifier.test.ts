@@ -52,10 +52,18 @@ function makeEntry(overrides: Partial<ScheduleEntry> = {}): ScheduleEntry {
   }
 }
 
-function storedEnvelope(): { version: number; lastWall?: number; fired: Array<{ key: string; at: number }> } | null {
+function storedEnvelope(): {
+  version: number
+  lastWall?: number
+  fired: Array<{ key: string; at: number }>
+} | null {
   const raw = storageData.get(FIRED_KEY)
   if (!raw) return null
-  return JSON.parse(raw) as { version: number; lastWall?: number; fired: Array<{ key: string; at: number }> }
+  return JSON.parse(raw) as {
+    version: number
+    lastWall?: number
+    fired: Array<{ key: string; at: number }>
+  }
 }
 
 function storedCheckpoint(): { lastWall: number } | null {
@@ -209,7 +217,9 @@ describe('schedule-clock IANA DST & validation', () => {
 
   it('rejects invalid IANA zones visibly instead of falling back to host zone', () => {
     expect(() => resolveWallTime(2026, 1, 15, 9, 0, 'Mars/Olympus_Mons')).toThrow(RangeError)
-    expect(() => new notifierModule.ScheduleNotifier({ timeZone: 'Not/A_Zone' })).toThrow(RangeError)
+    expect(() => new notifierModule.ScheduleNotifier({ timeZone: 'Not/A_Zone' })).toThrow(
+      RangeError
+    )
   })
 
   it('evaluates midnight-crossing quiet hours in the explicit IANA zone', () => {

@@ -13,6 +13,7 @@ mod common;
 
 mod client_errors;
 mod debug_events;
+mod parity;
 
 use axum::http::{header, Method, StatusCode};
 use common::TextResponse as Response;

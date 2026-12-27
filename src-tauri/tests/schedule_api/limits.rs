@@ -45,7 +45,10 @@ async fn schedule_body_ceiling_at_exact_boundary() {
   )
   .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Request body too large"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Request body too large", "code": "payload_too_large"})
+  );
   assert_eq!(entry_count(&fx.router).await, 1);
 
   // The preset routes share the same ceiling.
@@ -69,7 +72,10 @@ async fn schedule_body_ceiling_at_exact_boundary() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -88,11 +94,20 @@ async fn unknown_schedule_paths_and_methods_are_json_not_found() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   let res = get(&fx.router, "/api/schedule/unknown").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   let res = get(&fx.router, "/api/schedule/presets/apply").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 }

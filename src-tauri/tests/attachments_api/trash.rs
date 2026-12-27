@@ -67,7 +67,10 @@ async fn soft_delete_hides_but_preserves_bytes_then_restore() {
   // Second soft delete of a missing id, and restore of a living id: 404.
   let res = send(&fx.router, Method::DELETE, "/api/attachments/nope").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   let res = send(&fx.router, Method::POST, "/api/attachments/att1/restore").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
@@ -274,7 +277,11 @@ async fn trash_operations_keep_responses_and_log_rows_for_every_state() {
     )
     .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{id}");
-    assert_eq!(json_body(&res), json!({"error": "Not found"}), "{id}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Not found", "code": "not_found"}),
+      "{id}"
+    );
     assert_eq!(
       count_ops(&fx.worker, "attachment.trash", id).await,
       0,
@@ -311,7 +318,11 @@ async fn trash_operations_keep_responses_and_log_rows_for_every_state() {
     )
     .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND, "{id}");
-    assert_eq!(json_body(&res), json!({"error": "Not found"}), "{id}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Not found", "code": "not_found"}),
+      "{id}"
+    );
     assert_eq!(
       count_ops(&fx.worker, "attachment.restore", id).await,
       0,
@@ -344,7 +355,10 @@ async fn trash_operations_keep_responses_and_log_rows_for_every_state() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   assert_eq!(
     count_ops(&fx.worker, "attachment.permanent_delete", "pd-missing").await,
     0

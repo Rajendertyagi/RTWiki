@@ -33,19 +33,19 @@ export const API_ERROR_CODES = [
   'parent_not_found',
   'bytes_unavailable',
   'legacy_view_only',
-  'internal',
-] as const;
+  'internal'
+] as const
 
-export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
+export type ApiErrorCode = (typeof API_ERROR_CODES)[number]
 
 /** Standard JSON error envelope returned by non-exempt API routes. */
 export interface ApiErrorEnvelope {
-  error: string;
-  code: ApiErrorCode;
+  error: string
+  code: ApiErrorCode
 }
 
-const API_ERROR_CODE_SET: ReadonlySet<string> = new Set(API_ERROR_CODES);
+const API_ERROR_CODE_SET: ReadonlySet<string> = new Set(API_ERROR_CODES)
 
 export function isApiErrorCode(value: unknown): value is ApiErrorCode {
-  return typeof value === 'string' && API_ERROR_CODE_SET.has(value);
+  return typeof value === 'string' && API_ERROR_CODE_SET.has(value)
 }

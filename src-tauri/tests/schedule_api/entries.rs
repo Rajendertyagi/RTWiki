@@ -55,10 +55,16 @@ async fn entries_crud_round_trip_with_defaults() {
   assert_eq!(json_body(&res), json!({"ok": true}));
   let res = get(&fx.router, &format!("/api/schedule/entries/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Entry not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Entry not found", "code": "not_found"})
+  );
   let res = delete(&fx.router, &format!("/api/schedule/entries/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Entry not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Entry not found", "code": "not_found"})
+  );
   let res = patch_json(
     &fx.router,
     "/api/schedule/entries/00000000-0000-4000-8000-000000000000",
@@ -66,7 +72,10 @@ async fn entries_crud_round_trip_with_defaults() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Entry not found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Entry not found", "code": "not_found"})
+  );
 }
 
 #[tokio::test]
@@ -154,7 +163,11 @@ async fn entry_validation_messages() {
   for (body, message) in cases {
     let res = post_json(&fx.router, "/api/schedule/entries", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{body}"
+    );
   }
   assert_eq!(entry_count(&fx.router).await, 0, "refusals store nothing");
 
@@ -173,7 +186,11 @@ async fn entry_validation_messages() {
     )
     .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{raw}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{raw}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": message, "code": "invalid_request"}),
+      "{raw}"
+    );
   }
 
   // Unknown keys are stripped; a one-off with an empty weekday list

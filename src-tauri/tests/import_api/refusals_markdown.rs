@@ -164,7 +164,10 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
   )
   .await;
   assert_eq!(md.status, StatusCode::NOT_FOUND);
-  assert_eq!(md.json(), json!({"error": "Not found"}));
+  assert_eq!(
+    md.json(),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   // An image is not convertible -> 415.
   let res = post_multipart(
@@ -181,7 +184,7 @@ async fn markdown_route_converts_documents_and_refuses_legacy_and_unknown() {
   assert_eq!(md.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(
     md.json(),
-    json!({"error": "Only documents can be converted"})
+    json!({"error": "Only documents can be converted", "code": "unsupported_media_type"})
   );
 }
 

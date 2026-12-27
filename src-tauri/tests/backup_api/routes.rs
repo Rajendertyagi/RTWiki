@@ -158,7 +158,10 @@ async fn overview_database_failure_is_a_logged_generic_500() {
   fx.worker.begin_shutdown();
   let response = get(&fx.router, "/api/backup").await;
   assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
   assert_eq!(fx.logger.count("error", "backup_overview_failed"), 1);
   let details = fx.logger.details("error", "backup_overview_failed");
   assert!(
@@ -179,7 +182,10 @@ async fn run_database_failure_is_a_logged_generic_500() {
   fx.worker.begin_shutdown();
   let response = post_json(&fx.router, "/api/backup/run", &json!({"slot": "daily"})).await;
   assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
   assert_eq!(fx.logger.count("error", "backup_run_failed"), 1);
   let details = fx.logger.details("error", "backup_run_failed");
   assert!(
@@ -200,7 +206,10 @@ async fn every_backup_route_reports_unavailable_without_a_data_directory() {
     post_json(&fx.router, "/api/backup/run", &json!({"slot": "daily"})).await,
   ] {
     assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.json(), json!({"error": "Backup is unavailable"}));
+    assert_eq!(
+      response.json(),
+      json!({"error": "Backup is unavailable", "code": "service_unavailable"})
+    );
   }
 }
 
@@ -288,7 +297,10 @@ async fn settings_refusals_match_bun() {
   for body in [json!({}), json!({"slots": []}), json!({"slots": 3})] {
     let response = put_json(&fx.router, "/api/backup/settings", &body).await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(response.json(), json!({"error": "Invalid settings"}));
+    assert_eq!(
+      response.json(),
+      json!({"error": "Invalid settings", "code": "invalid_request"})
+    );
   }
 
   let response = put_json(
@@ -300,7 +312,7 @@ async fn settings_refusals_match_bun() {
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     response.json(),
-    json!({"error": "Invalid interval for daily"})
+    json!({"error": "Invalid interval for daily", "code": "invalid_request"})
   );
 
   let response = put_json(
@@ -312,7 +324,7 @@ async fn settings_refusals_match_bun() {
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     response.json(),
-    json!({"error": "Invalid interval for weekly"})
+    json!({"error": "Invalid interval for weekly", "code": "invalid_request"})
   );
 
   // Nothing was persisted by any refusal.
@@ -338,7 +350,7 @@ async fn settings_put_database_failure_is_a_logged_generic_500_and_invalid_stays
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     response.json(),
-    json!({"error": "Invalid interval for daily"})
+    json!({"error": "Invalid interval for daily", "code": "invalid_request"})
   );
   assert_eq!(fx.logger.count("error", "backup_settings_write_failed"), 0);
 
@@ -350,7 +362,10 @@ async fn settings_put_database_failure_is_a_logged_generic_500_and_invalid_stays
   )
   .await;
   assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
-  assert_eq!(response.json(), json!({"error": "Internal server error"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
   assert_eq!(fx.logger.count("error", "backup_settings_write_failed"), 1);
   let details = fx.logger.details("error", "backup_settings_write_failed");
   assert!(
@@ -386,11 +401,17 @@ async fn run_takes_a_backup_and_follows_bun_by_not_stamping_last_run() {
 
   let response = post_json(&fx.router, "/api/backup/run", &json!({"slot": "hourly"})).await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "Unknown backup period"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Unknown backup period", "code": "invalid_request"})
+  );
 
   let response = post_json(&fx.router, "/api/backup/run", &json!({})).await;
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
-  assert_eq!(response.json(), json!({"error": "Unknown backup period"}));
+  assert_eq!(
+    response.json(),
+    json!({"error": "Unknown backup period", "code": "invalid_request"})
+  );
 
   // A classified service failure is a 409 with the reason code, not a 500.
   std::fs::remove_dir_all(fx.backups_dir()).expect("remove backups dir");
@@ -424,7 +445,7 @@ async fn inspect_route_reports_verdicts_and_path_refusals() {
   assert_eq!(response.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     response.json(),
-    json!({"error": "A backup file is required"})
+    json!({"error": "A backup file is required", "code": "invalid_request"})
   );
 
   let response = get(&fx.router, "/api/backup/inspect?file=..%2Frtwiki.sqlite").await;
@@ -456,7 +477,7 @@ async fn wrong_methods_fall_through_to_buns_not_found() {
     assert_eq!(response.status, StatusCode::NOT_FOUND, "{method} {path}");
     assert_eq!(
       response.json(),
-      json!({"error": "Not found"}),
+      json!({"error": "Not found", "code": "not_found"}),
       "{method} {path}"
     );
   }

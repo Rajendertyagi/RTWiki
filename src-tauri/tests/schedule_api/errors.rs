@@ -14,7 +14,10 @@ async fn database_failures_log_the_detail_and_answer_the_generic_500() {
     "{}",
     res.body
   );
-  assert_eq!(json_body(&res), json!({"error": "Internal server error"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Internal server error", "code": "internal_error"})
+  );
   assert!(
     !res.body.contains("database worker"),
     "the detail never reaches the client: {}",
@@ -63,7 +66,10 @@ async fn snapshot_failures_log_the_underlying_detail_and_keep_the_generic_messag
     "{}",
     res.body
   );
-  assert_eq!(json_body(&res), json!({"error": SNAPSHOT_FAILED_MESSAGE}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": SNAPSHOT_FAILED_MESSAGE, "code": "internal_error"})
+  );
   assert!(
     !res.body.contains("backups directory") && !res.body.contains("os error"),
     "the io detail never reaches the client: {}",

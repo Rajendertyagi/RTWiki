@@ -283,7 +283,13 @@ export class ScheduleNotifier {
   }
 
   fireTest(): void {
-    void this.emit('Test notification', 'Scheduler notifications are working.', null, this.runGen, true)
+    void this.emit(
+      'Test notification',
+      'Scheduler notifications are working.',
+      null,
+      this.runGen,
+      true
+    )
   }
 
   private scheduleRun(): void {
@@ -361,7 +367,12 @@ export class ScheduleNotifier {
     if (signal.aborted || !this.started || gen !== this.runGen) return
 
     const moments = computeMoments(entries, reminders, nowWall, this.timeZone)
-    const quiet = isWithinQuietHours(nowWall, this.prefs.quietStart, this.prefs.quietEnd, this.timeZone)
+    const quiet = isWithinQuietHours(
+      nowWall,
+      this.prefs.quietStart,
+      this.prefs.quietEnd,
+      this.timeZone
+    )
     const failedOsThisTick = new Set<string>()
 
     for (const m of moments) {

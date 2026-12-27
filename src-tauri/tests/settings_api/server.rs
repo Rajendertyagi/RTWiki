@@ -57,7 +57,11 @@ async fn server_port_validation_and_body_reader() {
   ] {
     let res = put_json(&fx.router, "/api/settings/server", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(json_body(&res), json!({"error": PORT_MESSAGE}), "{body}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": PORT_MESSAGE, "code": "invalid_request"}),
+      "{body}"
+    );
   }
   // Boundary values pass.
   for port in [1024, 65535] {
@@ -82,7 +86,11 @@ async fn server_port_validation_and_body_reader() {
     )
     .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{raw}");
-    assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}), "{raw}");
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Invalid JSON", "code": "invalid_request"}),
+      "{raw}"
+    );
   }
 
   // Malformed JSON and wrong media type come from the shared reader.
@@ -96,7 +104,10 @@ async fn server_port_validation_and_body_reader() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
+  );
   let res = send(
     &fx.router,
     Method::PUT,
@@ -109,7 +120,7 @@ async fn server_port_validation_and_body_reader() {
   assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Content-Type must be application/json"})
+    json!({"error": "Content-Type must be application/json", "code": "unsupported_media_type"})
   );
 
   // The settings family's private 4 KiB ceiling: over refuses 413
@@ -126,7 +137,10 @@ async fn server_port_validation_and_body_reader() {
   )
   .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Request body too large"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Request body too large", "code": "payload_too_large"})
+  );
 
   // Cross-origin writes are refused by the app guard (403 with code).
   let res = send(
