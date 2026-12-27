@@ -17,6 +17,7 @@
 mod json;
 mod length;
 
+pub(crate) use json::decode_json_lossy;
 pub use json::{declares_json, read_json, read_json_with_limit};
 pub(crate) use length::declared_content_length;
 

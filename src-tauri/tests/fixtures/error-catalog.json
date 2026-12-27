@@ -1,0 +1,16 @@
+[
+  "forbidden",
+  "not_found",
+  "method_not_allowed",
+  "invalid_request",
+  "unsupported_media_type",
+  "payload_too_large",
+  "rate_limited",
+  "version_conflict",
+  "recovery_data_expired",
+  "internal_error",
+  "no_file",
+  "invalid_field",
+  "service_unavailable",
+  "confirmation_required"
+]

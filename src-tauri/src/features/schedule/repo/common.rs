@@ -25,30 +25,7 @@ where
   inner
 }
 
-/// `BEGIN IMMEDIATE`, run `f`, `COMMIT` on success, `ROLLBACK` on any
-/// error — Bun's `applyPreset` transaction shape verbatim
-/// (`schedule-service.ts:232-244`). A failed `COMMIT` is followed by a
-/// best-effort `ROLLBACK` so the worker connection is never left
-/// inside a transaction for the next job.
-pub(crate) fn with_immediate_tx<T>(
-  conn: &mut Connection,
-  f: impl FnOnce(&mut Connection) -> ScheduleResult<T>,
-) -> ScheduleResult<T> {
-  conn.execute_batch("BEGIN IMMEDIATE")?;
-  match f(conn) {
-    Ok(value) => match conn.execute_batch("COMMIT") {
-      Ok(()) => Ok(value),
-      Err(commit_err) => {
-        let _ = conn.execute_batch("ROLLBACK");
-        Err(commit_err.into())
-      }
-    },
-    Err(err) => {
-      let _ = conn.execute_batch("ROLLBACK");
-      Err(err)
-    }
-  }
-}
+pub(crate) use crate::core::db::with_immediate_tx;
 
 /// `parseNotifications` (`schedule-repository.ts:13-20`): a missing,
 /// empty or unparseable column yields the fallback.

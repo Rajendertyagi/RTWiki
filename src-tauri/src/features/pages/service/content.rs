@@ -46,11 +46,19 @@ pub fn create_empty_html_content() -> HtmlContent {
 
 /// Serializes HTML-page content for storage.
 pub fn serialize_html_content(content: &HtmlContent) -> String {
-  let mut map = serde_json::Map::new();
-  map.insert("version".to_string(), Value::Number(3.into()));
-  map.insert("html".to_string(), Value::String(content.html.clone()));
-  map.insert("jsEnabled".to_string(), Value::Bool(content.js_enabled));
-  serde_json::to_string(&Value::Object(map)).unwrap_or_default()
+  #[derive(serde::Serialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Stored<'a> {
+    version: u8,
+    html: &'a str,
+    js_enabled: bool,
+  }
+  serde_json::to_string(&Stored {
+    version: 3,
+    html: &content.html,
+    js_enabled: content.js_enabled,
+  })
+  .unwrap_or_default()
 }
 
 /// Parsed canonical Code Note content.
@@ -89,14 +97,18 @@ pub fn create_empty_code_content() -> CodeContent {
 
 /// Serializes a Code Note for storage; the source is written verbatim.
 pub fn serialize_code_content(content: &CodeContent) -> String {
-  let mut map = serde_json::Map::new();
-  map.insert("version".to_string(), Value::Number(1.into()));
-  map.insert(
-    "language".to_string(),
-    Value::String(content.language.clone()),
-  );
-  map.insert("source".to_string(), Value::String(content.source.clone()));
-  serde_json::to_string(&Value::Object(map)).unwrap_or_default()
+  #[derive(serde::Serialize)]
+  struct Stored<'a> {
+    version: u8,
+    language: &'a str,
+    source: &'a str,
+  }
+  serde_json::to_string(&Stored {
+    version: 1,
+    language: &content.language,
+    source: &content.source,
+  })
+  .unwrap_or_default()
 }
 
 /// Parsed canonical File Note content.
@@ -237,16 +249,22 @@ pub fn create_empty_render_content() -> RenderContent {
 
 /// Serializes a Render Note for storage (always the current v2 shape).
 pub fn serialize_render_content(content: &RenderContent) -> String {
-  let mut map = serde_json::Map::new();
-  map.insert("version".to_string(), Value::Number(2.into()));
-  map.insert("source".to_string(), Value::String(content.source.clone()));
-  map.insert("mode".to_string(), Value::String(content.mode.clone()));
-  map.insert("enabled".to_string(), Value::Bool(content.enabled));
-  map.insert(
-    "language".to_string(),
-    Value::String(content.language.clone()),
-  );
-  serde_json::to_string(&Value::Object(map)).unwrap_or_default()
+  #[derive(serde::Serialize)]
+  struct Stored<'a> {
+    version: u8,
+    source: &'a str,
+    mode: &'a str,
+    enabled: bool,
+    language: &'a str,
+  }
+  serde_json::to_string(&Stored {
+    version: 2,
+    source: &content.source,
+    mode: &content.mode,
+    enabled: content.enabled,
+    language: &content.language,
+  })
+  .unwrap_or_default()
 }
 
 /// The Markdown starter source (`MARKDOWN_STARTER_SOURCE`).
@@ -254,10 +272,16 @@ pub const MARKDOWN_STARTER_SOURCE: &str = "# Topic Title\n\n> A one-line summary
 
 /// Serializes Markdown page content for storage.
 pub fn serialize_markdown_content(markdown: &str) -> String {
-  let mut map = serde_json::Map::new();
-  map.insert("version".to_string(), Value::Number(1.into()));
-  map.insert("markdown".to_string(), Value::String(markdown.to_string()));
-  serde_json::to_string(&Value::Object(map)).unwrap_or_default()
+  #[derive(serde::Serialize)]
+  struct Stored<'a> {
+    version: u8,
+    markdown: &'a str,
+  }
+  serde_json::to_string(&Stored {
+    version: 1,
+    markdown,
+  })
+  .unwrap_or_default()
 }
 
 /// Starter content used when a Markdown page is created.

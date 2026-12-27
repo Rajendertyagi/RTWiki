@@ -177,7 +177,7 @@ pub(crate) async fn put_desktop_settings(
     Err(response) => return response,
   };
   let obj = match body_object(&body) {
-    Ok(obj) => obj.clone(),
+    Ok(obj) => obj,
     Err(response) => return response,
   };
   let close_behavior = obj.get("closeBehavior");
@@ -228,7 +228,7 @@ pub(crate) async fn put_appearance_settings(
     Err(response) => return response,
   };
   let obj = match body_object(&body) {
-    Ok(obj) => obj.clone(),
+    Ok(obj) => obj,
     Err(response) => return response,
   };
   let theme_id = obj.get("themeId");
@@ -289,7 +289,7 @@ pub(crate) async fn put_ai_tools_settings(
     Err(response) => return response,
   };
   let obj = match body_object(&body) {
-    Ok(obj) => obj.clone(),
+    Ok(obj) => obj,
     Err(response) => return response,
   };
   // `input.enabled ?? current.enabled`: an absent key or an explicit

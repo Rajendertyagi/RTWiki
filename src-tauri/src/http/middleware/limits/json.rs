@@ -4,7 +4,7 @@
 use crate::core::config::MAX_SCHEDULE_JSON_BODY_BYTES;
 use crate::core::error::json_error;
 use axum::{
-  body::{Body, Bytes},
+  body::Body,
   extract::Request,
   http::{header, StatusCode},
 };
@@ -69,11 +69,12 @@ pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonB
     }
   }
 
-  // Streamed ceiling: collect at most `max_bytes + 1` bytes.
-  let bytes = collect_body_limited(req.into_body(), max_bytes).await;
-  let bytes = match bytes {
+  // Streamed ceiling: `axum::body::to_bytes` fails as soon as more than
+  // `max_bytes` arrive (or on a truncated/errored stream), answering 413
+  // rather than buffering unboundedly or silently parsing a partial body.
+  let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
     Ok(bytes) => bytes,
-    Err(()) => {
+    Err(_) => {
       return Err(json_error(
         StatusCode::PAYLOAD_TOO_LARGE,
         "Request body too large",
@@ -83,21 +84,19 @@ pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonB
   if bytes.is_empty() {
     return Err(json_error(StatusCode::BAD_REQUEST, "Empty request body"));
   }
-  // Bun decodes the body as UTF-8 text (`c.req.text()`, a
-  // TextDecoder with replacement semantics) and parses that text:
-  // invalid UTF-8 becomes U+FFFD replacement characters, so invalid
-  // bytes *inside* a JSON string still parse (with replacements),
-  // while structurally invalid JSON still fails as `Invalid JSON`.
-  // Valid UTF-8 parses straight out of the collected `Bytes` (no
-  // second copy); only the invalid case builds the lossy String that
-  // mirrors the TextDecoder outcome.
-  let parsed = match std::str::from_utf8(&bytes) {
-    Ok(_) => serde_json::from_slice::<Value>(&bytes),
-    Err(_) => serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes)),
-  };
-  match parsed {
+  match decode_json_lossy(&bytes) {
     Ok(value) => Ok(value),
     Err(_) => Err(json_error(StatusCode::BAD_REQUEST, "Invalid JSON")),
+  }
+}
+
+/// Decodes JSON bytes using UTF-8 replacement semantics (matching Bun's
+/// `c.req.text()` `TextDecoder`). Valid UTF-8 parses straight out of `bytes`;
+/// only invalid UTF-8 allocates a lossy `String`.
+pub(crate) fn decode_json_lossy(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+  match std::str::from_utf8(bytes) {
+    Ok(_) => serde_json::from_slice::<Value>(bytes),
+    Err(_) => serde_json::from_str::<Value>(&String::from_utf8_lossy(bytes)),
   }
 }
 
@@ -108,21 +107,4 @@ pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonB
 #[allow(clippy::result_large_err)]
 pub async fn read_json(req: Request<Body>) -> JsonBodyResult {
   read_json_with_limit(req, MAX_SCHEDULE_JSON_BODY_BYTES).await
-}
-
-/// Collects a body, failing as soon as more than `max_bytes` arrive.
-/// Any body-read error is reported as `Err(())` as well, so the caller
-/// answers 413 for both an over-limit body and a truncated stream.
-/// Bun's `c.req.text()` rejection would reach `onError` (500), so this
-/// is a refusal either way, never a silent partial parse.
-async fn collect_body_limited(body: Body, max_bytes: usize) -> Result<Bytes, ()> {
-  // `to_bytes` with a limit refuses (without buffering past it) a body
-  // larger than the ceiling — the same refusal Bun reaches by
-  // measuring the decoded text, with bounded memory. A mid-stream
-  // read failure also lands here; Bun's `c.req.text()` rejection
-  // would reach `onError` (500), so a truncated stream is reported
-  // as over-limit rather than parsed — a refusal either way, never
-  // a silent partial parse. The `Bytes` is handed on without a
-  // `to_vec()` copy; the parser reads it in place.
-  axum::body::to_bytes(body, max_bytes).await.map_err(|_| ())
 }

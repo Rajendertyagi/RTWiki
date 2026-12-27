@@ -176,11 +176,7 @@ impl AdmissionState {
   }
 
   pub(super) fn in_flight_count(&self) -> usize {
-    self
-      .inner
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .in_flight
+    *self.rx.borrow()
   }
 
   pub(super) fn subscribe(&self) -> watch::Receiver<usize> {

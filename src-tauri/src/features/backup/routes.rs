@@ -21,7 +21,7 @@ use super::restore_service::{
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
-use crate::core::error::{internal_error_response, json_error, not_found_response};
+use crate::core::error::{internal_error_response, json_error, method_not_found};
 use crate::core::state::AppState;
 use crate::features::settings::repo::{is_valid_backup_interval, json_integer, SettingsError};
 use crate::features::settings::service as settings_service;
@@ -38,12 +38,6 @@ use axum::{
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
-
-/// Wrong-method fallback: Bun has no 405 -- an unmatched method+path falls
-/// through to `app.notFound` (`app.ts:402`), the JSON not-found body.
-async fn method_not_found() -> Response {
-  not_found_response()
-}
 
 /// `{error: 'Backup is unavailable'}` at 503, the empty-data-directory case
 /// (`routes/backup.ts:50`).
@@ -105,13 +99,19 @@ pub async fn restore_preflight(
       "Invalid shutdown token",
     ));
   }
-  let parsed = read_json(req).await.map_err(|_| {
-    restore_preflight_refusal(
-      StatusCode::BAD_REQUEST,
-      "invalid-request",
-      "Request body must be a JSON object",
-    )
-  })?;
+  let parsed = match read_json(req).await {
+    Ok(value) => value,
+    Err(err_resp) => {
+      let status = err_resp.status();
+      let message = axum::body::to_bytes(err_resp.into_body(), 4096)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| "Request body must be a JSON object".to_string());
+      return Err(restore_preflight_refusal(status, "invalid-request", &message));
+    }
+  };
   let body = parsed.as_object();
   let filename = match body
     .and_then(|body| body.get("file"))

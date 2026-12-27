@@ -204,28 +204,7 @@ where
   inner
 }
 
-/// `BEGIN IMMEDIATE`, run `f`, `COMMIT` on success, `ROLLBACK` on any
-/// error — Bun's transactional-wrapper shape verbatim (see the pages
-/// repository's identical helper for the commit-failure rationale).
-pub(crate) fn with_immediate_tx<T>(
-  conn: &mut Connection,
-  f: impl FnOnce(&mut Connection) -> AttachmentResult<T>,
-) -> AttachmentResult<T> {
-  conn.execute_batch("BEGIN IMMEDIATE")?;
-  match f(conn) {
-    Ok(value) => match conn.execute_batch("COMMIT") {
-      Ok(()) => Ok(value),
-      Err(commit_err) => {
-        let _ = conn.execute_batch("ROLLBACK");
-        Err(commit_err.into())
-      }
-    },
-    Err(err) => {
-      let _ = conn.execute_batch("ROLLBACK");
-      Err(err)
-    }
-  }
-}
+pub(crate) use crate::core::db::with_immediate_tx;
 
 /// Bun `toRecord`, including its kind mapping (unknown stored kinds
 /// read as `image`).

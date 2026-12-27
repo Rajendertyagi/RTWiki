@@ -9,17 +9,12 @@ use super::super::models::{
 };
 use super::super::snapshot::SNAPSHOT_FAILED_MESSAGE;
 use crate::core::error::{internal_error_response, json_error};
+pub(super) use crate::core::error::method_not_found;
 use crate::core::logging::SharedLogger;
 use crate::features::pages::models::is_schema_uuid;
 use crate::features::pages::routes::{enum_error, expected_string, json_int, received};
 use axum::{http::StatusCode, response::Response};
 use serde_json::{json, Map, Value};
-
-/// Wrong-method fallback: Bun has no 405 — an unmatched method+path
-/// falls through to `app.notFound` (`app.ts:402`).
-pub(super) async fn method_not_found() -> Response {
-  crate::core::error::not_found_response()
-}
 
 pub(super) fn validation_error(message: &str) -> Response {
   json_error(StatusCode::BAD_REQUEST, message)

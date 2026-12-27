@@ -30,11 +30,11 @@ impl RateLimiter {
 
   /// True when the hit is admitted (and recorded).
   pub fn allow(&self) -> bool {
-    let now = Instant::now();
     // A panic while the window was locked must not lock this limiter
     // into refusing every request forever: recover the recorded hits
     // and keep enforcing the rolling window over them.
     let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
     while let Some(oldest) = hits.front() {
       if now.duration_since(*oldest) < self.window {
         break;

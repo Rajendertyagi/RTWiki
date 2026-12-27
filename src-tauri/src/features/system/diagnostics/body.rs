@@ -2,7 +2,7 @@
 
 use super::rate_limit::RateLimiter;
 use crate::core::error::json_error;
-use crate::http::middleware::limits::declared_content_length;
+use crate::http::middleware::limits::{decode_json_lossy, declared_content_length};
 use crate::http::middleware::origin::is_same_origin;
 use axum::{
   body::Body,
@@ -51,6 +51,11 @@ pub(super) async fn read_diagnostics_body(
       ));
     }
   }
+  // Enforce rate limit after cheap origin/header/declared-size checks,
+  // before buffering up to `max_bytes` of request body.
+  if !limiter.allow() {
+    return Err(json_error(StatusCode::TOO_MANY_REQUESTS, too_many_message));
+  }
   let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
     Ok(bytes) => bytes,
     Err(_) => {
@@ -60,15 +65,9 @@ pub(super) async fn read_diagnostics_body(
       ));
     }
   };
-  if !limiter.allow() {
-    return Err(json_error(StatusCode::TOO_MANY_REQUESTS, too_many_message));
-  }
-  // Bun decodes with replacement semantics (`c.req.text()`), so
-  // invalid UTF-8 inside a JSON string parses with U+FFFD; an empty
-  // body fails JSON.parse and answers `Invalid JSON` here (unlike
-  // the shared reader's `Empty request body`).
-  let text = String::from_utf8_lossy(&bytes);
-  match serde_json::from_str::<Value>(&text) {
+  // Shared lossy UTF-8 JSON decode (`decode_json_lossy`); empty bodies fail
+  // JSON parse and answer `Invalid JSON` here (unlike `read_json_with_limit`).
+  match decode_json_lossy(&bytes) {
     Ok(value) => Ok(value),
     Err(_) => Err(json_error(StatusCode::BAD_REQUEST, "Invalid JSON")),
   }

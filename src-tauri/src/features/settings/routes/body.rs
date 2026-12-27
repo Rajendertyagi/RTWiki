@@ -1,16 +1,11 @@
 //! Body reading and refusal helpers shared by the settings handlers.
 
 use super::MAX_SETTINGS_BODY_BYTES;
-use crate::core::error::{json_error, not_found_response};
+use crate::core::error::json_error;
+pub(super) use crate::core::error::method_not_found;
 use crate::http::middleware::read_json_with_limit;
 use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
 use serde_json::{Map, Value};
-
-/// Wrong-method fallback: Bun has no 405 — an unmatched method+path
-/// falls through to `app.notFound` (`app.ts:402`).
-pub(super) async fn method_not_found() -> Response {
-  not_found_response()
-}
 
 pub(super) fn validation_error(message: &str) -> Response {
   json_error(StatusCode::BAD_REQUEST, message)

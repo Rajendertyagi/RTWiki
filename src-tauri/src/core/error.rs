@@ -124,9 +124,74 @@ pub fn forbidden_response() -> Response {
   json_error_with_code(StatusCode::FORBIDDEN, "Forbidden", "forbidden")
 }
 
+/// Stable machine-readable error codes shared between the Rust HTTP layer
+/// and TypeScript frontend (`src/shared/contracts/errors.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiErrorCode {
+  Forbidden,
+  NotFound,
+  MethodNotAllowed,
+  InvalidRequest,
+  UnsupportedMediaType,
+  PayloadTooLarge,
+  RateLimited,
+  VersionConflict,
+  RecoveryDataExpired,
+  InternalError,
+  NoFile,
+  InvalidField,
+  ServiceUnavailable,
+  ConfirmationRequired,
+}
+
+impl ApiErrorCode {
+  pub const ALL: &'static [Self] = &[
+    Self::Forbidden,
+    Self::NotFound,
+    Self::MethodNotAllowed,
+    Self::InvalidRequest,
+    Self::UnsupportedMediaType,
+    Self::PayloadTooLarge,
+    Self::RateLimited,
+    Self::VersionConflict,
+    Self::RecoveryDataExpired,
+    Self::InternalError,
+    Self::NoFile,
+    Self::InvalidField,
+    Self::ServiceUnavailable,
+    Self::ConfirmationRequired,
+  ];
+
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Forbidden => "forbidden",
+      Self::NotFound => "not_found",
+      Self::MethodNotAllowed => "method_not_allowed",
+      Self::InvalidRequest => "invalid_request",
+      Self::UnsupportedMediaType => "unsupported_media_type",
+      Self::PayloadTooLarge => "payload_too_large",
+      Self::RateLimited => "rate_limited",
+      Self::VersionConflict => "version_conflict",
+      Self::RecoveryDataExpired => "recovery_data_expired",
+      Self::InternalError => "internal_error",
+      Self::NoFile => "no_file",
+      Self::InvalidField => "invalid_field",
+      Self::ServiceUnavailable => "service_unavailable",
+      Self::ConfirmationRequired => "confirmation_required",
+    }
+  }
+}
+
 /// The router `notFound` body (`app.ts:402`).
 pub fn not_found_response() -> Response {
   json_error(StatusCode::NOT_FOUND, "Not found")
+}
+
+/// Shared wrong-method fallback for routers that answer 404 JSON on unmatched
+/// method+path (Bun has no 405 outside diagnostics).
+pub(crate) async fn method_not_found() -> Response {
+  not_found_response()
 }
 
 impl IntoResponse for CoreError {

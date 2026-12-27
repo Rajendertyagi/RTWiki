@@ -15,6 +15,7 @@ mod common;
 
 mod deferred;
 mod diagram;
+mod error_catalog;
 mod infra;
 mod pages;
 

@@ -336,7 +336,7 @@ pub async fn apply_preset(
       }
       repo::bulk_insert_schedule_entries(conn, &entries)?;
       repo::bulk_insert_reminders(conn, &reminders)?;
-      Ok(())
+      Ok::<(), crate::features::schedule::models::ScheduleError>(())
     })?;
     Ok(snapshot)
   })

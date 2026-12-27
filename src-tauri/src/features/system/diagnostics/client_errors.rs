@@ -117,23 +117,10 @@ pub(super) fn is_valid_zod_datetime(value: &str) -> bool {
       return false;
     }
   }
-  if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+  let Some(date) = chrono::NaiveDate::from_ymd_opt(year as i32, month, day) else {
     return false;
-  }
-  let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-  let days_in_month = match month {
-    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-    4 | 6 | 9 | 11 => 30,
-    2 => {
-      if leap {
-        29
-      } else {
-        28
-      }
-    }
-    _ => return false,
   };
-  (1..=days_in_month).contains(&day)
+  date.and_hms_opt(hour, minute, second).is_some()
 }
 
 pub(super) fn parse_client_error(body: &Value) -> Option<ClientErrorReport> {

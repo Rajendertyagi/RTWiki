@@ -195,7 +195,6 @@ pub(super) fn parse_preset_data(body: &Value) -> Result<SchedulePresetData, Stri
 pub(super) fn parse_create_preset(body: &Value) -> Result<(String, SchedulePresetData), String> {
   let obj = body_object(body)?;
   let name = length_checked_string(obj, "name", 1, 120, Some("Name is required"))?;
-  let data_value = obj.get("data").cloned().unwrap_or(Value::Null);
   // A missing `data` reports `received undefined`, not null.
   let data = match obj.get("data") {
     None => {
@@ -204,7 +203,7 @@ pub(super) fn parse_create_preset(body: &Value) -> Result<(String, SchedulePrese
         received(None)
       ))
     }
-    Some(_) => parse_preset_data(&data_value)?,
+    Some(value) => parse_preset_data(value)?,
   };
   Ok((name, data))
 }
