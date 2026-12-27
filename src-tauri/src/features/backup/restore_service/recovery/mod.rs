@@ -211,11 +211,28 @@ pub fn recover_recorded_database(
   let plan = recorded_recovery_for(data_dir, operation_id)?;
   let ledger = ControlLedger::open_existing(data_dir)?;
   let preserved = data_dir.join(&plan.preserved_filename);
-  // 1. Refuse unrecorded sidecars beside the recorded single-file snapshot,
-  //    verify exact recorded identity (filename, byte size, SHA-256), and open
-  //    the preserved snapshot ONCE through the unified non-mutating inspector.
-  //    The same `InspectConnection` guard proves integrity/generation and
-  //    drives the native Backup API copy below (no second open or copy).
+  // 1. Open the preserved snapshot ONCE through the unified non-mutating
+  //    inspector first, then verify unrecorded sidecars, recorded identity
+  //    (byte size, SHA-256), and integrity/generation while that single
+  //    `InspectConnection` guard is held. The same connection drives the
+  //    native Backup API copy below (no second open or copy).
+  let preserved_insp = match open_for_inspection(&preserved) {
+    InspectOpen::Ready(insp) => insp,
+    InspectOpen::Missing => {
+      return Err("the recorded preserved database is missing; nothing was changed".to_string());
+    }
+    InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => {
+      return Err(
+        "the recorded preserved database did not verify (NotADatabase); nothing was changed"
+          .to_string(),
+      );
+    }
+    InspectOpen::IoOrLockError(detail) => {
+      return Err(format!(
+        "the recorded preserved database cannot be opened ({detail}); nothing was changed"
+      ));
+    }
+  };
   for suffix in LIVE_DATABASE_SUFFIXES
     .iter()
     .copied()
@@ -248,23 +265,6 @@ pub fn recover_recorded_database(
       plan.preserved_filename
     ));
   }
-  let preserved_insp = match open_for_inspection(&preserved) {
-    InspectOpen::Ready(insp) => insp,
-    InspectOpen::Missing => {
-      return Err("the recorded preserved database is missing; nothing was changed".to_string());
-    }
-    InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => {
-      return Err(
-        "the recorded preserved database did not verify (NotADatabase); nothing was changed"
-          .to_string(),
-      );
-    }
-    InspectOpen::IoOrLockError(detail) => {
-      return Err(format!(
-        "the recorded preserved database cannot be opened ({detail}); nothing was changed"
-      ));
-    }
-  };
   prove_database_connection(
     preserved_insp.conn(),
     &[plan.expected_generation.as_str()],

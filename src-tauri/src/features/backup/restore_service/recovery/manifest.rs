@@ -6,10 +6,15 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Checks whether `path` is a regular file, distinguishing a genuinely absent
-/// entry (`Ok(false)`) from permission/I/O errors (`Err`).
+/// entry (`Ok(false)`) from non-file entries (`Err`) and permission/I/O errors
+/// (`Err`).
 fn is_existing_file(path: &Path) -> Result<bool, String> {
   match std::fs::metadata(path) {
-    Ok(meta) => Ok(meta.is_file()),
+    Ok(meta) if meta.is_file() => Ok(true),
+    Ok(_) => Err(format!(
+      "{} is not a regular file; refusing to treat it as absent",
+      path.display()
+    )),
     Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
     Err(err) => Err(format!("{} cannot be inspected: {err}", path.display())),
   }

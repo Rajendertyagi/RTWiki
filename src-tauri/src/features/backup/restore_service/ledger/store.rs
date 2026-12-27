@@ -10,7 +10,7 @@ use super::types::{
   RestoreOperationRecord,
 };
 use super::validation::{
-  is_bare_name, is_sha256_hex, validate_manifest, validate_operation, verify_or_migrate_ledger,
+  is_bare_name, is_sha256_hex, validate_manifest, validate_operation, verify_ledger,
 };
 use crate::core::config::RESTORE_CONTROL_SCHEMA_VERSION;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -50,7 +50,7 @@ impl ControlLedger {
       true,
       "the restore control ledger cannot be opened",
     )?;
-    verify_or_migrate_ledger(&conn).map_err(|fault| match fault {
+    verify_ledger(&conn).map_err(|fault| match fault {
       ControlLedgerRead::Uninitialized(detail) | ControlLedgerRead::Unusable(detail) => detail,
       _ => "the restore control ledger cannot be used".to_string(),
     })?;
@@ -103,7 +103,7 @@ impl ControlLedger {
         ));
       }
     } else {
-      verify_or_migrate_ledger(&conn).map_err(|fault| match fault {
+      verify_ledger(&conn).map_err(|fault| match fault {
         ControlLedgerRead::Uninitialized(detail) | ControlLedgerRead::Unusable(detail) => detail,
         _ => "the restore control ledger cannot be used".to_string(),
       })?;

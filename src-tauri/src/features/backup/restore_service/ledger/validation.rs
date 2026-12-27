@@ -336,22 +336,6 @@ pub(super) fn verify_ledger(conn: &Connection) -> Result<ControlLedgerSnapshot, 
   Ok(snapshot)
 }
 
-/// Read-only verification for [`inspect_control_ledger`]: accepts verified v3
-/// ledgers without mutating the file; refuses every other version.
-pub(super) fn verify_ledger_for_read(
-  conn: &Connection,
-) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
-  verify_ledger(conn)
-}
-
-/// Writable open verification: verifies v3 directly and refuses every other
-/// version without initializing or overwriting unsupported ledgers.
-pub(super) fn verify_or_migrate_ledger(
-  conn: &Connection,
-) -> Result<ControlLedgerSnapshot, ControlLedgerRead> {
-  verify_ledger(conn)
-}
-
 /// Inspects the control ledger read-only. Never creates, never resets.
 pub fn inspect_control_ledger(data_dir: &Path) -> ControlLedgerRead {
   if data_dir.as_os_str().is_empty() {
@@ -378,7 +362,7 @@ pub fn inspect_control_ledger(data_dir: &Path) -> ControlLedgerRead {
     // foreign ledger, not readable history.
     Err(detail) => return ControlLedgerRead::Uninitialized(detail),
   };
-  match verify_ledger_for_read(&conn) {
+  match verify_ledger(&conn) {
     Ok(snapshot) => ControlLedgerRead::Ready(snapshot),
     Err(fault) => fault,
   }
@@ -423,7 +407,7 @@ pub fn inspect_control_ledger_offline(data_dir: &Path) -> ControlLedgerRead {
           return ControlLedgerRead::Uninitialized(format!("cannot read ledger header: {e}"));
         }
       }
-      verify_ledger_for_read(insp.conn()).map_or_else(|fault| fault, ControlLedgerRead::Ready)
+      verify_ledger(insp.conn()).map_or_else(|fault| fault, ControlLedgerRead::Ready)
     }
   }
 }

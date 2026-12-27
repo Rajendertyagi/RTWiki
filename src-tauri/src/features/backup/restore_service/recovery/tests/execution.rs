@@ -282,6 +282,20 @@ async fn recovery_refuses_unrecorded_sidecar_beside_preserved_snapshot() {
   }
 }
 
+#[tokio::test]
+async fn recovery_manifest_refuses_non_file_entry_at_live_path() {
+  let dir = TempDir::new("non-file-live");
+  let live = dir.path().join(DATABASE_FILENAME);
+  std::fs::create_dir(&live).expect("create directory at live path");
+
+  let err = current_live_manifest(dir.path())
+    .expect_err("directory at live database path must be refused, not treated as absent");
+  assert!(
+    err.contains("not a regular file"),
+    "expected non-regular-file refusal, got: {err}"
+  );
+}
+
 /// Two unresolved operations with recovery evidence are ambiguous: the
 /// selection refuses instead of ordering them, and the dialog therefore has
 /// no operation to offer. An exact operation id (which only startup can
