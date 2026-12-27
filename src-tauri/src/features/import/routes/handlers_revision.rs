@@ -94,12 +94,20 @@ pub(crate) async fn file_note_revision(
     Err(err) => return import_multipart_error_response(err),
   };
   let Some(file) = form.last_file("file") else {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      "No file was provided.",
+      ApiErrorCode::NoFile,
+    );
   };
   let fields = match validate_revision_fields(&form) {
     Ok(fields) => fields,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &message,
+        ApiErrorCode::InvalidField,
+      )
     }
   };
 
@@ -176,9 +184,11 @@ pub(crate) async fn file_note_revision(
         code,
       )
     }
-    Err(CommitError::Validation(message)) => {
-      json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(CommitError::Validation(message)) => json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      &message,
+      ApiErrorCode::InvalidField,
+    ),
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_revision_failed", &err);
       json_error_with_code(

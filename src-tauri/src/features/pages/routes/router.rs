@@ -2,7 +2,7 @@ use super::*;
 
 /// Wrong-method fallback for every pages MethodRouter: Bun has no
 /// 405 — an unmatched method+path falls through to `app.notFound`
-/// (`app.ts:402`), the JSON `{"error":"Not found"}` body.
+/// (`app.ts:402`), the JSON `{"error":"Not found","code":"not_found"}` body.
 async fn method_not_found() -> Response {
   not_found_response()
 }

@@ -46,7 +46,13 @@ pub(crate) async fn list_revisions(
 ) -> Response {
   match service::page_exists_including_trashed(&state.db, &id).await {
     Ok(true) => {}
-    Ok(false) => return json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(false) => {
+      return json_error(
+        StatusCode::NOT_FOUND,
+        ApiErrorCode::NotFound,
+        "Page not found",
+      )
+    }
     Err(err) => return page_error_response_with_logger(&err, &state.logger),
   }
   match service::list_page_revisions(&state.db, &id, None).await {
@@ -67,7 +73,11 @@ pub(crate) async fn restore_revision(
   };
   match service::restore_page(&state.db, &id, &input).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found in trash"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found in trash",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -87,7 +97,11 @@ pub(crate) async fn permanent_delete(
   }
   match service::permanently_delete_page(&state.db, &id, None).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found in trash"),
+    Ok(false) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found in trash",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }

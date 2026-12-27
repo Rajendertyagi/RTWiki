@@ -1,7 +1,7 @@
 # API Route Inventory — Rust backend
 
 **Status:** Checked-in inventory (Phase 0a of [RTWiki_Frontend_Rust_Integration_Durability_Plan.md](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) §6 and §7).
-**Branch / HEAD:** `feature/rust-backend-migration` at `2544718` (2026-12-19).
+**Branch / HEAD:** `feature/rust-backend-migration` (reconciled for P2-1b on 2026-12-27; prior baseline `2544718`).
 **Scope:** every production HTTP route the Rust/Axum backend registers. Source of truth: `src-tauri/src/http/router.rs` and the feature routers it nests. Tauri IPC commands (`get_close_behavior`, `restart_server`, …) are not HTTP routes and are out of scope here.
 
 This document is the API-contract reference the plan requires before any DTO or response-handling change (P2.2, P2.8, Phase 4 item 1). When a route changes, update this document in the same change.
@@ -49,21 +49,21 @@ There is **no global request-body ceiling**: every limit below is enforced per r
 | Import | 5 |
 | Schedule | 15 |
 | Settings | 8 |
-| Backup | 5 |
+| Backup | 6 |
 | Shutdown | 2 |
 | Diagnostics | 2 |
 | Static fallback | 1 catch-all |
-| **Total** | **75** (74 explicit method+path operations + 1 fallback) |
+| **Total** | **76** (75 explicit method+path operations + 1 fallback) |
 
-Of the 74 explicit operations, **31 are documented in `/openapi.json`** (26 paths, all `ai-safe`, all therefore AI tools) and **43 are deliberately undocumented**.
+Of the 75 explicit operations, **31 are documented in `/openapi.json`** (26 paths, all `ai-safe`, all therefore AI tools) and **44 are deliberately undocumented**.
 
 ## 4. Body readers and limits
 
 | Reader | Used by | Limit | Refusals |
 |---|---|---|---|
-| `read_json_with_limit` | pages (4 MiB), import confirm (4 MiB), schedule/presets (1 MiB), backup settings/run/restore (1 MiB) | per call | `415` unless the media-type essence is `application/json` or `*+json`; `413` when declared `Content-Length` or streamed bytes exceed the limit; `400 {"error":"Empty request body"}`; `400 {"error":"Invalid JSON"}` |
-| `read_settings_body` | settings PUTs | 4 KiB (`MAX_SETTINGS_BODY_BYTES`) | as above, plus `400 {"error":"Invalid JSON"}` for a parsed non-object |
-| `read_diagnostics_body` | client-errors, client-debug-events | 8 KiB / 32 KiB | `403` if not same-origin; `400 {"error":"Expected application/json"}` (case-sensitive `contains` check); `413 {"error":"Payload too large"}`; `429` when rate-limited; `400 {"error":"Invalid JSON"}` |
+| `read_json_with_limit` | pages (4 MiB), import confirm (4 MiB), schedule/presets (1 MiB), backup settings/run/restore (1 MiB) | per call | `415` unless the media-type essence is `application/json` or `*+json`; `413` when declared `Content-Length` or streamed bytes exceed the limit; `400 {"error":"Empty request body","code":"invalid_request"}`; `400 {"error":"Invalid JSON","code":"invalid_request"}` |
+| `read_settings_body` | settings PUTs | 4 KiB (`MAX_SETTINGS_BODY_BYTES`) | as above, plus `400 {"error":"Invalid JSON","code":"invalid_request"}` for a parsed non-object |
+| `read_diagnostics_body` | client-errors, client-debug-events | 8 KiB / 32 KiB | `403` if not same-origin; `400 {"error":"Expected application/json","code":"invalid_request"}` (case-sensitive `contains` check); `413 {"error":"Payload too large","code":"payload_too_large"}`; `429` when rate-limited (checked before body read); `400 {"error":"Invalid JSON","code":"invalid_request"}` |
 | `read_multipart_with_limit` | import (5 routes), attachment upload | 100 MiB (`PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES`) | `parseInt` `Content-Length` precheck (skipped with `Transfer-Encoding`), then a streaming ceiling; `413` on overflow; `415`/`400` media-type refusals per route; malformed multipart → route-specific (see rows) |
 
 Constants live once in `src-tauri/src/core/config` (`MAX_PAGE_JSON_BODY_BYTES = 4 MiB`, `MAX_SCHEDULE_JSON_BODY_BYTES = 1 MiB`, `MAX_CLIENT_ERROR_BODY_BYTES = 8 KiB`, `MAX_CLIENT_DEBUG_BODY_BYTES = 32 KiB`, `PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 MiB`).
@@ -96,7 +96,7 @@ Specialized non-standard wire envelopes are preserved unchanged: restore preflig
 
 | Method + path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|
-| `GET /health` (also HEAD) | none | `200 {"status":"ok","app":"RTWiki","version":"0.1.0","db":{"ready":true},"time":"<ISO-8601 UTC ms>"}` | `503` with `status:"error"`, `db.ready:false` when the `SELECT 1` round-trip through `DbWorker` fails; any other method → `404 {"error":"Not found"}` | no | no |
+| `GET /health` (also HEAD) | none | `200 {"status":"ok","app":"RTWiki","version":"0.1.0","db":{"ready":true},"time":"<ISO-8601 UTC ms>"}` | `503` with `status:"error"`, `db.ready:false` when the `SELECT 1` round-trip through `DbWorker` fails; any other method → `404 {"error":"Not found","code":"not_found"}` | no | no |
 
 Notes: liveness only (a `SELECT 1`), never the startup integrity check. `time` is taken before the probe. No query parameters.
 
@@ -104,7 +104,7 @@ Notes: liveness only (a `SELECT 1`), never the startup integrity check. `time` i
 
 | Method + path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|
-| `GET /openapi.json` | none | `200` the cached spec, `content-type: application/json` | non-GET/HEAD → `404 {"error":"Not found"}` | it *is* the document | no (not an operation) |
+| `GET /openapi.json` | none | `200` the cached spec, `content-type: application/json` | non-GET/HEAD → `404 {"error":"Not found","code":"not_found"}` | it *is* the document | no (not an operation) |
 | `GET /api/ai/tools` | none | `200 {"tools":[…],"enabled":<bool>,"groups":{pages,attachments,schedule,settings,import}}` | non-GET/HEAD → `404` | no | it *is* the manifest |
 
 Notes:
@@ -117,7 +117,7 @@ Notes:
 
 Mounted at `/api/pages` (`pages_router`). Request bodies on the JSON routes go through the shared page reader: `4 MiB` ceiling, JSON media type required, `400` for empty/invalid JSON, validation messages are Bun's Zod first-issue text.
 
-Page error mapping (shared): `400` validation, `404 {"error":"Page not found"}`, `409` version conflict with the fixed message "This page was changed in another tab or window…", hierarchy errors at their own status with their message, `410` recovery expiry (with code), diagram `404`/`422`, and the generic `500` for database/unknown failures. Exceptions are noted per route.
+Page error mapping (shared): `400` validation (`invalid_request`), `404 {"error":"Page not found","code":"not_found"}`, `409` version conflict (`version_conflict`) with the fixed message "This page was changed in another tab or window…", hierarchy errors at their own status with their message and `code`, `410` recovery expiry (`recovery_data_expired`), diagram `404`/`422`, and the generic `500 {"error":"Internal server error","code":"internal_error"}` for database/unknown failures. Exceptions are noted per route.
 
 | # | Method + path | Query / path | Body | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|---|
@@ -278,8 +278,8 @@ Mounted at `/api/shutdown`. Neither route is in OpenAPI or the AI manifest.
 
 | # | Method + path | Headers | Success | Errors | OpenAPI | AI tool |
 |---|---|---|---|---|---|---|
-| 69 | `POST /api/shutdown` | `x-rtwiki-shutdown-token` required; same-origin re-checked in the handler | `202 {"status":"shutting_down"}` (cancels the process shutdown signal; the shell lifecycle owns completion) | `403 {"error":"Forbidden"}` (origin), `403 {"error":"Invalid shutdown token"}`, `405 {"error":"Method not allowed"}` for other methods on `/` | **no** | no |
-| 70 | `GET /api/shutdown/token` | same-origin re-checked in the handler (it is a GET, so the origin middleware does not cover it) | `200 {"token":"<per-process uuid>"}` | `403 {"error":"Forbidden"}`; other methods → `404` | **no** | no |
+| 69 | `POST /api/shutdown` | `x-rtwiki-shutdown-token` required; same-origin re-checked in the handler | `202 {"status":"shutting_down"}` (cancels the process shutdown signal; the shell lifecycle owns completion) | `403 {"error":"Forbidden","code":"forbidden"}` (origin), `403 {"error":"Invalid shutdown token","code":"forbidden"}`, `405 {"error":"Method not allowed","code":"method_not_allowed"}` for other methods on `/` | **no** | no |
+| 70 | `GET /api/shutdown/token` | same-origin re-checked in the handler (it is a GET, so the origin middleware does not cover it) | `200 {"token":"<per-process uuid>"}` | `403 {"error":"Forbidden","code":"forbidden"}`; other methods → `404` | **no** | no |
 
 Notes: the token is a per-process UUIDv4 (`core/state.rs`), required by this route and by backup restore. The handler-level same-origin check on the GET is load-bearing: without it any page could read the token.
 
@@ -298,20 +298,20 @@ Mounted at `/api/client-errors` and `/api/client-debug-events`. Neither is in Op
 
 | Aspect | Behaviour |
 |---|---|
-| Paths starting `/api` or exactly `/health` | `404 {"error":"Not found"}` (never a file) |
+| Paths starting `/api` or exactly `/health` | `404 {"error":"Not found","code":"not_found"}` (never a file) |
 | Method restriction | None: any method reaches the handler; only HEAD suppresses the body. Existing files are served for any method, and the SPA fallback answers any method. (Deliberate Bun parity; not a 405.) |
-| Malformed percent-encoding | `400 {"error":"Bad request"}` |
-| Path traversal (outside the frontend root, incl. `..foo` first segment) | `403 {"error":"Forbidden"}` |
+| Malformed percent-encoding | `400 {"error":"Bad request","code":"invalid_request"}` |
+| Path traversal (outside the frontend root, incl. `..foo` first segment) | `403 {"error":"Forbidden","code":"forbidden"}` |
 | Existing file | `200` with content type from the extension map, `Content-Length`, streamed body from disk (HEAD: headers only), `Cache-Control: public, max-age=31536000, immutable` |
 | Existing `.html` document | `200 text/html`, `Cache-Control: no-store`, per-request nonce meta injected, pre-paint theme bootstrap script/style injected from the (theme id, scheme, mtimes) cache |
 | `/render-compiler-worker.js` | as a normal asset plus the worker CSP `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'` |
-| Missing file whose path contains a `.` | `404 {"error":"Not found"}` |
+| Missing file whose path contains a `.` | `404 {"error":"Not found","code":"not_found"}` |
 | Missing file without a `.` (SPA navigation) | `200 index.html` (same nonce/theme handling), or `404` if `index.html` is missing |
 | `/` | `index.html` |
 
 ## 19. OpenAPI / AI-tools exposure summary
 
-- **Documented (31 operations, 26 paths, all `ai-safe`):** pages 9 (`/api/pages` GET+POST, `/batch`, `/batch-delete`, `/batch-move`, `/batch-restore`, `/{id}` GET+PATCH+DELETE, `/{id}/convert`, `/{id}/move`, `/{id}/duplicate`, `/{id}/restore`); page attachments 1; diagrams 3; attachments 6; import 1; schedule GETs 4; settings GETs 4.
+- **Documented (31 operations, 26 paths, all `ai-safe`):** pages 13 (`/api/pages` GET+POST, `/batch`, `/batch-delete`, `/batch-move`, `/batch-restore`, `/{id}` GET+PATCH+DELETE, `/{id}/convert`, `/{id}/move`, `/{id}/duplicate`, `/{id}/restore`); page attachments 1; diagrams 3; attachments 5; import 1; schedule GETs 4; settings GETs 4.
 - **AI groups:** `pages` (17 tools — the 13 page CRUD/batch/convert/move/duplicate/restore operations plus the 3 diagram operations and the page-attachments list), `attachments` (5), `schedule` (4), `settings` (4), `import` (1) — 31 tools total when everything is enabled.
 - **Deliberately untagged/undocumented (44 operations):** trash list, backlinks, links, revisions list/restore, permanent page delete, recovery operations; attachment trash/view/soft-delete/restore/permanent; all import preview/confirm/discard/file-note-revision routes; all schedule writes and presets; all settings writes; all backup routes; both shutdown routes; both diagnostics routes.
 - **Destructive/internal, must stay untagged:** `POST /api/backup/restore`, `POST /api/shutdown`, `DELETE /api/pages/{id}/permanent`, `DELETE /api/attachments/{id}/permanent`, `POST /api/schedule/presets/apply` with `mode:"replace"`, page/attachment soft-delete+restore and trash lists.

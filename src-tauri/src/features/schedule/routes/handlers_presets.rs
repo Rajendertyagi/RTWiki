@@ -66,7 +66,11 @@ pub(crate) async fn update_preset(
   };
   match service::update_preset(&state.db, &id, name, data).await {
     Ok(Some(preset)) => Json(serde_json::json!({"preset": preset})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Preset not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Preset not found",
+    ),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -78,7 +82,11 @@ pub(crate) async fn delete_preset(
 ) -> Response {
   match service::delete_preset(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Preset not found"),
+    Ok(false) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Preset not found",
+    ),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }

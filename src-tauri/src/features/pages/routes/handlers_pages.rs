@@ -120,7 +120,11 @@ pub(crate) async fn get_page(
 ) -> Response {
   match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -165,7 +169,11 @@ pub(crate) async fn update_page(
   };
   match service::update_page(&state.db, &id, &input, None).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -190,7 +198,11 @@ pub(crate) async fn delete_page(
 ) -> Response {
   match service::soft_delete_page(&state.db, &id, None).await {
     Ok(true) => Json(json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(false) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -245,7 +257,11 @@ pub(crate) async fn convert_page(
       );
       Json(Value::Object(out)).into_response()
     }
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -312,7 +328,11 @@ pub(crate) async fn duplicate_page(
 ) -> Response {
   match service::duplicate_page(&state.db, &id).await {
     Ok(Some(page)) => (StatusCode::CREATED, Json(json!({"page": page}))).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }
@@ -337,7 +357,11 @@ pub(crate) async fn restore_page(
 ) -> Response {
   match service::restore_page_from_latest_snapshot(&state.db, &id, None).await {
     Ok(Some(page)) => Json(json!({"page": page})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found in trash"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found in trash",
+    ),
     // Bun's catch-all answers the generic 500 here: this route does
     // not map `RecoveryDataExpiredError` (only the revision-restore
     // and batch-restore routes do). Preserved, not "fixed".

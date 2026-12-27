@@ -10,11 +10,17 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   // `attachments_api.rs` / `import_api.rs`.
   let res = post_json(r, "/api/attachments", &json!({})).await;
   assert_error(&res, StatusCode::BAD_REQUEST, true, "POST /api/attachments");
-  assert_eq!(json_body(&res), json!({"error": "No file provided", "code": "invalid_request"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "No file provided", "code": "invalid_request"})
+  );
 
   let res = get(r, &format!("/api/attachments/{MISSING}/markdown")).await;
   assert_error(&res, StatusCode::NOT_FOUND, true, "GET attachment markdown");
-  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   for path in [
     "/api/import",
@@ -52,7 +58,12 @@ async fn sweep_deferred_routes_answer_bun_not_found() {
   // is a 403 -- never a 404 and never a destructive action.
   let res = post_json(r, "/api/backup/restore", &json!({})).await;
   // Exempt specialized restore preflight envelope (no top-level ApiErrorCode).
-  assert_eq!(res.status, StatusCode::FORBIDDEN, "POST /api/backup/restore (Phase 8): {}", res.body);
+  assert_eq!(
+    res.status,
+    StatusCode::FORBIDDEN,
+    "POST /api/backup/restore (Phase 8): {}",
+    res.body
+  );
   assert_eq!(header_str(&res, "cache-control"), Some("no-store"));
   assert_eq!(
     json_body(&res),

@@ -6,12 +6,12 @@
 //!
 //! - the app-wide `onError` / `internalErrorResponse` shape
 //!   (`src/server/app.ts:397-400`, `src/server/utils/shared.ts:46-54`):
-//!   `500 {"error":"Internal server error"}` — the detail is logged by the
+//!   `500 {"error":"Internal server error","code":"internal_error"}` — the detail is logged by the
 //!   caller, never returned, so no SQLite/parser internals leak;
 //! - the route-level typed shapes (`src/server/routes/pages.ts`):
-//!   validation `400 {"error": <message>}`, hierarchy
-//!   `{"error": <message>}` at the error's own status, version conflict
-//!   `409` with [`PAGE_VERSION_CONFLICT_MESSAGE`], and recovery expiry
+//!   validation `400 {"error": <message>, "code":"invalid_request"}`, hierarchy
+//!   `{"error": <message>, "code": <ApiErrorCode>}` at the error's own status, version conflict
+//!   `409` with [`PAGE_VERSION_CONFLICT_MESSAGE`] and `"code":"version_conflict"`, and recovery expiry
 //!   `410 {"error": <message>, "code":"recovery_data_expired"}`;
 //! - the guard/reader shapes owned by `http/middleware` (403 forbidden,
 //!   415/413/400 JSON-body refusals), built with [`json_error`] /

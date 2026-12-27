@@ -58,7 +58,10 @@ async fn revisions_list_undo_and_expiry() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
   let res = post_json(
     &fx.router,
     "/api/pages/00000000-0000-4000-8000-000000000000/revisions/00000000-0000-4000-8000-000000000000/restore",
@@ -66,7 +69,10 @@ async fn revisions_list_undo_and_expiry() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found in trash", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found in trash", "code": "not_found"})
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +128,10 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CONFLICT);
-  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE, "code": "version_conflict"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": CONFLICT_MESSAGE, "code": "version_conflict"})
+  );
 
   // Lossy pair carries the warning.
   let js_content =
@@ -176,7 +185,10 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
 }
 
 // ---------------------------------------------------------------------------

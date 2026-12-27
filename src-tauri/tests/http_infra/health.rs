@@ -41,7 +41,10 @@ async fn health_exact_shape() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
   let res = send(
     &fx.router,
     Method::HEAD,

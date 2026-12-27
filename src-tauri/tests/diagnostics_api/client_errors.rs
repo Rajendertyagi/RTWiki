@@ -50,26 +50,38 @@ async fn client_error_refusals_match_bun_bodies() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON", "code": "invalid_request"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
+  );
 
   // Empty body: JSON.parse('') throws in Bun → Invalid JSON (not the
   // shared reader's "Empty request body").
   let res = post_raw(&fx.router, "/api/client-errors", "application/json", "").await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON", "code": "invalid_request"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
+  );
 
   // Schema violations answer the one generic body.
   let mut bad_event = valid_report();
   bad_event["event"] = json!("not_a_real_event");
   let res = post_json(&fx.router, "/api/client-errors", &bad_event).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid report", "code": "invalid_request"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid report", "code": "invalid_request"})
+  );
 
   let mut bad_id = valid_report();
   bad_id["correlationId"] = json!("bad id!!");
   let res = post_json(&fx.router, "/api/client-errors", &bad_id).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid report", "code": "invalid_request"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Invalid report", "code": "invalid_request"})
+  );
 
   assert!(
     fx.logger.client_error_contexts().is_empty(),
@@ -96,7 +108,10 @@ async fn client_error_body_cap_boundary() {
   let over = padded_to(&base, 8 * 1024 + 1);
   let res = post_raw(&fx.router, "/api/client-errors", "application/json", &over).await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Payload too large", "code": "payload_too_large"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Payload too large", "code": "payload_too_large"})
+  );
 
   // Bun's oversized-schema case: valid JSON, schema-invalid, but the
   // size gate fires first (413, not 400).
@@ -119,7 +134,10 @@ async fn client_error_body_cap_boundary() {
   )
   .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Payload too large", "code": "payload_too_large"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Payload too large", "code": "payload_too_large"})
+  );
 }
 
 #[tokio::test]
@@ -211,7 +229,10 @@ async fn client_error_rate_limit() {
   }
   let res = post_json(&fx.router, "/api/client-errors", &valid_report()).await;
   assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Too many reports", "code": "rate_limited"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Too many reports", "code": "rate_limited"})
+  );
 }
 
 #[tokio::test]
@@ -219,7 +240,10 @@ async fn client_error_method_and_path_refusals() {
   let fx = make_fixture();
   let res = send(&fx.router, Method::GET, &url("/api/client-errors"), &[], "").await;
   assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Method not allowed", "code": "method_not_allowed"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Method not allowed", "code": "method_not_allowed"})
+  );
 
   let res = send(&fx.router, Method::PUT, &url("/api/client-errors"), &[], "").await;
   assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED);
@@ -227,7 +251,10 @@ async fn client_error_method_and_path_refusals() {
   // No endpoint can read logs over HTTP.
   let res = post_json(&fx.router, "/api/client-errors/logs", &valid_report()).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   let res = send(&fx.router, Method::GET, &url("/logs/rtwiki.log"), &[], "").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
@@ -253,7 +280,10 @@ async fn client_error_validation_edges() {
     bad[key] = Value::Null;
     let res = post_json(&fx.router, "/api/client-errors", &bad).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{key}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Invalid report", "code": "invalid_request"}));
+    assert_eq!(
+      json_body(&res),
+      json!({"error": "Invalid report", "code": "invalid_request"})
+    );
   }
 
   // Datetime: Z-suffixed valid passes; offset and impossible dates refuse.
@@ -414,7 +444,9 @@ async fn client_error_rate_limit_under_concurrency() {
     handles.push(tokio::spawn(async move {
       let mut report = valid_report();
       report["correlationId"] = json!(format!("conc{i:02}"));
-      post_json(&router, "/api/client-errors", &report).await.status
+      post_json(&router, "/api/client-errors", &report)
+        .await
+        .status
     }));
   }
 

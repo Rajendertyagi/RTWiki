@@ -255,9 +255,7 @@ pub(super) const DEFAULT_SOURCE_TEXT: &str = r#"{"kind":"file"}"#;
 
 /// Parses the optional JSON `source` field before any bytes are examined
 /// (`parseSource`, `routes/import.ts:163-183`). Returns the error and code.
-pub(super) fn parse_source(
-  text: &str,
-) -> Result<(), (String, crate::core::error::ApiErrorCode)> {
+pub(super) fn parse_source(text: &str) -> Result<(), (String, crate::core::error::ApiErrorCode)> {
   use crate::core::error::ApiErrorCode;
   let raw: Value = serde_json::from_str(text).map_err(|_| {
     (

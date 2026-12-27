@@ -2,9 +2,7 @@
 //! nonce injection into HTML documents and the SPA fallback handler.
 
 use crate::core::config::{HEALTH_PATH, RENDER_COMPILER_WORKER_PATH};
-use crate::core::error::{
-  internal_error_response, json_error, not_found_response, ApiErrorCode,
-};
+use crate::core::error::{internal_error_response, json_error, not_found_response, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::http::middleware::headers::{
   with_document_csp, PreviewNonce, RENDER_COMPILER_WORKER_CSP,

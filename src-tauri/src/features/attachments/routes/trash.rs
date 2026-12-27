@@ -46,7 +46,11 @@ pub(crate) async fn list_page_attachments(
       let total = attachments.len();
       Json(json!({"attachments": attachments, "total": total})).into_response()
     }
-    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
+    Ok(None) => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Page not found",
+    ),
     Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
@@ -77,7 +81,11 @@ pub(crate) async fn view_attachment(
   match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => {
       if download.record.kind != AttachmentKind::Document {
-        return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "Not a document");
+        return json_error(
+          StatusCode::BAD_REQUEST,
+          ApiErrorCode::InvalidRequest,
+          "Not a document",
+        );
       }
       if !is_servable_document(&download.record.mime_type) {
         return not_found();

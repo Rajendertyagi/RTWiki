@@ -121,7 +121,10 @@ async fn ai_attachment_discovery_is_metadata_only_and_living() {
   )
   .await;
   assert_eq!(missing.status, StatusCode::NOT_FOUND);
-  assert_eq!(missing.json(), json!({"error": "Page not found", "code": "not_found"}));
+  assert_eq!(
+    missing.json(),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
   let trashed_page = delete(&fx.router, &format!("/api/pages/{page_id}")).await;
   assert_eq!(trashed_page.status, StatusCode::OK);
   let trashed = get(&fx.router, &format!("/api/pages/{page_id}/attachments")).await;

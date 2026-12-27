@@ -144,10 +144,18 @@ pub(crate) async fn upload_attachment(
     Ok(form) => form,
     // The attachment route's onError body carries no code.
     Err(MultipartReadError::TooLarge) => {
-      return json_error(StatusCode::PAYLOAD_TOO_LARGE, ApiErrorCode::PayloadTooLarge, "That file is too large")
+      return json_error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ApiErrorCode::PayloadTooLarge,
+        "That file is too large",
+      )
     }
     Err(MultipartReadError::WrongMediaType) => {
-      return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "No file provided")
+      return json_error(
+        StatusCode::BAD_REQUEST,
+        ApiErrorCode::InvalidRequest,
+        "No file provided",
+      )
     }
     Err(MultipartReadError::Malformed) => {
       // Bun's uncaught `formData()` throw: the multipart reader has no
@@ -169,7 +177,11 @@ pub(crate) async fn upload_attachment(
     }
   };
   let Some(file) = form.last_file("file") else {
-    return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "No file provided");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "No file provided",
+    );
   };
   if file.bytes.is_empty() {
     return reject_ingest(
@@ -188,7 +200,11 @@ pub(crate) async fn upload_attachment(
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return reject_ingest(&failure, state.logger.as_ref()),
     Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
+      return json_error_with_code(
+        StatusCode::BAD_REQUEST,
+        &message,
+        ApiErrorCode::InvalidField,
+      )
     }
     Err(CommitError::Internal(err)) => {
       log_attachment_failure(

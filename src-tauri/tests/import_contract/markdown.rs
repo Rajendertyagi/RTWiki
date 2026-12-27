@@ -60,7 +60,10 @@ async fn markdown_route_envelope_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(res.json(), json!({"error": "Not found", "code": "not_found"}));
+  assert_eq!(
+    res.json(),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 
   // A container that detects but cannot be parsed answers Bun's conversion
   // refusal (one code and message, not the ingest vocabulary). Seeded as a

@@ -64,7 +64,10 @@ async fn sweep_pages_crud_batch_trash_restore() {
   assert_ok(&res, StatusCode::OK, true, "GET /api/pages/{id}");
   let res = get(r, &format!("/api/pages/{MISSING}")).await;
   assert_error(&res, StatusCode::NOT_FOUND, true, "GET missing page");
-  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found", "code": "not_found"})
+  );
 
   // Update + CAS + validation.
   let res = patch_json(
@@ -134,7 +137,10 @@ async fn sweep_pages_crud_batch_trash_restore() {
     true,
     "POST restore living page",
   );
-  assert_eq!(json_body(&res), json!({"error": "Page not found in trash", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Page not found in trash", "code": "not_found"})
+  );
 
   // Wrong method on a known path: Bun falls through to notFound.
   let res = send(
@@ -146,7 +152,10 @@ async fn sweep_pages_crud_batch_trash_restore() {
   )
   .await;
   assert_error(&res, StatusCode::NOT_FOUND, true, "PUT /api/pages");
-  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
+  assert_eq!(
+    json_body(&res),
+    json!({"error": "Not found", "code": "not_found"})
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@
 //!   comparison against the `x-rtwiki-shutdown-token` header, then
 //!   the shutdown signal fires and the route answers
 //!   `202 {"status":"shutting_down"}` (`shutdown.ts:49-62`).
-//! - Every other method on `/` → `405 {"error":"Method not allowed"}`
+//! - Every other method on `/` → `405 {"error":"Method not allowed","code":"method_not_allowed"}`
 //!   (Bun's `router.all('/')`); every other method on `/token`
 //!   falls through to the router `notFound` body, as Bun's does.
 //!

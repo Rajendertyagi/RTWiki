@@ -32,6 +32,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+fn invalid_field(message: &str) -> Response {
+  json_error_with_code(StatusCode::BAD_REQUEST, message, ApiErrorCode::InvalidField)
+}
+
 /// `POST /api/import` (ai-safe, `postApiImport`): full ingest of one file.
 #[utoipa::path(
     post,
@@ -59,19 +63,19 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
   };
 
   let Some(file) = form.last_file("file") else {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      "No file was provided.",
+      ApiErrorCode::NoFile,
+    );
   };
   let fields = match validate_import_fields(&form, FieldValuePolicy::Last) {
     Ok(fields) => fields,
-    Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(message) => return invalid_field(&message),
   };
   let items = match parse_items(fields.items.as_deref()) {
     Ok(items) => items,
-    Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(message) => return invalid_field(&message),
   };
   let options = resolve_options(&fields, items.first());
 
@@ -92,9 +96,7 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
   let committed = match pipeline::ingest_file(&state.db, input, &deps).await {
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return failure_response(&failure),
-    Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(CommitError::Validation(message)) => return invalid_field(&message),
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(
@@ -292,7 +294,11 @@ pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Requ
 
   let files = form.files("file");
   if files.is_empty() {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
+    return json_error_with_code(
+      StatusCode::BAD_REQUEST,
+      "No file was provided.",
+      ApiErrorCode::NoFile,
+    );
   }
   // Refused before anything is detected or converted: the store would
   // refuse the batch anyway, only after every file had been parsed.
@@ -306,15 +312,11 @@ pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Requ
   }
   let fields = match validate_import_fields(&form, FieldValuePolicy::First) {
     Ok(fields) => fields,
-    Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(message) => return invalid_field(&message),
   };
   let items = match parse_items(fields.items.as_deref()) {
     Ok(items) => items,
-    Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(message) => return invalid_field(&message),
   };
   if let Err((message, code)) =
     parse_source(fields.source.as_deref().unwrap_or(DEFAULT_SOURCE_TEXT))
@@ -443,7 +445,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     }
     Some(Value::String(text)) => {
       if !is_schema_uuid(text) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
+        return invalid_field("Invalid UUID");
       }
       text.clone()
     }
@@ -464,7 +466,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Some(Value::Null) => parent_override = Some(None),
     Some(Value::String(text)) => {
       if !is_schema_uuid(text) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
+        return invalid_field("Invalid UUID");
       }
       parent_override = Some(Some(text.clone()));
     }
@@ -486,9 +488,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
       for value in values {
         match parse_item_object(value) {
           Ok(item) => parsed.push(item),
-          Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-          }
+          Err(message) => return invalid_field(&message),
         }
       }
       parsed
@@ -507,11 +507,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
 
   // Consumed on read: a second confirm cannot duplicate the pages.
   let Some(prepareds) = state.preview_store.take(&preview_id) else {
-    return json_error_with_code(
-      StatusCode::BAD_REQUEST,
-      "This preview has expired. Preview the file again.",
-      ApiErrorCode::InvalidField,
-    );
+    return invalid_field("This preview has expired. Preview the file again.");
   };
 
   // Revalidate the server-produced descriptor against the same page schema
@@ -522,21 +518,13 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     if let Some(item) = item {
       if let Some(intent) = item.intent {
         if Some(intent) != prepared.intent {
-          return json_error_with_code(
-            StatusCode::BAD_REQUEST,
-            "The import intent changed. Preview the file again.",
-            ApiErrorCode::InvalidField,
-          );
+          return invalid_field("The import intent changed. Preview the file again.");
         }
       }
       if let Some(target) = item.target_type {
         if let Some(page) = &prepared.page {
           if target != page.page_type {
-            return json_error_with_code(
-              StatusCode::BAD_REQUEST,
-              "The import target changed. Preview the file again.",
-              ApiErrorCode::InvalidField,
-            );
+            return invalid_field("The import target changed. Preview the file again.");
           }
         }
       }
@@ -545,7 +533,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     if let Some(title) = item.and_then(|item| item.title.clone()) {
       if next.page.is_some() {
         if let Err(message) = check_title(&title) {
-          return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField);
+          return invalid_field(&message);
         }
         if let Some(page) = next.page.as_mut() {
           page.title = title;
@@ -556,15 +544,11 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
       if let Some(page) = next.page.as_mut() {
         if page.page_type == PageType::Rich {
           if let Err(error) = parse_rich_content(&content) {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &error, ApiErrorCode::InvalidField);
+            return invalid_field(&error);
           }
           page.content = content;
         } else {
-          return json_error_with_code(
-            StatusCode::BAD_REQUEST,
-            "Pre-converted content is only supported for Rich Note imports.",
-            ApiErrorCode::InvalidField,
-          );
+          return invalid_field("Pre-converted content is only supported for Rich Note imports.");
         }
       }
     }
@@ -577,11 +561,11 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
                 );
       }
       if let Err(message) = check_title(&page.title) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField);
+        return invalid_field(&message);
       }
       if let Some(parent) = &page.parent_id {
         if !is_schema_uuid(parent) {
-          return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
+          return invalid_field("Invalid UUID");
         }
       }
     }
@@ -604,9 +588,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
   let committed = match pipeline::commit_prepared_imports(&state.db, to_commit).await {
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return failure_response(&failure),
-    Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
-    }
+    Err(CommitError::Validation(message)) => return invalid_field(&message),
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(

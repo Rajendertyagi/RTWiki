@@ -1,4 +1,4 @@
-﻿//! Parser-pool admission, pre-`spawn_blocking` ownership guards, and
+//! Parser-pool admission, pre-`spawn_blocking` ownership guards, and
 //! persistent event-driven worker retirement (`GC-H2`, `F4`).
 //!
 //! - One persistent, event-driven reaper thread is spawned via
@@ -54,6 +54,12 @@ impl RetiringState {
   }
 }
 
+fn lock_state<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+  lock
+    .lock()
+    .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Spawns the single persistent, event-driven reaper thread via
 /// `std::thread::Builder::spawn()` before parser admission opens (`F4`).
 pub(super) fn spawn_persistent_reaper(
@@ -79,9 +85,11 @@ fn run_persistent_reaper_loop(
   let (lock, condvar) = &*retiring;
   loop {
     let (batch, batch_len) = {
-      let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock_state(lock);
       while state.workers.is_empty() && !state.shutdown_requested {
-        state = condvar.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        state = condvar
+          .wait(state)
+          .unwrap_or_else(std::sync::PoisonError::into_inner);
       }
       if state.workers.is_empty() && state.shutdown_requested {
         state.exited = true;
@@ -105,7 +113,7 @@ fn run_persistent_reaper_loop(
     }
 
     let (should_notify, _should_wait_retry) = {
-      let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock_state(lock);
       state.active_reaps = state.active_reaps.saturating_sub(batch_len);
       if !remaining.is_empty() {
         state.workers.extend(remaining);
@@ -118,11 +126,14 @@ fn run_persistent_reaper_loop(
         return;
       }
       if !empty {
-        let interval = Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
+        let interval =
+          Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
         if any_settled {
           drop(state);
           retire_notify.notify_waiters();
-          let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+          let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
           if state.workers.is_empty() && state.shutdown_requested {
             state.exited = true;
             drop(state);
@@ -131,11 +142,15 @@ fn run_persistent_reaper_loop(
           } else if state.workers.is_empty() {
             (false, false)
           } else {
-            let _ = condvar.wait_timeout(state, interval).unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = condvar
+              .wait_timeout(state, interval)
+              .unwrap_or_else(std::sync::PoisonError::into_inner);
             (false, true)
           }
         } else {
-          let _ = condvar.wait_timeout(state, interval).unwrap_or_else(std::sync::PoisonError::into_inner);
+          let _ = condvar
+            .wait_timeout(state, interval)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
           (false, true)
         }
       } else {
@@ -189,10 +204,7 @@ impl AdmissionState {
   }
 
   pub(super) fn close(&self) {
-    let mut state = self
-      .inner
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_state(&self.inner);
     state.closed = true;
     self.closed_flag.store(true, Ordering::SeqCst);
   }
@@ -202,10 +214,7 @@ impl AdmissionState {
     permit: OwnedSemaphorePermit,
     max_in_flight: &AtomicUsize,
   ) -> Option<InFlight> {
-    let mut state = self
-      .inner
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_state(&self.inner);
     if state.closed {
       drop(permit);
       return None;
@@ -264,9 +273,7 @@ impl ParserWorkerPool {
   /// persistent retirement reaper (`F4`).
   pub fn retiring_worker_count(&self) -> usize {
     let (lock, _) = &*self.retiring;
-    let state = lock
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let state = lock_state(lock);
     state.workers.len() + state.active_reaps
   }
 
@@ -282,9 +289,7 @@ impl ParserWorkerPool {
   /// Signals the persistent reaper to exit once its retirement queue is empty.
   pub(super) fn request_reaper_shutdown(&self) {
     let (lock, condvar) = &*self.retiring;
-    let mut state = lock
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = lock_state(lock);
     state.shutdown_requested = true;
     condvar.notify_all();
   }
@@ -372,9 +377,7 @@ impl ParserWorkerPool {
     }
     let (lock, condvar) = &*self.retiring;
     {
-      let mut state = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock_state(lock);
       state.workers.extend(workers);
       condvar.notify_one();
     }
@@ -398,10 +401,7 @@ impl ParserWorkerPool {
 
   fn is_reaper_exited_flag(&self) -> bool {
     let (lock, _) = &*self.retiring;
-    lock
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-      .exited
+    lock_state(lock).exited
   }
 
   /// Async bounded retirement for the persistent shutdown coordinator (`GC-H2`,
@@ -529,9 +529,7 @@ impl Drop for ParserWorkerPool {
     self.admission.close();
     {
       let (lock, _) = &*self.retiring;
-      let mut state = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock_state(lock);
       for worker in &mut state.workers {
         worker.kill_nonblocking();
       }

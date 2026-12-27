@@ -1,16 +1,9 @@
-//! Backup HTTP routes mounted at `/api/backup`:
-//! `GET /`, `GET /inspect`, `PUT /settings`, `POST /run`, and `POST /restore`.
-//!
-//! `POST /restore` validates the shutdown token, JSON body, and filename via
-//! [`restore_preflight`], then runs
-//! [`native_restore_task`](super::restore_service::native_restore_task) on a
-//! single gate-owned task. A client disconnect cannot cancel the restore; on
-//! success it requests `ShutdownAction::StopServer` on
-//! `AppState::shutdown_intent` and replies 202.
-//!
-//! Sits behind the app-wide cross-origin guard in `http/router.rs`, stays out
-//! of `/openapi.json` and the AI tool manifest (`POST /restore` is
-//! irreversible), and guards per-handler on an empty `data_dir` (503).
+//! Backup HTTP routes mounted at `/api/backup`: `GET /`, `GET /inspect`,
+//! `PUT /settings`, `POST /run`, `POST /restore`, and `GET /restore/status`.
+//! `POST /restore` runs `native_restore_task` on a single gate-owned task
+//! after [`restore_preflight`], replies 202, and signals `StopServer` on
+//! success. Sits behind the cross-origin guard, stays out of `/openapi.json`
+//! and the AI manifest, and returns 503 when `data_dir` is empty.
 
 use super::backup_service::{list_backups, list_pre_preset_snapshots, slot_filename};
 use super::models::{BackupOutcome, BackupSlot};
@@ -42,7 +35,11 @@ use std::sync::Arc;
 /// `{error: 'Backup is unavailable'}` at 503, the empty-data-directory case
 /// (`routes/backup.ts:50`).
 fn unavailable() -> Response {
-  json_error(StatusCode::SERVICE_UNAVAILABLE, ApiErrorCode::ServiceUnavailable, "Backup is unavailable")
+  json_error(
+    StatusCode::SERVICE_UNAVAILABLE,
+    ApiErrorCode::ServiceUnavailable,
+    "Backup is unavailable",
+  )
 }
 
 fn data_dir_unavailable(state: &AppState) -> bool {
@@ -68,6 +65,10 @@ pub struct RestoreRequest {
 ///
 /// The caller must check the data directory **first** (503), as Bun's route
 /// does.
+fn bad_preflight(message: impl Into<String>) -> Response {
+  restore_preflight_refusal(StatusCode::BAD_REQUEST, "invalid-request", &message.into())
+}
+
 fn restore_preflight_refusal(status: StatusCode, kind: &str, message: &str) -> Response {
   (
     status,
@@ -93,21 +94,34 @@ pub async fn restore_preflight(
     .and_then(|value| value.to_str().ok())
     .unwrap_or("");
   if !timing_safe_equal_strings(provided, token) {
-    return Err(restore_preflight_refusal(StatusCode::FORBIDDEN, "invalid-shutdown-token", "Invalid shutdown token"));
+    return Err(restore_preflight_refusal(
+      StatusCode::FORBIDDEN,
+      "invalid-shutdown-token",
+      "Invalid shutdown token",
+    ));
   }
   let parsed = match read_json_typed(req).await {
     Ok(value) => value,
-    Err(err) => return Err(restore_preflight_refusal(err.status, "invalid-request", err.message)),
+    Err(err) => {
+      return Err(restore_preflight_refusal(
+        err.status,
+        "invalid-request",
+        err.message,
+      ))
+    }
   };
   let body = parsed.as_object();
-  let filename = match body.and_then(|body| body.get("file")).and_then(Value::as_str) {
+  let filename = match body
+    .and_then(|body| body.get("file"))
+    .and_then(Value::as_str)
+  {
     Some(filename) if !filename.is_empty() => filename.to_string(),
-    _ => return Err(restore_preflight_refusal(StatusCode::BAD_REQUEST, "invalid-request", "A backup file is required")),
+    _ => return Err(bad_preflight("A backup file is required")),
   };
   let operation_id = match body.and_then(|body| body.get("operationId")) {
     None | Some(Value::Null) => None,
     Some(Value::String(raw)) if uuid::Uuid::parse_str(raw).is_ok() => Some(raw.clone()),
-    Some(_) => return Err(restore_preflight_refusal(StatusCode::BAD_REQUEST, "invalid-request", "operationId must be a UUID")),
+    Some(_) => return Err(bad_preflight("operationId must be a UUID")),
   };
   Ok(RestoreRequest {
     filename,
@@ -279,9 +293,11 @@ async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Bo
   match settings_service::merge_backup_settings(&state.db, updates).await {
     Ok(settings) => Json(settings.to_json()).into_response(),
     // A rejected value keeps Bun's 400 carrying the message.
-    Err(SettingsError::Invalid(message)) => {
-      json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, &message)
-    }
+    Err(SettingsError::Invalid(message)) => json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      &message,
+    ),
     // A database failure is not the client's fault: the generic 500 body,
     // with the typed detail going to the log only.
     Err(SettingsError::Database(err)) => {
