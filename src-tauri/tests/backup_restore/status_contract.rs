@@ -357,4 +357,55 @@ async fn restore_preflight_returns_normalized_refusals() {
   assert_eq!(bad_uuid.status, StatusCode::BAD_REQUEST);
   assert_eq!(bad_uuid.json()["ok"], false);
   assert_eq!(bad_uuid.json()["reason"]["kind"], "invalid-request");
+
+  let wrong_media_type = send(
+    &fx.router,
+    Method::POST,
+    &url(endpoint),
+    Some("text/plain"),
+    Some(&fx.state.shutdown_token),
+    r#"{"file":"rtwiki-backup-daily.sqlite"}"#,
+  )
+  .await;
+  assert_eq!(wrong_media_type.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+  assert_eq!(wrong_media_type.json()["ok"], false);
+  assert_eq!(wrong_media_type.json()["reason"]["kind"], "invalid-request");
+  assert_eq!(
+    wrong_media_type.json()["reason"]["message"],
+    "Content-Type must be application/json"
+  );
+
+  let oversized_body = format!(
+    r#"{{"file":"rtwiki-backup-daily.sqlite","pad":"{}"}}"#,
+    "a".repeat(rtwiki_lib::core::config::MAX_SCHEDULE_JSON_BODY_BYTES + 1)
+  );
+  let too_large = send(
+    &fx.router,
+    Method::POST,
+    &url(endpoint),
+    Some("application/json"),
+    Some(&fx.state.shutdown_token),
+    &oversized_body,
+  )
+  .await;
+  assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
+  assert_eq!(too_large.json()["ok"], false);
+  assert_eq!(too_large.json()["reason"]["kind"], "invalid-request");
+  assert_eq!(
+    too_large.json()["reason"]["message"],
+    "Request body too large"
+  );
+
+  // None of the preflight refusals may leave a pending restore operation behind.
+  let status = send(
+    &fx.router,
+    Method::GET,
+    &url("/api/backup/restore/status"),
+    None,
+    None,
+    "",
+  )
+  .await;
+  assert_eq!(status.status, StatusCode::OK);
+  assert!(status.json()["operation"].is_null());
 }

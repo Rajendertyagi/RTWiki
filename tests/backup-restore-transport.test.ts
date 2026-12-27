@@ -158,6 +158,47 @@ describe('backup restore transport (Slice 3)', () => {
       reason: { kind: 'invalid-shutdown-token' }
     })
 
+    // 413 and 415 with validated invalid-request refusal are definite pre-acceptance rejections.
+    for (const [status, message] of [
+      [413, 'Request body too large'],
+      [415, 'Content-Type must be application/json']
+    ] as const) {
+      mockFetch(async () =>
+        jsonResponse(
+          { ok: false, error: message, reason: { kind: 'invalid-request', message } },
+          status
+        )
+      )
+      const result = await startRestore('f', 't', 'op-1')
+      expect(result).toEqual({
+        ok: false,
+        definite: true,
+        reason: { kind: 'invalid-request' }
+      })
+      expect('outcomeUnknown' in result).toBe(false)
+
+      // Malformed body or unexpected refusal kind on 413/415 stays conservatively outcome-unknown.
+      mockFetch(async () => jsonResponse({ error: message }, status))
+      await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+        ok: false,
+        outcomeUnknown: true,
+        operationId: 'op-1',
+        reason: { kind: 'invalid-response' },
+        detail: `http-${status}`
+      })
+
+      mockFetch(async () =>
+        jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, status)
+      )
+      await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({
+        ok: false,
+        outcomeUnknown: true,
+        operationId: 'op-1',
+        reason: { kind: 'invalid-candidate' },
+        detail: 'unknown-refusal-kind'
+      })
+    }
+
     // Unknown refusal kind must remain ambiguous (never definite refusal).
     mockFetch(async () => jsonResponse({ ok: false, reason: { kind: 'some-future-refusal' } }, 409))
     await expect(startRestore('f', 't', 'op-1')).resolves.toMatchObject({

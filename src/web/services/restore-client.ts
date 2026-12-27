@@ -216,6 +216,19 @@ export async function startRestore(
     }
   }
 
+  if ((res.status === 413 || res.status === 415) && refusal.success) {
+    if (refusal.data.reason.kind === 'invalid-request') {
+      return { ok: false, definite: true, reason: refusal.data.reason }
+    }
+    return {
+      ok: false,
+      outcomeUnknown: true,
+      operationId,
+      reason: { kind: refusal.data.reason.kind },
+      detail: 'unknown-refusal-kind'
+    }
+  }
+
   if (res.status === 503 || res.status >= 500) {
     return {
       ok: false,
