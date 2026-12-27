@@ -44,7 +44,7 @@ use super::models::{
 use super::service::{self, RestorePageInput};
 use crate::core::config::MAX_PAGE_JSON_BODY_BYTES;
 use crate::core::error::{
-  internal_error_response, json_error, json_error_with_code, not_found_response,
+  internal_error_response, json_error, json_error_with_code, not_found_response, ApiErrorCode,
 };
 use crate::core::state::AppState;
 use crate::http::middleware::read_json_with_limit;

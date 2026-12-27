@@ -12,7 +12,7 @@ use super::response::{
   provenance_json, warnings_json, ImportMultipartForm,
 };
 use crate::core::config;
-use crate::core::error::json_error_with_code;
+use crate::core::error::{json_error_with_code, ApiErrorCode};
 use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use crate::features::import::models::{ImportIntent, IngestFileInput, PreparedImport};
@@ -59,18 +59,18 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
   };
 
   let Some(file) = form.last_file("file") else {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
   };
   let fields = match validate_import_fields(&form, FieldValuePolicy::Last) {
     Ok(fields) => fields,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
   };
   let items = match parse_items(fields.items.as_deref()) {
     Ok(items) => items,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
   };
   let options = resolve_options(&fields, items.first());
@@ -93,14 +93,14 @@ pub(crate) async fn import_file(State(state): State<Arc<AppState>>, req: Request
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return failure_response(&failure),
     Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(
         StatusCode::INTERNAL_SERVER_ERROR,
         "The import could not be completed.",
-        "internal",
+        ApiErrorCode::Internal,
       );
     }
   };
@@ -215,7 +215,7 @@ fn missing_page_invariant_response(logger: &SharedLogger, attachment_id: &str) -
   json_error_with_code(
     StatusCode::INTERNAL_SERVER_ERROR,
     "The import did not create a page.",
-    "internal",
+    ApiErrorCode::Internal,
   )
 }
 
@@ -292,7 +292,7 @@ pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Requ
 
   let files = form.files("file");
   if files.is_empty() {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
   }
   // Refused before anything is detected or converted: the store would
   // refuse the batch anyway, only after every file had been parsed.
@@ -301,19 +301,19 @@ pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Requ
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       &format!("A preview may contain at most {max_files} files."),
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     );
   }
   let fields = match validate_import_fields(&form, FieldValuePolicy::First) {
     Ok(fields) => fields,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
   };
   let items = match parse_items(fields.items.as_deref()) {
     Ok(items) => items,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
   };
   if let Err((message, code)) =
@@ -363,7 +363,7 @@ pub(super) async fn preview_import(State(state): State<Arc<AppState>>, req: Requ
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       &format!("A preview may contain at most {max_files} files."),
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     );
   };
   (
@@ -427,7 +427,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
           "Invalid input: expected object, received {}",
           received(Some(&read))
         ),
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       )
     }
   };
@@ -438,12 +438,12 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
       return json_error_with_code(
         StatusCode::BAD_REQUEST,
         "Invalid input: expected string, received undefined",
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       )
     }
     Some(Value::String(text)) => {
       if !is_schema_uuid(text) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
+        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
       }
       text.clone()
     }
@@ -454,7 +454,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
           "Invalid input: expected string, received {}",
           received(Some(other))
         ),
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       )
     }
   };
@@ -464,7 +464,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Some(Value::Null) => parent_override = Some(None),
     Some(Value::String(text)) => {
       if !is_schema_uuid(text) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
+        return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
       }
       parent_override = Some(Some(text.clone()));
     }
@@ -475,7 +475,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
           "Invalid input: expected string, received {}",
           received(Some(other))
         ),
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       )
     }
   }
@@ -487,7 +487,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
         match parse_item_object(value) {
           Ok(item) => parsed.push(item),
           Err(message) => {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+            return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
           }
         }
       }
@@ -500,7 +500,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
           "Invalid input: expected array, received {}",
           received(Some(other))
         ),
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       )
     }
   };
@@ -510,7 +510,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       "This preview has expired. Preview the file again.",
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     );
   };
 
@@ -525,7 +525,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
           return json_error_with_code(
             StatusCode::BAD_REQUEST,
             "The import intent changed. Preview the file again.",
-            "invalid_field",
+            ApiErrorCode::InvalidField,
           );
         }
       }
@@ -535,7 +535,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
             return json_error_with_code(
               StatusCode::BAD_REQUEST,
               "The import target changed. Preview the file again.",
-              "invalid_field",
+              ApiErrorCode::InvalidField,
             );
           }
         }
@@ -545,7 +545,7 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     if let Some(title) = item.and_then(|item| item.title.clone()) {
       if next.page.is_some() {
         if let Err(message) = check_title(&title) {
-          return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
+          return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField);
         }
         if let Some(page) = next.page.as_mut() {
           page.title = title;
@@ -556,14 +556,14 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
       if let Some(page) = next.page.as_mut() {
         if page.page_type == PageType::Rich {
           if let Err(error) = parse_rich_content(&content) {
-            return json_error_with_code(StatusCode::BAD_REQUEST, &error, "invalid_field");
+            return json_error_with_code(StatusCode::BAD_REQUEST, &error, ApiErrorCode::InvalidField);
           }
           page.content = content;
         } else {
           return json_error_with_code(
             StatusCode::BAD_REQUEST,
             "Pre-converted content is only supported for Rich Note imports.",
-            "invalid_field",
+            ApiErrorCode::InvalidField,
           );
         }
       }
@@ -573,15 +573,15 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
         return json_error_with_code(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "This file could not be converted to a Rich Note. Please try again or choose a different target type.",
-                    "conversion_failed",
+                    ApiErrorCode::ConversionFailed,
                 );
       }
       if let Err(message) = check_title(&page.title) {
-        return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field");
+        return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField);
       }
       if let Some(parent) = &page.parent_id {
         if !is_schema_uuid(parent) {
-          return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", "invalid_field");
+          return json_error_with_code(StatusCode::BAD_REQUEST, "Invalid UUID", ApiErrorCode::InvalidField);
         }
       }
     }
@@ -605,14 +605,14 @@ pub(super) async fn confirm_import(State(state): State<Arc<AppState>>, req: Requ
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return failure_response(&failure),
     Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_request_failed", &err);
       return json_error_with_code(
         StatusCode::INTERNAL_SERVER_ERROR,
         "The import could not be completed.",
-        "internal",
+        ApiErrorCode::Internal,
       );
     }
   };

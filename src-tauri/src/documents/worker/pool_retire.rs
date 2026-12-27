@@ -79,13 +79,9 @@ fn run_persistent_reaper_loop(
   let (lock, condvar) = &*retiring;
   loop {
     let (batch, batch_len) = {
-      let mut state = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
       while state.workers.is_empty() && !state.shutdown_requested {
-        state = condvar
-          .wait(state)
-          .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state = condvar.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
       }
       if state.workers.is_empty() && state.shutdown_requested {
         state.exited = true;
@@ -109,9 +105,7 @@ fn run_persistent_reaper_loop(
     }
 
     let (should_notify, _should_wait_retry) = {
-      let mut state = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
       state.active_reaps = state.active_reaps.saturating_sub(batch_len);
       if !remaining.is_empty() {
         state.workers.extend(remaining);
@@ -124,15 +118,26 @@ fn run_persistent_reaper_loop(
         return;
       }
       if !empty {
+        let interval = Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
         if any_settled {
+          drop(state);
           retire_notify.notify_waiters();
+          let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+          if state.workers.is_empty() && state.shutdown_requested {
+            state.exited = true;
+            drop(state);
+            retire_notify.notify_waiters();
+            return;
+          } else if state.workers.is_empty() {
+            (false, false)
+          } else {
+            let _ = condvar.wait_timeout(state, interval).unwrap_or_else(std::sync::PoisonError::into_inner);
+            (false, true)
+          }
+        } else {
+          let _ = condvar.wait_timeout(state, interval).unwrap_or_else(std::sync::PoisonError::into_inner);
+          (false, true)
         }
-        let interval =
-          Duration::from_millis(retry_interval_ms.load(Ordering::SeqCst).max(1) as u64);
-        let _ = condvar
-          .wait_timeout(state, interval)
-          .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (false, true)
       } else {
         (any_settled || empty, false)
       }

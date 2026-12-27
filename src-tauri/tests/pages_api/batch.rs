@@ -32,7 +32,7 @@ async fn duplicate_and_single_delete() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
 
   // Soft delete: 200 {ok:true}; the page then 404s everywhere living.
   let res = delete(&fx.router, &format!("/api/pages/{id}")).await;
@@ -40,10 +40,10 @@ async fn duplicate_and_single_delete() {
   assert_eq!(json_body(&res), json!({"ok": true}));
   let res = get(&fx.router, &format!("/api/pages/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
   let res = delete(&fx.router, &format!("/api/pages/{id}")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +97,7 @@ async fn move_single_and_batch() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Cannot move a page into itself or its descendants"})
+    json!({"error": "Cannot move a page into itself or its descendants", "code": "invalid_request"})
   );
 
   // Unknown page / unknown parent: hierarchy 404s.
@@ -108,7 +108,7 @@ async fn move_single_and_batch() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
   let res = post_json(
     &fx.router,
     &format!("/api/pages/{child_id}/move"),
@@ -116,7 +116,7 @@ async fn move_single_and_batch() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Parent page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Parent page not found", "code": "not_found"}));
 
   // Move validation messages.
   let res = post_json(
@@ -128,7 +128,7 @@ async fn move_single_and_batch() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Invalid input: expected string, received undefined"})
+    json!({"error": "Invalid input: expected string, received undefined", "code": "invalid_request"})
   );
   let res = post_json(
     &fx.router,
@@ -138,7 +138,7 @@ async fn move_single_and_batch() {
   .await;
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too small: expected number to be >=0"})
+    json!({"error": "Too small: expected number to be >=0", "code": "invalid_request"})
   );
 
   // Batch move: two roots under the parent in one transaction.
@@ -174,7 +174,7 @@ async fn move_single_and_batch() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
   let res = get(&fx.router, &format!("/api/pages/{c_id}")).await;
   assert_eq!(json_body(&res)["page"]["parentId"], Value::Null);
 }
@@ -196,7 +196,7 @@ async fn max_uuid_parent_is_not_a_validation_error() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Parent page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Parent page not found", "code": "not_found"}));
 
   let page = create_ok(&fx.router, json!({"title": "Movable"})).await;
   let id = page["id"].as_str().unwrap().to_string();
@@ -207,7 +207,7 @@ async fn max_uuid_parent_is_not_a_validation_error() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Parent page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Parent page not found", "code": "not_found"}));
 
   let res = post_json(
     &fx.router,
@@ -216,7 +216,7 @@ async fn max_uuid_parent_is_not_a_validation_error() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Parent page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Parent page not found", "code": "not_found"}));
 
   // Unknown-id batches stay empty 200s (not 400).
   let res = post_json(
@@ -265,7 +265,7 @@ async fn batch_create_atomic() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too small: expected string to have >=1 characters"})
+    json!({"error": "Too small: expected string to have >=1 characters", "code": "invalid_request"})
   );
   let res = get(&fx.router, "/api/pages").await;
   assert_eq!(json_body(&res)["total"], json!(2));
@@ -274,12 +274,12 @@ async fn batch_create_atomic() {
   let res = post_json(&fx.router, "/api/pages/batch", &json!({"pages": []})).await;
   assert_eq!(
     json_body(&res),
-    json!({"error": "Too small: expected array to have >=1 items"})
+    json!({"error": "Too small: expected array to have >=1 items", "code": "invalid_request"})
   );
   let res = post_json(&fx.router, "/api/pages/batch", &json!({})).await;
   assert_eq!(
     json_body(&res),
-    json!({"error": "Invalid input: expected array, received undefined"})
+    json!({"error": "Invalid input: expected array, received undefined", "code": "invalid_request"})
   );
 }
 

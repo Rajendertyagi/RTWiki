@@ -233,14 +233,14 @@ async fn static_assets_fallback_and_404() {
   // Missing asset with an extension: 404 JSON, no fallback.
   let res = get(&fx.router, "/assets/missing.js").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
 
   // Unknown /api path: notFound body (never the SPA document).
   // (/api/pages itself is mounted since Round B; use a path no
   // feature router owns.)
   let res = get(&fx.router, "/api/definitely-not-a-route").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
   assert_eq!(header_str(&res, "cache-control"), Some("no-store"));
 }
 
@@ -266,7 +266,7 @@ async fn static_wasm_and_fallback_content_types() {
   // an extensionless path still falls back to the SPA document.
   let res = get(&fx.router, "/%00.js").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
   let res = get(&fx.router, "/%00").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert!(extract_meta_nonce(&res.body).is_some());
@@ -277,17 +277,17 @@ async fn static_traversal_malformed_and_missing_dist() {
   let fx = make_fixture(true);
   let res = get(&fx.router, "/%2e%2e/package.json").await;
   assert_eq!(res.status, StatusCode::FORBIDDEN);
-  assert_eq!(json_body(&res), json!({"error": "Forbidden"}));
+  assert_eq!(json_body(&res), json!({"error": "Forbidden", "code": "forbidden"}));
 
   let res = get(&fx.router, "/%ZZ").await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Bad request"}));
+  assert_eq!(json_body(&res), json!({"error": "Bad request", "code": "invalid_request"}));
 
   // Missing dist dir: no index to fall back to -> 404 JSON.
   let missing = make_fixture(false);
   let res = get(&missing.router, "/").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
   let res = get(&missing.router, "/assets/app.js").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
 }

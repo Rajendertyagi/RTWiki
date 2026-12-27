@@ -10,6 +10,6 @@ async fn core_error_mapping_never_leaks() {
     .expect("collect");
   assert_eq!(
     serde_json::from_slice::<Value>(&bytes).unwrap(),
-    json!({"error": "Internal server error"})
+    json!({"error": "Internal server error", "code": "internal_error"})
   );
 }

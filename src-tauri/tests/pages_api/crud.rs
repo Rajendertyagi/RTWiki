@@ -107,7 +107,7 @@ async fn list_query_validation() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Search text is limited to 200 characters. Shorten your search."})
+    json!({"error": "Search text is limited to 200 characters. Shorten your search.", "code": "invalid_request"})
   );
 
   for query in [
@@ -124,7 +124,7 @@ async fn list_query_validation() {
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
     assert_eq!(
       json_body(&res),
-      json!({"error": PAGINATION_MESSAGE}),
+      json!({"error": PAGINATION_MESSAGE, "code": "invalid_request"}),
       "{query}"
     );
   }
@@ -134,7 +134,7 @@ async fn list_query_validation() {
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{query}");
     assert_eq!(
       json_body(&res),
-      json!({"error": "Invalid filter: template and snippet accept only 'true'"}),
+      json!({"error": "Invalid filter: template and snippet accept only 'true'", "code": "invalid_request"}),
       "{query}"
     );
   }
@@ -243,7 +243,7 @@ async fn create_validation_messages() {
   for (body, message) in cases {
     let res = post_json(&fx.router, "/api/pages", &body).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": message}), "{body}");
+    assert_eq!(json_body(&res), json!({"error": message, "code": "invalid_request"}), "{body}");
   }
 
   // Non-object bodies.
@@ -262,7 +262,7 @@ async fn create_validation_messages() {
     )
     .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{raw}");
-    assert_eq!(json_body(&res), json!({"error": message}), "{raw}");
+    assert_eq!(json_body(&res), json!({"error": message, "code": "invalid_request"}), "{raw}");
   }
 
   // Unknown keys are stripped (Zod default), never rejected.
@@ -281,7 +281,7 @@ async fn create_validation_messages() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Parent page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Parent page not found", "code": "not_found"}));
 }
 
 // ---------------------------------------------------------------------------
@@ -316,7 +316,7 @@ async fn update_cas_and_validation() {
   // Stale version: 409 with Bun's exact conflict text.
   let res = patch_json(&fx.router, &path, &json!({"title": "Stale", "version": 1})).await;
   assert_eq!(res.status, StatusCode::CONFLICT);
-  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE}));
+  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE, "code": "version_conflict"}));
 
   // Missing/invalid version: the schema's custom message, always 400.
   for body in [
@@ -331,7 +331,7 @@ async fn update_cas_and_validation() {
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
       json_body(&res),
-      json!({"error": VERSION_REQUIRED}),
+      json!({"error": VERSION_REQUIRED, "code": "invalid_request"}),
       "{body}"
     );
   }
@@ -346,13 +346,13 @@ async fn update_cas_and_validation() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Page type conversion is not supported"})
+    json!({"error": "Page type conversion is not supported", "code": "invalid_request"})
   );
   let res = patch_json(&fx.router, &path, &json!({"version": 2, "parentId": null})).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Use POST /api/pages/:id/move to change page hierarchy"})
+    json!({"error": "Use POST /api/pages/:id/move to change page hierarchy", "code": "invalid_request"})
   );
 
   // Icon null clears; a following omitted icon leaves the clear alone.
@@ -385,7 +385,7 @@ async fn update_cas_and_validation() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
 }
 
 // ---------------------------------------------------------------------------

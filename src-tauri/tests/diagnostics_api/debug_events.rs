@@ -64,7 +64,7 @@ async fn debug_events_refusals_match_bun_bodies() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Expected application/json"})
+    json!({"error": "Expected application/json", "code": "invalid_request"})
   );
 
   let res = post_raw(
@@ -75,7 +75,7 @@ async fn debug_events_refusals_match_bun_bodies() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
+  assert_eq!(json_body(&res), json!({"error": "Invalid JSON", "code": "invalid_request"}));
 
   // Strict schema: unknown event fields reject and never persist.
   let mut batch = valid_batch();
@@ -83,7 +83,7 @@ async fn debug_events_refusals_match_bun_bodies() {
   batch["events"][0]["domText"] = json!("SECRET DOM TEXT");
   let res = post_json(&fx.router, "/api/client-debug-events", &batch).await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid batch"}));
+  assert_eq!(json_body(&res), json!({"error": "Invalid batch", "code": "invalid_request"}));
   assert!(fx.sink.records().is_empty());
 
   // Unknown batch-level fields reject too (strictObject envelope).
@@ -117,7 +117,7 @@ async fn debug_events_body_cap_boundary() {
   )
   .await;
   assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Payload too large"}));
+  assert_eq!(json_body(&res), json!({"error": "Payload too large", "code": "payload_too_large"}));
 
   // Bun's oversized-batch case: 100 maximal events exceed 32 KiB and
   // refuse at the size gate, before parsing/validation.
@@ -163,7 +163,7 @@ async fn debug_events_validation_edges() {
     )
     .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST, "{event}: {}", res.body);
-    assert_eq!(json_body(&res), json!({"error": "Invalid batch"}));
+    assert_eq!(json_body(&res), json!({"error": "Invalid batch", "code": "invalid_request"}));
   }
   // Empty batch and short session refuse.
   let res = post_json(
@@ -226,7 +226,7 @@ async fn debug_events_rate_limit() {
   }
   let res = post_json(&fx.router, "/api/client-debug-events", &valid_batch()).await;
   assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Too many batches"}));
+  assert_eq!(json_body(&res), json!({"error": "Too many batches", "code": "rate_limited"}));
 }
 
 #[tokio::test]
@@ -241,7 +241,7 @@ async fn debug_events_method_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
+  assert_eq!(json_body(&res), json!({"error": "Method not allowed", "code": "method_not_allowed"}));
 
   let res = send(
     &fx.router,

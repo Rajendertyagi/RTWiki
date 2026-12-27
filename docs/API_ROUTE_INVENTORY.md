@@ -13,11 +13,8 @@ This document is the API-contract reference the plan requires before any DTO or 
 - Paths are written exactly as the client sees them (`/api/pages`, not the nested prefix + `/`).
 - **OpenAPI** column: whether the operation appears in `/openapi.json`. Every documented operation is tagged `ai-safe` (31 of 31), so every documented operation also appears in `/api/ai/tools` when its group is enabled. `no` means deliberately untagged (mounted without a `utoipa::path` annotation), exactly like the Bun captures it preserves.
 - **AI tool** column names the tool group (`/api/<group>/…`, one of `pages`, `attachments`, `schedule`, `settings`, `import`), which `/api/ai/tools` filters on. `no` means the operation is absent from the manifest regardless of settings.
-- Error bodies are JSON unless a row says otherwise. Three shapes exist:
-  - `{ "error": <message> }` — the default;
-  - `{ "error": <message>, "code": <stable-id> }` — where a code exists today (guards, import, diagnostics, recovery expiry, confirmation gates);
-  - the generic 500 `{ "error": "Internal server error" }`.
-- "Wrong method" is never a 405 except where noted: Bun has no 405 for unmatched method+path, so each router has a fallback returning the not-found body `404 {"error":"Not found"}`. The two exceptions are `/api/shutdown/` and the diagnostics roots, which answer `405 {"error":"Method not allowed"}` for non-POST.
+- Error bodies are JSON unless a row says otherwise. Standard error responses use the typed envelope `{ "error": <message>, "code": <ApiErrorCode> }` (`src-tauri/src/core/error.rs`, mirrored in `src/shared/contracts/errors.ts` and `src-tauri/tests/fixtures/error-catalog.json`). Specialized restore/shutdown preflight and refusal envelopes keep their dedicated shapes (§15–§16).
+- "Wrong method" is never a 405 except where noted: Bun has no 405 for unmatched method+path, so each router has a fallback returning `404 {"error":"Not found","code":"not_found"}`. The two exceptions are `/api/shutdown/` and the diagnostics roots, which answer `405 {"error":"Method not allowed","code":"method_not_allowed"}` for non-POST.
 - HEAD is answered by every GET route (Axum's `get` matches HEAD; the body is dropped). It is not repeated per row.
 - `+` in a query value decodes to a space; a malformed `%` escape stays literal; the **first** occurrence of a repeated query key wins (`query_first`, `http/query.rs`).
 
@@ -71,20 +68,27 @@ Of the 74 explicit operations, **31 are documented in `/openapi.json`** (26 path
 
 Constants live once in `src-tauri/src/core/config` (`MAX_PAGE_JSON_BODY_BYTES = 4 MiB`, `MAX_SCHEDULE_JSON_BODY_BYTES = 1 MiB`, `MAX_CLIENT_ERROR_BODY_BYTES = 8 KiB`, `MAX_CLIENT_DEBUG_BODY_BYTES = 32 KiB`, `PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES = 100 MiB`).
 
-## 5. Error catalogue (current shapes)
+## 5. Error catalogue (typed `ApiErrorCode` envelope)
+
+Since P2-1b, every standard error response carries a mandatory `code` matching the 30-variant `ApiErrorCode` catalogue (`src-tauri/src/core/error.rs`, `src/shared/contracts/errors.ts`, `src-tauri/tests/fixtures/error-catalog.json`):
 
 | Shape | Where |
 |---|---|
-| `{"error": <message>}` | validation 400s, 404s, 409s (version conflict uses one fixed message), 410 has a code, 422s |
-| `{"error":"Forbidden","code":"forbidden"}` | Host/origin guards |
-| `{"error":"Not found"}` | unmatched path or method (router fallback) |
-| `{"error":"Method not allowed"}` | non-POST on `/api/shutdown/`, `/api/client-errors/`, `/api/client-debug-events/` |
-| `{"error":"Internal server error"}` | every unmapped 500 |
+| `{"error":<msg>,"code":"invalid_request"}` | validation 400s, empty/malformed JSON, missing file pre-check, malformed percent-encoding |
+| `{"error":"Forbidden","code":"forbidden"}` | Host/origin guards, static path traversal |
+| `{"error":"Not found","code":"not_found"}` | unmatched path or method (router fallback), missing pages/entries/reminders/presets/attachments |
+| `{"error":"Method not allowed","code":"method_not_allowed"}` | non-POST on `/api/shutdown/`, `/api/client-errors/`, `/api/client-debug-events/` |
+| `{"error":<msg>,"code":"unsupported_media_type"}` | non-JSON `Content-Type` on JSON routes |
+| `{"error":<msg>,"code":"payload_too_large"}` | body/header cap exceeded on JSON or diagnostics routes |
+| `{"error":<msg>,"code":"rate_limited"}` | diagnostics 429 (`client-errors` 20/min, `client-debug-events` 120/min), checked before body read |
+| `{"error":<msg>,"code":"version_conflict"}` | 409 CAS mismatch on page update/convert/diagram edit |
 | `{"error":<msg>,"code":"recovery_data_expired"}` | 410 from revision/batch restore |
-| `{"error":<msg>,"code":<import code>}` | import family (`no_file`, `invalid_field`, `unsupported_source`, `too_large`, `wrong_media_type`, `conversion_failed`, `internal`, …) and attachment ingest refusals |
+| `{"error":"Internal server error","code":"internal_error"}` | every unmapped 500 |
+| `{"error":"Backup is unavailable","code":"service_unavailable"}` | backup routes when data directory is unavailable |
 | `{"error":<msg>,"code":"confirmation_required"}` | permanent delete (page, attachment), preset replace |
+| `{"error":<msg>,"code":<domain code>}` | import and attachment ingest/markdown refusals (`too_large`, `wrong_media_type`, `no_file`, `empty`, `unsupported_type`, `svg_not_supported`, `too_many_pixels`, `extract_failed`, `legacy_office`, `password_protected`, `unsupported_source`, `invalid_field`, `text_too_long`, `conversion_failed`, `parent_not_found`, `bytes_unavailable`, `legacy_view_only`, `internal`) |
 
-The full stable-code catalogue is Phase 2 item 12 of the plan; this table is the measured current state.
+Specialized non-standard wire envelopes are preserved unchanged: restore preflight/refusal (`ok: false`, `reason`), manual backup 409 (`ok: false`, `reason`), restore status (`restoreReady`, `bootId`, `operation`), and `POST /api/shutdown` 202 (`status: shutting_down`).
 
 ---
 

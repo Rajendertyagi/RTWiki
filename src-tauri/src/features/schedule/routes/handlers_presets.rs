@@ -5,7 +5,7 @@ use super::super::models::PresetApplyMode;
 use super::super::service;
 use super::parse::{parse_apply_preset, parse_create_preset, parse_update_preset};
 use super::validation::{schedule_error_response, validation_error};
-use crate::core::error::{json_error, json_error_with_code};
+use crate::core::error::{json_error, json_error_with_code, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::http::middleware::read_json;
 use crate::http::query::query_first;
@@ -66,7 +66,7 @@ pub(crate) async fn update_preset(
   };
   match service::update_preset(&state.db, &id, name, data).await {
     Ok(Some(preset)) => Json(serde_json::json!({"preset": preset})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Preset not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -78,7 +78,7 @@ pub(crate) async fn delete_preset(
 ) -> Response {
   match service::delete_preset(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, "Preset not found"),
+    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Preset not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -105,7 +105,7 @@ pub(crate) async fn apply_preset(
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       "Replacing the timetable requires confirmation",
-      "confirmation_required",
+      ApiErrorCode::ConfirmationRequired,
     );
   }
   match service::apply_preset(&state.db, &state.config.data_dir, source, mode).await {

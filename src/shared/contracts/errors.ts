@@ -14,17 +14,34 @@ export const API_ERROR_CODES = [
   'version_conflict',
   'recovery_data_expired',
   'internal_error',
-  'no_file',
-  'invalid_field',
   'service_unavailable',
   'confirmation_required',
+  'too_large',
+  'wrong_media_type',
+  'no_file',
+  'empty',
+  'unsupported_type',
+  'svg_not_supported',
+  'too_many_pixels',
+  'extract_failed',
+  'legacy_office',
+  'password_protected',
+  'unsupported_source',
+  'invalid_field',
+  'text_too_long',
+  'conversion_failed',
+  'parent_not_found',
+  'bytes_unavailable',
+  'legacy_view_only',
+  'internal',
 ] as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
+/** Standard JSON error envelope returned by non-exempt API routes. */
 export interface ApiErrorEnvelope {
   error: string;
-  code?: ApiErrorCode | string;
+  code: ApiErrorCode;
 }
 
 const API_ERROR_CODE_SET: ReadonlySet<string> = new Set(API_ERROR_CODES);

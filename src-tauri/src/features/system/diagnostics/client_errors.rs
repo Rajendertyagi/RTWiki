@@ -8,7 +8,7 @@
 use super::body::read_diagnostics_body;
 use super::scrub::scrub_field;
 use crate::core::config::MAX_CLIENT_ERROR_BODY_BYTES;
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use crate::core::state::AppState;
 use axum::{
   body::Body,
@@ -179,7 +179,11 @@ pub(crate) async fn post_client_error(
     Err(response) => return response,
   };
   let Some(report) = parse_client_error(&body) else {
-    return json_error(StatusCode::BAD_REQUEST, "Invalid report");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid report",
+    );
   };
   let secrets: &[&str] = &[state.shutdown_token.as_str()];
   let mut context: Vec<(&str, Value)> = vec![

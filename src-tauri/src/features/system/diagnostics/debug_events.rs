@@ -8,7 +8,7 @@
 use super::body::read_diagnostics_body;
 use super::scrub::scrub_token;
 use crate::core::config::{CLIENT_DEBUG_MAX_EVENTS_PER_BATCH, MAX_CLIENT_DEBUG_BODY_BYTES};
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use crate::core::state::AppState;
 use axum::{
   body::Body,
@@ -296,7 +296,11 @@ pub(crate) async fn post_client_debug_events(
     Err(response) => return response,
   };
   let Some((session, events)) = parse_debug_batch(&body) else {
-    return json_error(StatusCode::BAD_REQUEST, "Invalid batch");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid batch",
+    );
   };
   let secrets: &[&str] = &[state.shutdown_token.as_str()];
   let accepted = events.len();

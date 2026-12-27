@@ -188,6 +188,13 @@ fn assert_error(res: &Response, status: StatusCode, api: bool, label: &str) {
     body["error"].is_string(),
     "{label}: error body must carry a string error: {body}"
   );
+  let code = body["code"]
+    .as_str()
+    .unwrap_or_else(|| panic!("{label}: error body must carry a string code: {body}"));
+  assert!(
+    rtwiki_lib::core::error::ApiErrorCode::from_wire(code).is_some(),
+    "{label}: unknown ApiErrorCode '{code}': {body}"
+  );
 }
 
 fn assert_ok(res: &Response, status: StatusCode, api: bool, label: &str) {

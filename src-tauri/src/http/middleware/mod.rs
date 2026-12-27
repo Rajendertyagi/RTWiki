@@ -17,5 +17,8 @@ pub use headers::{
   RENDER_COMPILER_WORKER_CSP, SECURITY_HEADERS,
 };
 pub use host::{host_guard, is_allowed_host, is_loopback_hostname, is_unsafe_method};
-pub use limits::{declares_json, read_json, read_json_with_limit, JsonBodyResult};
+pub use limits::{
+  declares_json, read_json, read_json_typed, read_json_with_limit, read_json_with_limit_typed,
+  JsonBodyError, JsonBodyResult,
+};
 pub use origin::{is_same_origin, origin_guard, origin_of, request_origin};

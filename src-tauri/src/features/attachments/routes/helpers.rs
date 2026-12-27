@@ -1,7 +1,7 @@
 //! Pagination constants, the wrong-method/not-found fallbacks and the one 500
 //! answer for the slice's typed errors.
 
-use crate::core::error::{internal_error_response, json_error, not_found_response};
+use crate::core::error::{internal_error_response, json_error, not_found_response, ApiErrorCode};
 use crate::core::logging::SharedLogger;
 use crate::features::attachments::models::AttachmentError;
 use axum::{http::StatusCode, response::Response};
@@ -37,5 +37,5 @@ pub(super) async fn method_not_found() -> Response {
 }
 
 pub(super) fn not_found() -> Response {
-  json_error(StatusCode::NOT_FOUND, "Not found")
+  json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Not found")
 }

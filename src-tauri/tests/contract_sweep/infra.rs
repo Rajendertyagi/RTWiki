@@ -20,7 +20,7 @@ async fn sweep_health_openapi_ai_tools() {
   // Non-GET /health falls through to notFound, still enveloped.
   let res = send(r, Method::POST, &url("/health"), None, "").await;
   assert_error(&res, StatusCode::NOT_FOUND, false, "POST /health");
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
 
   // /openapi.json: byte-stable, no /health path, diagram paths present.
   let first = get(r, "/openapi.json").await;
@@ -101,7 +101,7 @@ async fn sweep_diagnostics_shutdown_envelope() {
     true,
     "POST /api/shutdown no token",
   );
-  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token"}));
+  assert_eq!(json_body(&res), json!({"error": "Invalid shutdown token", "code": "forbidden"}));
 
   // Diagnostics roots: GET answers Bun's 405, enveloped.
   let res = get(r, "/api/client-errors").await;
@@ -111,7 +111,7 @@ async fn sweep_diagnostics_shutdown_envelope() {
     true,
     "GET /api/client-errors",
   );
-  assert_eq!(json_body(&res), json!({"error": "Method not allowed"}));
+  assert_eq!(json_body(&res), json!({"error": "Method not allowed", "code": "method_not_allowed"}));
   let res = get(r, "/api/client-debug-events").await;
   assert_error(
     &res,

@@ -21,7 +21,8 @@ pub use openapi::{
 pub use router::build_router;
 
 use crate::core::error::{
-  internal_error_response, json_error, json_error_with_code, PAGE_VERSION_CONFLICT_MESSAGE,
+  internal_error_response, json_error, json_error_with_code, ApiErrorCode,
+  PAGE_VERSION_CONFLICT_MESSAGE,
 };
 use crate::core::logging::SharedLogger;
 use crate::features::pages::models::PageError;
@@ -61,21 +62,42 @@ use serde_json::json;
 pub fn page_error_response(err: &PageError) -> Response {
   match err {
     PageError::Validation(message) | PageError::PageValidation(message) => {
-      json_error(StatusCode::BAD_REQUEST, message)
+      json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, message)
     }
-    PageError::NotFound(_) => json_error(StatusCode::NOT_FOUND, "Page not found"),
-    PageError::VersionConflict { .. } => {
-      json_error(StatusCode::CONFLICT, PAGE_VERSION_CONFLICT_MESSAGE)
+    PageError::NotFound(_) => {
+      json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found")
     }
+    PageError::VersionConflict { .. } => json_error(
+      StatusCode::CONFLICT,
+      ApiErrorCode::VersionConflict,
+      PAGE_VERSION_CONFLICT_MESSAGE,
+    ),
     PageError::Hierarchy { message, status } => {
       let code = StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-      json_error(code, message)
+      let api_code = match code {
+        StatusCode::NOT_FOUND => ApiErrorCode::NotFound,
+        StatusCode::CONFLICT => ApiErrorCode::VersionConflict,
+        StatusCode::FORBIDDEN => ApiErrorCode::Forbidden,
+        StatusCode::INTERNAL_SERVER_ERROR => ApiErrorCode::InternalError,
+        _ => ApiErrorCode::InvalidRequest,
+      };
+      json_error(code, api_code, message)
     }
-    PageError::RecoveryDataExpired => {
-      json_error_with_code(StatusCode::GONE, &err.to_string(), "recovery_data_expired")
-    }
-    PageError::DiagramNotFound => json_error(StatusCode::NOT_FOUND, "Diagram not found"),
-    PageError::DiagramMalformed(message) => json_error(StatusCode::UNPROCESSABLE_ENTITY, message),
+    PageError::RecoveryDataExpired => json_error_with_code(
+      StatusCode::GONE,
+      &err.to_string(),
+      ApiErrorCode::RecoveryDataExpired,
+    ),
+    PageError::DiagramNotFound => json_error(
+      StatusCode::NOT_FOUND,
+      ApiErrorCode::NotFound,
+      "Diagram not found",
+    ),
+    PageError::DiagramMalformed(message) => json_error(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      ApiErrorCode::InvalidRequest,
+      message,
+    ),
     PageError::UnknownPageType(_)
     | PageError::UnknownNoteIdentity(_)
     | PageError::PruneDanglingReferences => internal_error_response(),
@@ -132,60 +154,34 @@ mod tests {
 
   #[tokio::test]
   async fn page_error_shapes_match_bun_routes() {
-    let (status, body) = body_json(page_error_response(&PageError::PageValidation(
-      "bad content".into(),
-    )))
-    .await;
+    let (status, body) = body_json(page_error_response(&PageError::PageValidation("bad content".into()))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, serde_json::json!({"error": "bad content"}));
+    assert_eq!(body, serde_json::json!({"error": "bad content", "code": "invalid_request"}));
 
     let (status, body) = body_json(page_error_response(&PageError::NotFound("abc".into()))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body, serde_json::json!({"error": "Page not found"}));
+    assert_eq!(body, serde_json::json!({"error": "Page not found", "code": "not_found"}));
 
-    let (status, body) = body_json(page_error_response(&PageError::VersionConflict {
-      expected: 1,
-      actual: 2,
-    }))
-    .await;
+    let (status, body) = body_json(page_error_response(&PageError::VersionConflict { expected: 1, actual: 2 })).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(
-      body,
-      serde_json::json!({"error": PAGE_VERSION_CONFLICT_MESSAGE})
-    );
+    assert_eq!(body, serde_json::json!({"error": PAGE_VERSION_CONFLICT_MESSAGE, "code": "version_conflict"}));
 
-    let (status, body) = body_json(page_error_response(&PageError::Hierarchy {
-      message: "Cannot move a page into itself".into(),
-      status: 400,
-    }))
-    .await;
+    let (status, body) = body_json(page_error_response(&PageError::Hierarchy { message: "Cannot move a page into itself".into(), status: 400 })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-      body,
-      serde_json::json!({"error": "Cannot move a page into itself"})
-    );
+    assert_eq!(body, serde_json::json!({"error": "Cannot move a page into itself", "code": "invalid_request"}));
 
     let (status, body) = body_json(page_error_response(&PageError::RecoveryDataExpired)).await;
     assert_eq!(status, StatusCode::GONE);
-    assert_eq!(
-      body,
-      serde_json::json!({"error": "This change is too old to undo.", "code": "recovery_data_expired"})
-    );
+    assert_eq!(body, serde_json::json!({"error": "This change is too old to undo.", "code": "recovery_data_expired"}));
 
-    let (status, body) = body_json(page_error_response(&PageError::DiagramMalformed(
-      "broken".into(),
-    )))
-    .await;
+    let (status, body) = body_json(page_error_response(&PageError::DiagramMalformed("broken".into()))).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body, serde_json::json!({"error": "broken"}));
+    assert_eq!(body, serde_json::json!({"error": "broken", "code": "invalid_request"}));
 
     // Database internals never leak.
-    let (status, body) = body_json(page_error_response(&PageError::Database(
-      crate::core::error::CoreError::WorkerShutdown,
-    )))
-    .await;
+    let (status, body) = body_json(page_error_response(&PageError::Database(crate::core::error::CoreError::WorkerShutdown))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body, serde_json::json!({"error": "Internal server error"}));
+    assert_eq!(body, serde_json::json!({"error": "Internal server error", "code": "internal_error"}));
 
     // The service-visible Display is stable and the raw error stays
     // reachable only as the `source` (for logs/diagnostics).
@@ -236,7 +232,10 @@ mod tests {
     ))
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body, serde_json::json!({"error": "Internal server error"}));
+    assert_eq!(
+      body,
+      serde_json::json!({"error": "Internal server error", "code": "internal_error"})
+    );
     let events = logger.events();
     assert_eq!(events.len(), 1, "one structured event: {events:?}");
     assert!(

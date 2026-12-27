@@ -158,7 +158,7 @@ async fn restore_route_refusals_match_bun() {
   let token = empty.state.shutdown_token.clone();
   let response = post_restore(&empty, Some(&token), &json!({"file": "x"})).await;
   assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
-  assert_eq!(response.json(), json!({"error": "Backup is unavailable"}));
+  assert_eq!(response.json(), json!({"error": "Backup is unavailable", "code": "service_unavailable"}));
 
   let fx = make_fixture();
   let token = fx.state.shutdown_token.clone();

@@ -26,7 +26,6 @@ use axum::{
   response::{IntoResponse, Response},
   Json,
 };
-use serde_json::json;
 use thiserror::Error;
 
 /// Result alias for core operations.
@@ -98,30 +97,47 @@ pub type AppError = CoreError;
 /// Nothing was stored, so the text they typed is still in the editor.
 pub const PAGE_VERSION_CONFLICT_MESSAGE: &str = "This page was changed in another tab or window, so your changes were not saved. Copy your text, then reload the page and add it again.";
 
+/// Standard JSON error envelope emitted by every non-exempt API route.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ApiErrorEnvelope {
+  pub error: String,
+  pub code: ApiErrorCode,
+}
+
+impl ApiErrorEnvelope {
+  pub fn new(code: ApiErrorCode, message: impl Into<String>) -> Self {
+    Self {
+      error: message.into(),
+      code,
+    }
+  }
+}
+
+/// Builds a standard `{ "error": <message>, "code": <code> }` response at
+/// `status` using Serde and Axum `IntoResponse`.
+pub fn json_error(status: StatusCode, code: ApiErrorCode, message: &str) -> Response {
+  (status, Json(ApiErrorEnvelope::new(code, message))).into_response()
+}
+
+/// Alias matching existing `{ message, code }` call sites, requiring a typed
+/// [`ApiErrorCode`].
+pub fn json_error_with_code(status: StatusCode, message: &str, code: ApiErrorCode) -> Response {
+  json_error(status, code, message)
+}
+
 /// The one generic 500 body (`internalErrorResponse`, `utils/shared.ts:53`;
 /// app-wide `onError`, `app.ts:399`).
 pub fn internal_error_response() -> Response {
-  (
+  json_error(
     StatusCode::INTERNAL_SERVER_ERROR,
-    Json(json!({ "error": "Internal server error" })),
+    ApiErrorCode::InternalError,
+    "Internal server error",
   )
-    .into_response()
-}
-
-/// `{"error": <message>}` at `status` — the shape every Bun route uses.
-pub fn json_error(status: StatusCode, message: &str) -> Response {
-  (status, Json(json!({ "error": message }))).into_response()
-}
-
-/// `{"error": <message>, "code": <code>}` at `status` (the 403 forbidden
-/// and 410 `recovery_data_expired` shapes).
-pub fn json_error_with_code(status: StatusCode, message: &str, code: &str) -> Response {
-  (status, Json(json!({ "error": message, "code": code }))).into_response()
 }
 
 /// The 403 cross-origin refusal (`app.ts:236,239`).
 pub fn forbidden_response() -> Response {
-  json_error_with_code(StatusCode::FORBIDDEN, "Forbidden", "forbidden")
+  json_error(StatusCode::FORBIDDEN, ApiErrorCode::Forbidden, "Forbidden")
 }
 
 /// Stable machine-readable error codes shared between the Rust HTTP layer
@@ -139,10 +155,26 @@ pub enum ApiErrorCode {
   VersionConflict,
   RecoveryDataExpired,
   InternalError,
-  NoFile,
-  InvalidField,
   ServiceUnavailable,
   ConfirmationRequired,
+  TooLarge,
+  WrongMediaType,
+  NoFile,
+  Empty,
+  UnsupportedType,
+  SvgNotSupported,
+  TooManyPixels,
+  ExtractFailed,
+  LegacyOffice,
+  PasswordProtected,
+  UnsupportedSource,
+  InvalidField,
+  TextTooLong,
+  ConversionFailed,
+  ParentNotFound,
+  BytesUnavailable,
+  LegacyViewOnly,
+  Internal,
 }
 
 impl ApiErrorCode {
@@ -157,10 +189,26 @@ impl ApiErrorCode {
     Self::VersionConflict,
     Self::RecoveryDataExpired,
     Self::InternalError,
-    Self::NoFile,
-    Self::InvalidField,
     Self::ServiceUnavailable,
     Self::ConfirmationRequired,
+    Self::TooLarge,
+    Self::WrongMediaType,
+    Self::NoFile,
+    Self::Empty,
+    Self::UnsupportedType,
+    Self::SvgNotSupported,
+    Self::TooManyPixels,
+    Self::ExtractFailed,
+    Self::LegacyOffice,
+    Self::PasswordProtected,
+    Self::UnsupportedSource,
+    Self::InvalidField,
+    Self::TextTooLong,
+    Self::ConversionFailed,
+    Self::ParentNotFound,
+    Self::BytesUnavailable,
+    Self::LegacyViewOnly,
+    Self::Internal,
   ];
 
   pub const fn as_str(self) -> &'static str {
@@ -175,17 +223,38 @@ impl ApiErrorCode {
       Self::VersionConflict => "version_conflict",
       Self::RecoveryDataExpired => "recovery_data_expired",
       Self::InternalError => "internal_error",
-      Self::NoFile => "no_file",
-      Self::InvalidField => "invalid_field",
       Self::ServiceUnavailable => "service_unavailable",
       Self::ConfirmationRequired => "confirmation_required",
+      Self::TooLarge => "too_large",
+      Self::WrongMediaType => "wrong_media_type",
+      Self::NoFile => "no_file",
+      Self::Empty => "empty",
+      Self::UnsupportedType => "unsupported_type",
+      Self::SvgNotSupported => "svg_not_supported",
+      Self::TooManyPixels => "too_many_pixels",
+      Self::ExtractFailed => "extract_failed",
+      Self::LegacyOffice => "legacy_office",
+      Self::PasswordProtected => "password_protected",
+      Self::UnsupportedSource => "unsupported_source",
+      Self::InvalidField => "invalid_field",
+      Self::TextTooLong => "text_too_long",
+      Self::ConversionFailed => "conversion_failed",
+      Self::ParentNotFound => "parent_not_found",
+      Self::BytesUnavailable => "bytes_unavailable",
+      Self::LegacyViewOnly => "legacy_view_only",
+      Self::Internal => "internal",
     }
+  }
+
+  /// Parses a known wire error code string into its typed [`ApiErrorCode`].
+  pub fn from_wire(code: &str) -> Option<Self> {
+    Self::ALL.iter().copied().find(|c| c.as_str() == code)
   }
 }
 
 /// The router `notFound` body (`app.ts:402`).
 pub fn not_found_response() -> Response {
-  json_error(StatusCode::NOT_FOUND, "Not found")
+  json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Not found")
 }
 
 /// Shared wrong-method fallback for routers that answer 404 JSON on unmatched

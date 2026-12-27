@@ -58,7 +58,7 @@ async fn revisions_list_undo_and_expiry() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
   let res = post_json(
     &fx.router,
     "/api/pages/00000000-0000-4000-8000-000000000000/revisions/00000000-0000-4000-8000-000000000000/restore",
@@ -66,7 +66,7 @@ async fn revisions_list_undo_and_expiry() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found in trash"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found in trash", "code": "not_found"}));
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +111,7 @@ async fn conversion_pairs_and_refusals() {
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Conversion from markdown to html is not available."})
+    json!({"error": "Conversion from markdown to html is not available.", "code": "invalid_request"})
   );
 
   // Stale expectedVersion conflicts before pair checks matter.
@@ -122,7 +122,7 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::CONFLICT);
-  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE}));
+  assert_eq!(json_body(&res), json!({"error": CONFLICT_MESSAGE, "code": "version_conflict"}));
 
   // Lossy pair carries the warning.
   let js_content =
@@ -167,7 +167,7 @@ async fn conversion_pairs_and_refusals() {
   .await;
   assert_eq!(
     json_body(&res),
-    json!({"error": "Invalid input: expected number, received undefined"})
+    json!({"error": "Invalid input: expected number, received undefined", "code": "invalid_request"})
   );
   let res = post_json(
     &fx.router,
@@ -176,7 +176,7 @@ async fn conversion_pairs_and_refusals() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
 }
 
 // ---------------------------------------------------------------------------

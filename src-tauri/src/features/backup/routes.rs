@@ -21,12 +21,12 @@ use super::restore_service::{
 };
 use super::schedule::due_slots_from_settings;
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
-use crate::core::error::{internal_error_response, json_error, method_not_found};
+use crate::core::error::{internal_error_response, json_error, method_not_found, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::features::settings::repo::{is_valid_backup_interval, json_integer, SettingsError};
 use crate::features::settings::service as settings_service;
 use crate::features::system::shutdown::timing_safe_equal_strings;
-use crate::http::middleware::read_json;
+use crate::http::middleware::{read_json, read_json_typed};
 use crate::http::query::query_first;
 use axum::{
   body::Body,
@@ -42,7 +42,7 @@ use std::sync::Arc;
 /// `{error: 'Backup is unavailable'}` at 503, the empty-data-directory case
 /// (`routes/backup.ts:50`).
 fn unavailable() -> Response {
-  json_error(StatusCode::SERVICE_UNAVAILABLE, "Backup is unavailable")
+  json_error(StatusCode::SERVICE_UNAVAILABLE, ApiErrorCode::ServiceUnavailable, "Backup is unavailable")
 }
 
 fn data_dir_unavailable(state: &AppState) -> bool {
@@ -93,49 +93,21 @@ pub async fn restore_preflight(
     .and_then(|value| value.to_str().ok())
     .unwrap_or("");
   if !timing_safe_equal_strings(provided, token) {
-    return Err(restore_preflight_refusal(
-      StatusCode::FORBIDDEN,
-      "invalid-shutdown-token",
-      "Invalid shutdown token",
-    ));
+    return Err(restore_preflight_refusal(StatusCode::FORBIDDEN, "invalid-shutdown-token", "Invalid shutdown token"));
   }
-  let parsed = match read_json(req).await {
+  let parsed = match read_json_typed(req).await {
     Ok(value) => value,
-    Err(err_resp) => {
-      let status = err_resp.status();
-      let message = axum::body::to_bytes(err_resp.into_body(), 4096)
-        .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "Request body must be a JSON object".to_string());
-      return Err(restore_preflight_refusal(status, "invalid-request", &message));
-    }
+    Err(err) => return Err(restore_preflight_refusal(err.status, "invalid-request", err.message)),
   };
   let body = parsed.as_object();
-  let filename = match body
-    .and_then(|body| body.get("file"))
-    .and_then(Value::as_str)
-  {
+  let filename = match body.and_then(|body| body.get("file")).and_then(Value::as_str) {
     Some(filename) if !filename.is_empty() => filename.to_string(),
-    _ => {
-      return Err(restore_preflight_refusal(
-        StatusCode::BAD_REQUEST,
-        "invalid-request",
-        "A backup file is required",
-      ))
-    }
+    _ => return Err(restore_preflight_refusal(StatusCode::BAD_REQUEST, "invalid-request", "A backup file is required")),
   };
   let operation_id = match body.and_then(|body| body.get("operationId")) {
     None | Some(Value::Null) => None,
     Some(Value::String(raw)) if uuid::Uuid::parse_str(raw).is_ok() => Some(raw.clone()),
-    Some(_) => {
-      return Err(restore_preflight_refusal(
-        StatusCode::BAD_REQUEST,
-        "invalid-request",
-        "operationId must be a UUID",
-      ))
-    }
+    Some(_) => return Err(restore_preflight_refusal(StatusCode::BAD_REQUEST, "invalid-request", "operationId must be a UUID")),
   };
   Ok(RestoreRequest {
     filename,
@@ -224,7 +196,11 @@ async fn inspect_backup_route(State(state): State<Arc<AppState>>, req: Request<B
   }
   let filename = query_first(req.uri().query(), "file").unwrap_or_default();
   if filename.is_empty() {
-    return json_error(StatusCode::BAD_REQUEST, "A backup file is required");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "A backup file is required",
+    );
   }
   // Whole-candidate validation (`integrity_check` + `foreign_key_check`) can
   // run for minutes on a multi-GB backup: keep it off the Tokio workers.
@@ -259,10 +235,18 @@ async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Bo
     Err(response) => return response,
   };
   let Some(body) = parsed.as_object() else {
-    return json_error(StatusCode::BAD_REQUEST, "Invalid settings");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid settings",
+    );
   };
   let Some(raw_slots) = body.get("slots").and_then(Value::as_object) else {
-    return json_error(StatusCode::BAD_REQUEST, "Invalid settings");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid settings",
+    );
   };
 
   // Parse what the client asked for (pure), then let one DB closure read,
@@ -280,6 +264,7 @@ async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Bo
       if !is_valid_backup_interval(interval) {
         return json_error(
           StatusCode::BAD_REQUEST,
+          ApiErrorCode::InvalidRequest,
           &format!("Invalid interval for {}", slot.as_str()),
         );
       }
@@ -294,7 +279,9 @@ async fn put_backup_settings(State(state): State<Arc<AppState>>, req: Request<Bo
   match settings_service::merge_backup_settings(&state.db, updates).await {
     Ok(settings) => Json(settings.to_json()).into_response(),
     // A rejected value keeps Bun's 400 carrying the message.
-    Err(SettingsError::Invalid(message)) => json_error(StatusCode::BAD_REQUEST, &message),
+    Err(SettingsError::Invalid(message)) => {
+      json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, &message)
+    }
     // A database failure is not the client's fault: the generic 500 body,
     // with the typed detail going to the log only.
     Err(SettingsError::Database(err)) => {
@@ -329,7 +316,11 @@ async fn post_run(State(state): State<Arc<AppState>>, req: Request<Body>) -> Res
     .and_then(Value::as_str)
     .and_then(BackupSlot::parse);
   let Some(slot) = slot else {
-    return json_error(StatusCode::BAD_REQUEST, "Unknown backup period");
+    return json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Unknown backup period",
+    );
   };
 
   match super::backup_service::run_backup(

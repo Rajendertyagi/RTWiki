@@ -2,7 +2,7 @@
 //! response mapping.
 
 use super::helpers::{attachment_error_response, log_attachment_failure};
-use crate::core::error::{internal_error_response, json_error, json_error_with_code};
+use crate::core::error::{internal_error_response, json_error, json_error_with_code, ApiErrorCode};
 use crate::core::logging::Logger;
 use crate::core::state::AppState;
 use crate::features::attachments::service;
@@ -99,7 +99,7 @@ fn reject_ingest(failure: &IngestFailure, logger: &dyn Logger) -> Response {
       return json_error_with_code(
         StatusCode::BAD_REQUEST,
         "That file could not be added",
-        "invalid_field",
+        ApiErrorCode::InvalidField,
       );
     }
   };
@@ -110,7 +110,8 @@ fn reject_ingest(failure: &IngestFailure, logger: &dyn Logger) -> Response {
       ("code", json!(failure.reason.as_str())),
     ],
   );
-  json_error_with_code(status, &message, failure.reason.as_str())
+  let code = ApiErrorCode::from_wire(failure.reason.as_str()).unwrap_or(ApiErrorCode::InvalidField);
+  json_error_with_code(status, &message, code)
 }
 
 /// `POST /api/attachments` (ai-safe upload, `attachment-routes.ts:228-300`):
@@ -143,10 +144,10 @@ pub(crate) async fn upload_attachment(
     Ok(form) => form,
     // The attachment route's onError body carries no code.
     Err(MultipartReadError::TooLarge) => {
-      return json_error(StatusCode::PAYLOAD_TOO_LARGE, "That file is too large")
+      return json_error(StatusCode::PAYLOAD_TOO_LARGE, ApiErrorCode::PayloadTooLarge, "That file is too large")
     }
     Err(MultipartReadError::WrongMediaType) => {
-      return json_error(StatusCode::BAD_REQUEST, "No file provided")
+      return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "No file provided")
     }
     Err(MultipartReadError::Malformed) => {
       // Bun's uncaught `formData()` throw: the multipart reader has no
@@ -162,12 +163,13 @@ pub(crate) async fn upload_attachment(
     Err(MultipartReadError::BodyMalformed) => {
       return json_error(
         StatusCode::BAD_REQUEST,
+        ApiErrorCode::InvalidRequest,
         "The request body could not be read.",
       )
     }
   };
   let Some(file) = form.last_file("file") else {
-    return json_error(StatusCode::BAD_REQUEST, "No file provided");
+    return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "No file provided");
   };
   if file.bytes.is_empty() {
     return reject_ingest(
@@ -186,7 +188,7 @@ pub(crate) async fn upload_attachment(
     Ok(committed) => committed,
     Err(CommitError::Refused(failure)) => return reject_ingest(&failure, state.logger.as_ref()),
     Err(CommitError::Validation(message)) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
     Err(CommitError::Internal(err)) => {
       log_attachment_failure(
@@ -196,6 +198,7 @@ pub(crate) async fn upload_attachment(
       );
       return json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
+        ApiErrorCode::InternalError,
         "Could not store the file",
       );
     }
@@ -230,6 +233,7 @@ pub(crate) async fn upload_attachment(
       );
       return json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
+        ApiErrorCode::InternalError,
         "Could not store the file",
       );
     }

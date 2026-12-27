@@ -80,7 +80,7 @@ async fn batch_trash_deepest_first_and_restore() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid UUID"}));
+  assert_eq!(json_body(&res), json!({"error": "Invalid UUID", "code": "invalid_request"}));
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn single_restore_and_permanent_delete() {
   // Restoring a living page is "not found in trash".
   let res = post_json(&fx.router, &format!("/api/pages/{id}/restore"), &json!({})).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found in trash"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found in trash", "code": "not_found"}));
 
   // Trash it, then restore it back to living.
   let res = delete(&fx.router, &format!("/api/pages/{id}")).await;
@@ -117,7 +117,7 @@ async fn single_restore_and_permanent_delete() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found in trash"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found in trash", "code": "not_found"}));
 
   // Trashed + confirm: gone for good, revisions included.
   let res = delete(&fx.router, &format!("/api/pages/{id}")).await;
@@ -131,7 +131,7 @@ async fn single_restore_and_permanent_delete() {
   assert_eq!(json_body(&res), json!({"ok": true}));
   let res = get(&fx.router, &format!("/api/pages/{id}/revisions")).await;
   assert_eq!(res.status, StatusCode::NOT_FOUND);
-  assert_eq!(json_body(&res), json!({"error": "Page not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Page not found", "code": "not_found"}));
 }
 
 #[tokio::test]
@@ -170,7 +170,7 @@ async fn single_trash_restore_corrupt_snapshot_is_generic_500() {
     "{}",
     res.body
   );
-  assert_eq!(json_body(&res), json!({"error": "Internal server error"}));
+  assert_eq!(json_body(&res), json!({"error": "Internal server error", "code": "internal_error"}));
 
   // Batch restore of the same page: the mapped 410 shape.
   let res = post_json(

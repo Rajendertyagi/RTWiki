@@ -6,7 +6,7 @@ use super::multipart::{
 };
 use super::response::{attachment_json, deps_for, failure_response, log_import_failure, page_json};
 use crate::core::config;
-use crate::core::error::json_error_with_code;
+use crate::core::error::{json_error_with_code, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::features::attachments::service as attachments_service;
 use crate::features::import::models::{ImportIntent, IngestFileInput, IngestRejectionReason};
@@ -94,12 +94,12 @@ pub(crate) async fn file_note_revision(
     Err(err) => return import_multipart_error_response(err),
   };
   let Some(file) = form.last_file("file") else {
-    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", "no_file");
+    return json_error_with_code(StatusCode::BAD_REQUEST, "No file was provided.", ApiErrorCode::NoFile);
   };
   let fields = match validate_revision_fields(&form) {
     Ok(fields) => fields,
     Err(message) => {
-      return json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      return json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
   };
 
@@ -166,9 +166,9 @@ pub(crate) async fn file_note_revision(
       // Revision refusals use their own code vocabulary
       // (not_found / version_conflict / invalid_field).
       let code = match failure.reason {
-        IngestRejectionReason::VersionConflict => "version_conflict",
-        IngestRejectionReason::ParentNotFound => "not_found",
-        _ => "invalid_field",
+        IngestRejectionReason::VersionConflict => ApiErrorCode::VersionConflict,
+        IngestRejectionReason::ParentNotFound => ApiErrorCode::NotFound,
+        _ => ApiErrorCode::InvalidField,
       };
       json_error_with_code(
         StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_REQUEST),
@@ -177,14 +177,14 @@ pub(crate) async fn file_note_revision(
       )
     }
     Err(CommitError::Validation(message)) => {
-      json_error_with_code(StatusCode::BAD_REQUEST, &message, "invalid_field")
+      json_error_with_code(StatusCode::BAD_REQUEST, &message, ApiErrorCode::InvalidField)
     }
     Err(CommitError::Internal(err)) => {
       log_import_failure(&state, "import_revision_failed", &err);
       json_error_with_code(
         StatusCode::INTERNAL_SERVER_ERROR,
         "The revision could not be completed.",
-        "internal",
+        ApiErrorCode::Internal,
       )
     }
   }

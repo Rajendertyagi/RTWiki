@@ -41,7 +41,7 @@ pub(crate) async fn list_diagrams(
 ) -> Response {
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
-    Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
+    Ok(None) => return json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
     Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   match extract_diagrams(&page.page_type, &page.content) {
@@ -82,7 +82,7 @@ pub(crate) async fn get_diagram(
 ) -> Response {
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
-    Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
+    Ok(None) => return json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
     Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   let Some(index) = parse_diagram_index(&index) else {
@@ -91,7 +91,7 @@ pub(crate) async fn get_diagram(
   match extract_diagrams(&page.page_type, &page.content) {
     Ok(diagrams) => match diagrams.get(index) {
       Some(diagram) => Json(json!({"diagram": diagram_entry_json(diagram)})).into_response(),
-      None => json_error(StatusCode::NOT_FOUND, "Diagram not found"),
+      None => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Diagram not found"),
     },
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
@@ -142,7 +142,7 @@ pub(crate) async fn update_diagram(
   };
   let page = match service::get_page(&state.db, &id).await {
     Ok(Some(page)) => page,
-    Ok(None) => return json_error(StatusCode::NOT_FOUND, "Page not found"),
+    Ok(None) => return json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
     Err(err) => return page_error_response_with_logger(&err, &state.logger),
   };
   let Some(index) = parse_diagram_index(&index) else {
@@ -164,7 +164,7 @@ pub(crate) async fn update_diagram(
   };
   match service::update_page(&state.db, &page.id, &input, None).await {
     Ok(Some(updated)) => Json(json!({"page": updated})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
     Err(err) => page_error_response_with_logger(&err, &state.logger),
   }
 }

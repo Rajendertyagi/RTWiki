@@ -18,7 +18,10 @@ mod json;
 mod length;
 
 pub(crate) use json::decode_json_lossy;
-pub use json::{declares_json, read_json, read_json_with_limit};
+pub use json::{
+  declares_json, read_json, read_json_typed, read_json_with_limit, read_json_with_limit_typed,
+  JsonBodyError,
+};
 pub(crate) use length::declared_content_length;
 
 use axum::response::Response;

@@ -3,7 +3,7 @@
 
 use super::fields::ResolvedImportOptions;
 use super::multipart::MultipartFile;
-use crate::core::error::json_error_with_code;
+use crate::core::error::{json_error_with_code, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::features::attachments::models::{AttachmentRecord, ImportSourceRecord};
 use crate::features::import::models::{
@@ -68,10 +68,12 @@ pub(super) fn warnings_json(warnings: &[IngestWarning]) -> Value {
 }
 
 pub(super) fn failure_response(failure: &IngestFailure) -> Response {
+  let code = ApiErrorCode::from_wire(failure.reason.import_error_code())
+    .unwrap_or(ApiErrorCode::InvalidField);
   json_error_with_code(
     StatusCode::from_u16(failure.status).unwrap_or(StatusCode::BAD_REQUEST),
     &failure.message,
-    failure.reason.import_error_code(),
+    code,
   )
 }
 

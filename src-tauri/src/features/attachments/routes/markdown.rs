@@ -2,7 +2,7 @@
 //! the same parser boundary the ingest path uses.
 
 use super::helpers::{attachment_error_response, not_found};
-use crate::core::error::{json_error, json_error_with_code};
+use crate::core::error::{json_error, json_error_with_code, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::documents::trait_api::{DocumentParseError, ExtractionWants, ParseLimits};
 use crate::features::attachments::models::{
@@ -58,6 +58,7 @@ pub(crate) async fn get_attachment_markdown(
   if record.kind != AttachmentKind::Document {
     return json_error(
       StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      ApiErrorCode::UnsupportedMediaType,
       "Only documents can be converted",
     );
   }
@@ -79,12 +80,13 @@ pub(crate) async fn get_attachment_markdown(
     return json_error_with_code(
       StatusCode::UNPROCESSABLE_ENTITY,
       "The stored bytes are unavailable.",
-      "bytes_unavailable",
+      ApiErrorCode::BytesUnavailable,
     );
   };
   if byte_size as u64 > crate::core::config::PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES {
     return json_error(
       StatusCode::PAYLOAD_TOO_LARGE,
+      ApiErrorCode::PayloadTooLarge,
       "This document is too large to convert.",
     );
   }
@@ -94,7 +96,7 @@ pub(crate) async fn get_attachment_markdown(
       return json_error_with_code(
         StatusCode::UNPROCESSABLE_ENTITY,
         "The stored bytes are unavailable.",
-        "bytes_unavailable",
+        ApiErrorCode::BytesUnavailable,
       )
     }
     Err(err) => return attachment_error_response(&err, &state.logger),
@@ -107,6 +109,7 @@ pub(crate) async fn get_attachment_markdown(
       Err(DocumentParseError::UnsupportedType) => {
         return json_error(
           StatusCode::UNSUPPORTED_MEDIA_TYPE,
+          ApiErrorCode::UnsupportedMediaType,
           "This file is not a convertible document.",
         )
       }
@@ -123,10 +126,11 @@ pub(crate) async fn get_attachment_markdown(
       }
       Err(error) => {
         let reason = error.rejection_reason();
+        let code = ApiErrorCode::from_wire(reason).unwrap_or(ApiErrorCode::ConversionFailed);
         return json_error_with_code(
           StatusCode::UNPROCESSABLE_ENTITY,
           &format!("The document could not be read ({reason})."),
-          reason,
+          code,
         );
       }
     };
@@ -175,7 +179,7 @@ pub(crate) async fn get_attachment_markdown(
             return json_error_with_code(
               StatusCode::UNPROCESSABLE_ENTITY,
               "This document could not be converted into editable content.",
-              "conversion_failed",
+              ApiErrorCode::ConversionFailed,
             )
           }
         };
@@ -197,7 +201,7 @@ pub(crate) async fn get_attachment_markdown(
           return json_error_with_code(
             StatusCode::UNPROCESSABLE_ENTITY,
             "This document could not be converted into editable content.",
-            "conversion_failed",
+            ApiErrorCode::ConversionFailed,
           )
         }
       }

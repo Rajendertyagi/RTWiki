@@ -4,7 +4,7 @@
 use super::super::service;
 use super::parse::{parse_reminder, parse_schedule_entry};
 use super::validation::{schedule_error_response, validation_error};
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::http::middleware::read_json;
 use axum::{
@@ -78,7 +78,7 @@ pub(crate) async fn get_entry(
 ) -> Response {
   match service::get_schedule_entry(&state.db, &id).await {
     Ok(Some(entry)) => Json(serde_json::json!({"entry": entry})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Entry not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -99,7 +99,7 @@ pub(crate) async fn update_entry(
   };
   match service::update_schedule_entry(&state.db, &id, input).await {
     Ok(Some(entry)) => Json(serde_json::json!({"entry": entry})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Entry not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -111,7 +111,7 @@ pub(crate) async fn delete_entry(
 ) -> Response {
   match service::delete_schedule_entry(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, "Entry not found"),
+    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Entry not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -178,7 +178,7 @@ pub(crate) async fn get_reminder(
 ) -> Response {
   match service::get_reminder(&state.db, &id).await {
     Ok(Some(reminder)) => Json(serde_json::json!({"reminder": reminder})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Reminder not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -199,7 +199,7 @@ pub(crate) async fn update_reminder(
   };
   match service::update_reminder(&state.db, &id, input).await {
     Ok(Some(reminder)) => Json(serde_json::json!({"reminder": reminder})).into_response(),
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Reminder not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }
@@ -211,7 +211,7 @@ pub(crate) async fn delete_reminder(
 ) -> Response {
   match service::delete_reminder(&state.db, &id).await {
     Ok(true) => Json(serde_json::json!({"ok": true})).into_response(),
-    Ok(false) => json_error(StatusCode::NOT_FOUND, "Reminder not found"),
+    Ok(false) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Reminder not found"),
     Err(err) => schedule_error_response(&err, &state.logger),
   }
 }

@@ -3,7 +3,7 @@
 
 use super::helpers::{attachment_error_response, not_found};
 use super::read::serve_bytes;
-use crate::core::error::{json_error, json_error_with_code};
+use crate::core::error::{json_error, json_error_with_code, ApiErrorCode};
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
   is_servable_document, AttachmentKind, DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
@@ -46,7 +46,7 @@ pub(crate) async fn list_page_attachments(
       let total = attachments.len();
       Json(json!({"attachments": attachments, "total": total})).into_response()
     }
-    Ok(None) => json_error(StatusCode::NOT_FOUND, "Page not found"),
+    Ok(None) => json_error(StatusCode::NOT_FOUND, ApiErrorCode::NotFound, "Page not found"),
     Err(err) => attachment_error_response(&err, &state.logger),
   }
 }
@@ -77,7 +77,7 @@ pub(crate) async fn view_attachment(
   match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => {
       if download.record.kind != AttachmentKind::Document {
-        return json_error(StatusCode::BAD_REQUEST, "Not a document");
+        return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "Not a document");
       }
       if !is_servable_document(&download.record.mime_type) {
         return not_found();
@@ -138,7 +138,7 @@ pub(crate) async fn permanent_delete_attachment(
     return json_error_with_code(
       StatusCode::BAD_REQUEST,
       "Confirmation required",
-      "confirmation_required",
+      ApiErrorCode::ConfirmationRequired,
     );
   }
   match service::permanent_delete_attachment(&state.db, &id).await {

@@ -255,11 +255,14 @@ pub(super) const DEFAULT_SOURCE_TEXT: &str = r#"{"kind":"file"}"#;
 
 /// Parses the optional JSON `source` field before any bytes are examined
 /// (`parseSource`, `routes/import.ts:163-183`). Returns the error and code.
-pub(super) fn parse_source(text: &str) -> Result<(), (String, &'static str)> {
+pub(super) fn parse_source(
+  text: &str,
+) -> Result<(), (String, crate::core::error::ApiErrorCode)> {
+  use crate::core::error::ApiErrorCode;
   let raw: Value = serde_json::from_str(text).map_err(|_| {
     (
       "The import source must be valid JSON.".to_string(),
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     )
   })?;
   let Value::Object(object) = &raw else {
@@ -268,18 +271,18 @@ pub(super) fn parse_source(text: &str) -> Result<(), (String, &'static str)> {
         "Invalid input: expected object, received {}",
         received(Some(&raw))
       ),
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     ));
   };
   match object.get("kind").and_then(Value::as_str) {
     Some("file") => Ok(()),
     Some("paste") | Some("api") => Err((
       "This import source is not supported.".to_string(),
-      "unsupported_source",
+      ApiErrorCode::UnsupportedSource,
     )),
     _ => Err((
       "Invalid discriminator value. Expected 'file' | 'paste' | 'api'".to_string(),
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     )),
   }
 }

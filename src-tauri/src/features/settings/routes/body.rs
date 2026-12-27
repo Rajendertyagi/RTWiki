@@ -1,14 +1,14 @@
 //! Body reading and refusal helpers shared by the settings handlers.
 
 use super::MAX_SETTINGS_BODY_BYTES;
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 pub(super) use crate::core::error::method_not_found;
 use crate::http::middleware::read_json_with_limit;
 use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
 use serde_json::{Map, Value};
 
 pub(super) fn validation_error(message: &str) -> Response {
-  json_error(StatusCode::BAD_REQUEST, message)
+  json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, message)
 }
 
 // The `Err` variant is the HTTP response returned to the client; boxing it

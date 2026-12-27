@@ -2,7 +2,9 @@
 //! nonce injection into HTML documents and the SPA fallback handler.
 
 use crate::core::config::{HEALTH_PATH, RENDER_COMPILER_WORKER_PATH};
-use crate::core::error::{internal_error_response, json_error, not_found_response};
+use crate::core::error::{
+  internal_error_response, json_error, not_found_response, ApiErrorCode,
+};
 use crate::core::state::AppState;
 use crate::http::middleware::headers::{
   with_document_csp, PreviewNonce, RENDER_COMPILER_WORKER_CSP,
@@ -349,7 +351,11 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
           ("pathname", json!(raw_pathname)),
         ],
       );
-      return json_error(StatusCode::BAD_REQUEST, "Bad request");
+      return json_error(
+        StatusCode::BAD_REQUEST,
+        ApiErrorCode::InvalidRequest,
+        "Bad request",
+      );
     }
   };
   // A NUL-containing path is treated as missing, matching Bun:
@@ -383,7 +389,11 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
         ("pathname", json!(pathname)),
       ],
     );
-    return finish(json_error(StatusCode::FORBIDDEN, "Forbidden"));
+    return finish(json_error(
+      StatusCode::FORBIDDEN,
+      ApiErrorCode::Forbidden,
+      "Forbidden",
+    ));
   }
 
   // Async probe instead of the blocking `is_file()`: the metadata is

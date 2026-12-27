@@ -1,7 +1,7 @@
 //! Diagnostics body reader (Bun order; see the module docs).
 
 use super::rate_limit::RateLimiter;
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use crate::http::middleware::limits::{decode_json_lossy, declared_content_length};
 use crate::http::middleware::origin::is_same_origin;
 use axum::{
@@ -22,7 +22,11 @@ pub(super) async fn read_diagnostics_body(
   too_many_message: &str,
 ) -> Result<Value, Response> {
   if !is_same_origin(&req) {
-    return Err(json_error(StatusCode::FORBIDDEN, "Forbidden"));
+    return Err(json_error(
+      StatusCode::FORBIDDEN,
+      ApiErrorCode::Forbidden,
+      "Forbidden",
+    ));
   }
   // Exact parity with Bun's `contentType?.includes('application/json')`
   // (`client-errors.ts:71`): the check is case-sensitive, so
@@ -35,6 +39,7 @@ pub(super) async fn read_diagnostics_body(
   if !content_type.contains("application/json") {
     return Err(json_error(
       StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
       "Expected application/json",
     ));
   }
@@ -47,6 +52,7 @@ pub(super) async fn read_diagnostics_body(
     if declared > max_bytes as f64 {
       return Err(json_error(
         StatusCode::PAYLOAD_TOO_LARGE,
+        ApiErrorCode::PayloadTooLarge,
         "Payload too large",
       ));
     }
@@ -54,13 +60,18 @@ pub(super) async fn read_diagnostics_body(
   // Enforce rate limit after cheap origin/header/declared-size checks,
   // before buffering up to `max_bytes` of request body.
   if !limiter.allow() {
-    return Err(json_error(StatusCode::TOO_MANY_REQUESTS, too_many_message));
+    return Err(json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      ApiErrorCode::RateLimited,
+      too_many_message,
+    ));
   }
   let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
     Ok(bytes) => bytes,
     Err(_) => {
       return Err(json_error(
         StatusCode::PAYLOAD_TOO_LARGE,
+        ApiErrorCode::PayloadTooLarge,
         "Payload too large",
       ));
     }
@@ -69,7 +80,11 @@ pub(super) async fn read_diagnostics_body(
   // JSON parse and answer `Invalid JSON` here (unlike `read_json_with_limit`).
   match decode_json_lossy(&bytes) {
     Ok(value) => Ok(value),
-    Err(_) => Err(json_error(StatusCode::BAD_REQUEST, "Invalid JSON")),
+    Err(_) => Err(json_error(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid JSON",
+    )),
   }
 }
 
@@ -77,5 +92,9 @@ pub(super) async fn read_diagnostics_body(
 /// every non-POST method on `/` with 405 (`client-errors.ts:116-119`,
 /// `client-debug-events.ts:115-118`).
 pub(super) async fn method_not_allowed() -> Response {
-  json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
+  json_error(
+    StatusCode::METHOD_NOT_ALLOWED,
+    ApiErrorCode::MethodNotAllowed,
+    "Method not allowed",
+  )
 }

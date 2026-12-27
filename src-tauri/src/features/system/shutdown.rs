@@ -28,7 +28,7 @@
 //! `tests/openapi-ai-tools.test.ts:260` on the Bun side).
 
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
-use crate::core::error::{json_error, not_found_response};
+use crate::core::error::{json_error, not_found_response, ApiErrorCode};
 use crate::core::state::{AppState, ShutdownAction};
 use crate::http::middleware::origin::is_same_origin;
 use axum::{
@@ -81,7 +81,7 @@ pub(crate) async fn get_shutdown_token(
   req: Request<Body>,
 ) -> Response {
   if !is_same_origin(&req) {
-    return json_error(StatusCode::FORBIDDEN, "Forbidden");
+    return json_error(StatusCode::FORBIDDEN, ApiErrorCode::Forbidden, "Forbidden");
   }
   Json(json!({"token": state.shutdown_token})).into_response()
 }
@@ -95,7 +95,7 @@ pub(crate) async fn post_shutdown(
   req: Request<Body>,
 ) -> Response {
   if !is_same_origin(&req) {
-    return json_error(StatusCode::FORBIDDEN, "Forbidden");
+    return json_error(StatusCode::FORBIDDEN, ApiErrorCode::Forbidden, "Forbidden");
   }
   let provided: &[u8] = req
     .headers()
@@ -103,7 +103,11 @@ pub(crate) async fn post_shutdown(
     .map(|v| v.as_bytes())
     .unwrap_or(&[]);
   if !timing_safe_equal_bytes(provided, state.shutdown_token.as_bytes()) {
-    return json_error(StatusCode::FORBIDDEN, "Invalid shutdown token");
+    return json_error(
+      StatusCode::FORBIDDEN,
+      ApiErrorCode::Forbidden,
+      "Invalid shutdown token",
+    );
   }
   // Fire-and-forget: record `StopServer` on the shared `ShutdownIntent`;
   // the persistent coordinator owns completion (`M2`, `GC-H4`).
@@ -117,7 +121,11 @@ pub(crate) async fn post_shutdown(
 
 /// Bun's `router.all('/')` 405 for every non-POST method on the root.
 async fn method_not_allowed() -> Response {
-  json_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
+  json_error(
+    StatusCode::METHOD_NOT_ALLOWED,
+    ApiErrorCode::MethodNotAllowed,
+    "Method not allowed",
+  )
 }
 
 /// Wrong-method fallback for `/token`: Bun has no route there, so

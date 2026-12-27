@@ -68,7 +68,7 @@ async fn json_reader_media_type_and_errors() {
   assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(
     serde_json::from_str::<Value>(&body).unwrap(),
-    json!({"error": "Content-Type must be application/json"})
+    json!({"error": "Content-Type must be application/json", "code": "unsupported_media_type"})
   );
 
   let (status, _) =
@@ -94,7 +94,7 @@ async fn json_reader_media_type_and_errors() {
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert_eq!(
     serde_json::from_str::<Value>(&body).unwrap(),
-    json!({"error": "Empty request body"})
+    json!({"error": "Empty request body", "code": "invalid_request"})
   );
 
   let (status, body) = reader_status(
@@ -108,7 +108,7 @@ async fn json_reader_media_type_and_errors() {
   assert_eq!(status, StatusCode::BAD_REQUEST);
   assert_eq!(
     serde_json::from_str::<Value>(&body).unwrap(),
-    json!({"error": "Invalid JSON"})
+    json!({"error": "Invalid JSON", "code": "invalid_request"})
   );
 }
 
@@ -122,7 +122,7 @@ async fn json_reader_byte_ceiling() {
   assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
   assert_eq!(
     serde_json::from_str::<Value>(&body).unwrap(),
-    json!({"error": "Request body too large"})
+    json!({"error": "Request body too large", "code": "payload_too_large"})
   );
 
   // Declared Content-Length over the ceiling refuses before reading.

@@ -8,7 +8,7 @@ use super::super::models::{
   RecurrenceKind, ReminderNotificationPrefs, ScheduleError, SCHEDULE_COLORS,
 };
 use super::super::snapshot::SNAPSHOT_FAILED_MESSAGE;
-use crate::core::error::{internal_error_response, json_error};
+use crate::core::error::{internal_error_response, json_error, ApiErrorCode};
 pub(super) use crate::core::error::method_not_found;
 use crate::core::logging::SharedLogger;
 use crate::features::pages::models::is_schema_uuid;
@@ -17,7 +17,7 @@ use axum::{http::StatusCode, response::Response};
 use serde_json::{json, Map, Value};
 
 pub(super) fn validation_error(message: &str) -> Response {
-  json_error(StatusCode::BAD_REQUEST, message)
+  json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, message)
 }
 
 /// Maps a schedule-slice error to its Bun HTTP shape: the service's
@@ -40,7 +40,11 @@ pub(super) fn schedule_error_response(err: &ScheduleError, logger: &SharedLogger
           ("detail", json!(detail)),
         ],
       );
-      json_error(StatusCode::INTERNAL_SERVER_ERROR, SNAPSHOT_FAILED_MESSAGE)
+      json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        ApiErrorCode::InternalError,
+        SNAPSHOT_FAILED_MESSAGE,
+      )
     }
     ScheduleError::Database(core) => {
       logger.error(

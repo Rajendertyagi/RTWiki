@@ -2,16 +2,43 @@
 //! ceilings, then parse (`read-json.ts:17-87`).
 
 use crate::core::config::MAX_SCHEDULE_JSON_BODY_BYTES;
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use axum::{
   body::Body,
   extract::Request,
   http::{header, StatusCode},
+  response::{IntoResponse, Response},
 };
 use serde_json::Value;
 
 use super::length::declared_content_length;
 use super::JsonBodyResult;
+
+/// Typed JSON-body refusal carrying HTTP status, stable [`ApiErrorCode`], and
+/// human-readable message so callers (such as `restore_preflight`) can wrap it
+/// without serializing and re-parsing an HTTP response body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonBodyError {
+  pub status: StatusCode,
+  pub code: ApiErrorCode,
+  pub message: &'static str,
+}
+
+impl JsonBodyError {
+  const fn new(status: StatusCode, code: ApiErrorCode, message: &'static str) -> Self {
+    Self {
+      status,
+      code,
+      message,
+    }
+  }
+}
+
+impl IntoResponse for JsonBodyError {
+  fn into_response(self) -> Response {
+    json_error(self.status, self.code, self.message)
+  }
+}
 
 /// True when the request declares a JSON media type
 /// (`declaresJson`, `read-json.ts:17-21`): parameters are not part of
@@ -29,6 +56,75 @@ pub fn declares_json(content_type: Option<&str>) -> bool {
   essence == "application/json" || essence.ends_with("+json")
 }
 
+/// Reads a JSON request body under an enforced byte ceiling, returning a typed
+/// [`JsonBodyError`] on refusal.
+pub async fn read_json_with_limit_typed(
+  req: Request<Body>,
+  max_bytes: usize,
+) -> Result<Value, JsonBodyError> {
+  let content_type = req
+    .headers()
+    .get(header::CONTENT_TYPE)
+    .and_then(|v| v.to_str().ok());
+  if !declares_json(content_type) {
+    return Err(JsonBodyError::new(
+      StatusCode::UNSUPPORTED_MEDIA_TYPE,
+      ApiErrorCode::UnsupportedMediaType,
+      "Content-Type must be application/json",
+    ));
+  }
+
+  // Cheap refusal first: a declared length over the ceiling never
+  // reads the body.
+  if let Some(declared) = req
+    .headers()
+    .get(header::CONTENT_LENGTH)
+    .and_then(|v| v.to_str().ok())
+    .and_then(declared_content_length)
+  {
+    if declared > max_bytes as f64 {
+      return Err(JsonBodyError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ApiErrorCode::PayloadTooLarge,
+        "Request body too large",
+      ));
+    }
+  }
+
+  // Streamed ceiling: `axum::body::to_bytes` fails as soon as more than
+  // `max_bytes` arrive (or on a truncated/errored stream), answering 413
+  // rather than buffering unboundedly or silently parsing a partial body.
+  let bytes = axum::body::to_bytes(req.into_body(), max_bytes)
+    .await
+    .map_err(|_| {
+      JsonBodyError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ApiErrorCode::PayloadTooLarge,
+        "Request body too large",
+      )
+    })?;
+  if bytes.is_empty() {
+    return Err(JsonBodyError::new(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Empty request body",
+    ));
+  }
+  decode_json_lossy(&bytes).map_err(|_| {
+    JsonBodyError::new(
+      StatusCode::BAD_REQUEST,
+      ApiErrorCode::InvalidRequest,
+      "Invalid JSON",
+    )
+  })
+}
+
+/// Reads a JSON body with the shared default ceiling, returning a typed
+/// [`JsonBodyError`] on refusal.
+pub async fn read_json_typed(req: Request<Body>) -> Result<Value, JsonBodyError> {
+  read_json_with_limit_typed(req, MAX_SCHEDULE_JSON_BODY_BYTES).await
+}
+
 /// Reads a JSON request body under an enforced byte ceiling
 /// (`readJson`, `read-json.ts:59-87`). `max_bytes` defaults to the
 /// schedule ceiling at call sites that pass
@@ -38,56 +134,9 @@ pub fn declares_json(content_type: Option<&str>) -> bool {
 // would ripple through every route's `?` without a real cost saving.
 #[allow(clippy::result_large_err)]
 pub async fn read_json_with_limit(req: Request<Body>, max_bytes: usize) -> JsonBodyResult {
-  let content_type = req
-    .headers()
-    .get(header::CONTENT_TYPE)
-    .and_then(|v| v.to_str().ok());
-  if !declares_json(content_type) {
-    return Err(json_error(
-      StatusCode::UNSUPPORTED_MEDIA_TYPE,
-      "Content-Type must be application/json",
-    ));
-  }
-
-  // Cheap refusal first: a declared length over the ceiling never
-  // reads the body. Bun parses with `Number(...)` and skips the
-  // precheck when the result is not finite (`Number.isFinite`):
-  // a non-numeric header is NaN and skipped, while JS forms such
-  // as `1e3` or `0x10` count at their numeric value — mirrored by
-  // [`declared_content_length`].
-  if let Some(declared) = req
-    .headers()
-    .get(header::CONTENT_LENGTH)
-    .and_then(|v| v.to_str().ok())
-    .and_then(declared_content_length)
-  {
-    if declared > max_bytes as f64 {
-      return Err(json_error(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "Request body too large",
-      ));
-    }
-  }
-
-  // Streamed ceiling: `axum::body::to_bytes` fails as soon as more than
-  // `max_bytes` arrive (or on a truncated/errored stream), answering 413
-  // rather than buffering unboundedly or silently parsing a partial body.
-  let bytes = match axum::body::to_bytes(req.into_body(), max_bytes).await {
-    Ok(bytes) => bytes,
-    Err(_) => {
-      return Err(json_error(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "Request body too large",
-      ));
-    }
-  };
-  if bytes.is_empty() {
-    return Err(json_error(StatusCode::BAD_REQUEST, "Empty request body"));
-  }
-  match decode_json_lossy(&bytes) {
-    Ok(value) => Ok(value),
-    Err(_) => Err(json_error(StatusCode::BAD_REQUEST, "Invalid JSON")),
-  }
+  read_json_with_limit_typed(req, max_bytes)
+    .await
+    .map_err(IntoResponse::into_response)
 }
 
 /// Decodes JSON bytes using UTF-8 replacement semantics (matching Bun's

@@ -6,7 +6,7 @@ use super::helpers::{
   MIN_ATTACHMENT_LIMIT, MIN_ATTACHMENT_OFFSET,
 };
 use crate::core::db::DbWorker;
-use crate::core::error::json_error;
+use crate::core::error::{json_error, ApiErrorCode};
 use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
@@ -66,10 +66,7 @@ pub(crate) async fn list_attachments(
     || !is_integer(offset)
     || offset < MIN_ATTACHMENT_OFFSET
   {
-    return json_error(
-      StatusCode::BAD_REQUEST,
-      "Invalid pagination: limit must be an integer from 1 to 100 and offset a non-negative integer",
-    );
+    return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::InvalidRequest, "Invalid pagination: limit must be an integer from 1 to 100 and offset a non-negative integer");
   }
   match service::list_living_page(&state.db, limit as i64, offset as i64).await {
     Ok((attachments, total)) => {

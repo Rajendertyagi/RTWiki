@@ -7,10 +7,10 @@ async fn unknown_subpaths_and_methods_are_json_not_found() {
   // answers the JSON body, never an empty framework 404.
   let res = get(&fx.router, "/api/pages/nope/deep/path").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
   let res = get(&fx.router, "/api/recovery/unknown").await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
 
   // Wrong method on a known path: Bun falls through to notFound
   // (404 JSON), not a framework 405.
@@ -23,7 +23,7 @@ async fn unknown_subpaths_and_methods_are_json_not_found() {
   )
   .await;
   assert_eq!(res.status, StatusCode::NOT_FOUND, "{}", res.body);
-  assert_eq!(json_body(&res), json!({"error": "Not found"}));
+  assert_eq!(json_body(&res), json!({"error": "Not found", "code": "not_found"}));
 }
 
 #[tokio::test]
@@ -41,7 +41,7 @@ async fn body_reader_refusals_at_the_route() {
   assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
   assert_eq!(
     json_body(&res),
-    json!({"error": "Content-Type must be application/json"})
+    json!({"error": "Content-Type must be application/json", "code": "unsupported_media_type"})
   );
 
   // Malformed JSON: 400 Invalid JSON.
@@ -54,7 +54,7 @@ async fn body_reader_refusals_at_the_route() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Invalid JSON"}));
+  assert_eq!(json_body(&res), json!({"error": "Invalid JSON", "code": "invalid_request"}));
 
   // Empty body: 400 Empty request body.
   let res = send(
@@ -66,7 +66,7 @@ async fn body_reader_refusals_at_the_route() {
   )
   .await;
   assert_eq!(res.status, StatusCode::BAD_REQUEST);
-  assert_eq!(json_body(&res), json!({"error": "Empty request body"}));
+  assert_eq!(json_body(&res), json!({"error": "Empty request body", "code": "invalid_request"}));
 
   // The batch routes share the same reader (validator guard).
   let res = send(

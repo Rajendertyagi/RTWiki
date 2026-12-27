@@ -352,7 +352,11 @@ pub(super) fn parse_update_diagram_source(
 }
 
 pub(super) fn validation_error(message: &str) -> Response {
-  json_error(StatusCode::BAD_REQUEST, message)
+  json_error(
+    StatusCode::BAD_REQUEST,
+    crate::core::error::ApiErrorCode::InvalidRequest,
+    message,
+  )
 }
 
 // The `Err` variant is the HTTP response returned to the client; boxing it

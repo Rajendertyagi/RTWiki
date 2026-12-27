@@ -111,24 +111,24 @@ pub enum MultipartPolicy {
 /// produces, and a body stream failure is a 400 (the client sent a broken
 /// body; it is not the server's fault and not the size limit).
 pub fn import_multipart_error_response(err: MultipartReadError) -> axum::response::Response {
-  use crate::core::error::{internal_error_response, json_error_with_code};
+  use crate::core::error::{internal_error_response, json_error_with_code, ApiErrorCode};
   use axum::http::StatusCode;
   match err {
     MultipartReadError::TooLarge => json_error_with_code(
       StatusCode::PAYLOAD_TOO_LARGE,
       "That file is too large",
-      "too_large",
+      ApiErrorCode::TooLarge,
     ),
     MultipartReadError::WrongMediaType => json_error_with_code(
       StatusCode::UNSUPPORTED_MEDIA_TYPE,
       "This endpoint accepts a multipart file upload.",
-      "wrong_media_type",
+      ApiErrorCode::WrongMediaType,
     ),
     MultipartReadError::Malformed => internal_error_response(),
     MultipartReadError::BodyMalformed => json_error_with_code(
       StatusCode::BAD_REQUEST,
       "The request body could not be read.",
-      "invalid_field",
+      ApiErrorCode::InvalidField,
     ),
   }
 }
