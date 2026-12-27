@@ -2,7 +2,10 @@
 import { createElement } from 'react'
 import { RestoreStatusBanner } from '../src/web/features/backup/restore-status-banner.js'
 import { BackupPanel } from '../src/web/features/settings/backup-panel.js'
-import { __resetRestoreOperationForTests } from '../src/web/hooks/use-restore-operation.js'
+import {
+  __resetRestoreOperationForTests,
+  __setRestoreStartupReadyForTests
+} from '../src/web/hooks/use-restore-operation.js'
 import type { RestoreOperation, StartupRecoveryPayload } from '../src/web/services/backup-api.js'
 import { sharedDom } from './utils/dom-harness.js'
 
@@ -478,6 +481,97 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       expect(
         m.container.querySelector('[data-testid="restore-status-unavailable"]')?.textContent
       ).toContain('Retry')
+    } finally {
+      await m.cleanup()
+    }
+  })
+
+  it('suppresses the BackupPanel refusal alert when restore.start resolves as superseded', async () => {
+    let resolvePost!: (res: Response) => void
+    const pendingPost = new Promise<Response>((resolve) => {
+      resolvePost = resolve
+    })
+    let postCalled = false
+    const overviewWithDaily = {
+      ...(backupOverview() as Record<string, unknown>),
+      backups: [
+        {
+          slot: 'daily',
+          filename: 'rtwiki-backup-daily',
+          byteSize: 1024,
+          modifiedAt: '2026-12-26T00:00:00.000Z'
+        }
+      ]
+    }
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/backup') return Promise.resolve(jsonResponse(overviewWithDaily))
+      if (url.startsWith('/api/backup/inspect')) {
+        return Promise.resolve(
+          jsonResponse({
+            ok: true,
+            candidate: {
+              filename: 'rtwiki-backup-daily',
+              byteSize: 1024,
+              modifiedAt: '2026-12-26T00:00:00.000Z'
+            }
+          })
+        )
+      }
+      if (url === '/api/shutdown/token') {
+        return Promise.resolve(jsonResponse({ token: 'shutdown-token' }))
+      }
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        postCalled = true
+        return pendingPost
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        return Promise.resolve(
+          jsonResponse({ operation: null, restoreReady: true, bootId: 'test-boot' })
+        )
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    __setRestoreStartupReadyForTests({ ready: true, bootId: 'test-boot' })
+    const { act } = await actEnvironment()
+    const m = await mountTogether({
+      operation: null,
+      startupOutcome: 'ready',
+      startupRecovery: null,
+      restoreReady: true,
+      statusUnavailable: false,
+      reconciling: false,
+      retryReadOnlyStatus: async () => {}
+    })
+    try {
+      const restoreBtn = m.container.querySelector(
+        '[data-testid="backup-restore-daily"]'
+      ) as HTMLButtonElement | null
+      expect(restoreBtn).not.toBeNull()
+      await act(async () => {
+        restoreBtn?.click()
+      })
+      await flush()
+
+      const confirmBtn = dom.window.document.body.querySelector(
+        '[data-testid="backup-restore-confirm"]'
+      ) as HTMLButtonElement | null
+      expect(confirmBtn).not.toBeNull()
+      await act(async () => {
+        confirmBtn?.click()
+      })
+      await flush()
+      expect(postCalled).toBe(true)
+
+      // Supersede the in-flight POST before it resolves with a refusal.
+      __resetRestoreOperationForTests()
+      await act(async () => {
+        resolvePost(jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400))
+      })
+      await flush()
+
+      expect(m.container.querySelector('[data-testid="backup-panel-problem"]')).toBeNull()
     } finally {
       await m.cleanup()
     }

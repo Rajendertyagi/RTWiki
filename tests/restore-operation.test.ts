@@ -5,6 +5,8 @@ import {
   __setRestoreStartupReadyForTests,
   useRestoreOperation
 } from '../src/web/hooks/use-restore-operation.js'
+import { subscribe as subscribeRestoreOperation } from '../src/web/hooks/restore-operation/lifecycle.js'
+import { getSnapshot as getRestoreSnapshot } from '../src/web/hooks/restore-operation/store.js'
 import { fetchRestoreStatus, startRestore } from '../src/web/services/backup-api.js'
 import { sharedDom } from './utils/dom-harness.js'
 
@@ -499,6 +501,46 @@ describe('useRestoreOperation', () => {
       expect(mounted.controller().operation).toBeNull()
       expect(globalThis.sessionStorage.getItem(STORAGE_KEY)).toBeNull()
     } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('emits the definite refusal state once (no duplicate commit)', async () => {
+    fetchHandler = ({ url, init }) => {
+      if (url === '/api/backup/restore' && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResponse({ ok: false, reason: { kind: 'invalid-candidate' } }, 400)
+        )
+      }
+      if (url.startsWith('/api/backup/restore/status')) {
+        // Keep the follow-up read-only refresh pending so this test isolates the refusal commit.
+        return new Promise<Response>(() => {})
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }
+
+    const mounted = await mount({ ready: true, bootId: 'boot-1' })
+    const refusalSnapshots: unknown[] = []
+    const unsubscribe = subscribeRestoreOperation(() => {
+      const s = getRestoreSnapshot()
+      if (s.error === 'invalid-candidate' && s.operation === null && s.reconciling === false) {
+        refusalSnapshots.push({
+          error: s.error,
+          operation: s.operation,
+          reconciling: s.reconciling,
+          restoreReady: s.restoreReady,
+          statusUnavailable: s.statusUnavailable
+        })
+      }
+    })
+    try {
+      const err = await call(() => mounted.controller().start('rtwiki-backup-daily', 'token'))
+      expect(err).toBe('invalid-candidate')
+      expect(refusalSnapshots).toHaveLength(1)
+      expect(mounted.controller().operation).toBeNull()
+      expect(mounted.controller().error).toBe('invalid-candidate')
+    } finally {
+      unsubscribe()
       mounted.cleanup()
     }
   })
