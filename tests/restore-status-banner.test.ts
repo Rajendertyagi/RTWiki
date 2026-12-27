@@ -533,7 +533,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
 
-    __setRestoreStartupReadyForTests({ ready: true, bootId: 'test-boot' })
+    __setRestoreStartupReadyForTests('test-boot')
     const { act } = await actEnvironment()
     const m = await mountTogether({
       operation: null,
