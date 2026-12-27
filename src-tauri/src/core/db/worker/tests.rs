@@ -624,3 +624,32 @@ async fn detached_unconfirmed_reports_unconfirmed_and_parks_on_lifecycle_wait() 
   assert!(final_close.closed);
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A12: `DbWorker::start_after_startup_admission` must still re-verify
+/// admission on the opened handle before running `apply_pragmas()` or
+/// `run_migrations()`, refusing a legacy database swapped into place.
+#[tokio::test]
+async fn pre_admitted_worker_rejects_swapped_legacy_database() {
+  let dir = temp_root("a12-swapped-legacy");
+  std::fs::create_dir_all(&dir).expect("mkdir");
+  let db_path = dir.join("rtwiki.sqlite");
+  {
+    let conn = rusqlite::Connection::open(&db_path).expect("create legacy db");
+    conn
+      .execute_batch(
+        "CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);\n\
+         INSERT INTO _migrations (name) VALUES ('001_create_pages');",
+      )
+      .expect("seed legacy");
+  }
+
+  let err =
+    DbWorker::start_after_startup_admission(db_path, Arc::new(crate::core::logging::NullLogger))
+      .await
+      .expect_err("start_after_startup_admission must refuse a swapped legacy DB");
+  assert!(
+    err.to_string().contains("001_create_pages") || err.to_string().contains("incompatible"),
+    "expected migration incompatibility error, got {err}"
+  );
+  let _ = std::fs::remove_dir_all(&dir);
+}

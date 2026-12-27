@@ -5,9 +5,9 @@ use crate::core::db::admission::{
 use crate::core::db::inspect::{cleanup_stale_inspect_dirs, open_for_inspection, InspectOpen};
 use crate::core::logging::Logger;
 use crate::features::backup::restore_service::{
-  apply_startup_decision, disable_restores, inspect_control_ledger_offline,
-  prove_database_connection, read_generation_from_connection, reconcile_startup_with_session,
-  ControlLedgerRead, GenerationState, StartupDecision, StartupLiveProbe,
+  apply_startup_decision, disable_restores, prove_database_connection,
+  read_generation_from_connection, reconcile_startup_with_session, GenerationState,
+  StartupDecision, StartupLiveProbe,
 };
 use crate::shell::startup::{self, ExistingInstanceProbe};
 use std::path::{Path, PathBuf};
@@ -40,10 +40,15 @@ impl StartupInspectionSession {
   pub(super) fn probe_port(&mut self, fallback: u16) -> u16 {
     match self.get_or_open() {
       InspectOpen::Ready(inspect) => startup::probe_port_from_connection(inspect.conn()),
-      InspectOpen::Missing
-      | InspectOpen::EmptyFile
-      | InspectOpen::CorruptHeader(_)
-      | InspectOpen::IoOrLockError(_) => fallback,
+      // When a running RTWiki instance owns `rtwiki.sqlite`, Windows
+      // `FILE_SHARE_READ` reports `IoOrLockError`. Do a bounded read-only
+      // lookup solely so `/health` probes the configured non-default port
+      // (`A06`), while keeping `self.open` as `IoOrLockError` so startup
+      // still fails closed if no RTWiki instance answers on `/health`.
+      InspectOpen::IoOrLockError(_) => {
+        startup::probe_port_from_locked_db_readonly(&self.db_path, fallback)
+      }
+      InspectOpen::Missing | InspectOpen::EmptyFile | InspectOpen::CorruptHeader(_) => fallback,
     }
   }
 
@@ -95,23 +100,6 @@ impl StartupLiveProbe for StartupInspectionSession {
   }
 }
 
-/// Returns `true` when the control ledger or restore artifacts indicate that
-/// the live database must not be touched for port probing before full
-/// reconciliation runs (`R1`).
-pub(super) fn should_skip_live_db_port_probe(data_dir: &Path) -> bool {
-  if data_dir.as_os_str().is_empty() {
-    return true;
-  }
-  match inspect_control_ledger_offline(data_dir) {
-    ControlLedgerRead::Ready(snapshot) => snapshot
-      .operations
-      .iter()
-      .any(|op| op.stage.is_unresolved()),
-    ControlLedgerRead::Unusable(_) | ControlLedgerRead::Uninitialized(_) => true,
-    ControlLedgerRead::Absent => false,
-  }
-}
-
 /// Cleans up stale inspect temp dirs, resolves the configured port through the
 /// scoped startup inspection session (`H02`, `G8`), and probes for an existing
 /// RTWiki instance.
@@ -124,7 +112,7 @@ pub(super) fn run_startup_port_and_instance_probe(
 ) -> (u16, ExistingInstanceProbe, StartupInspectionSession) {
   let _ = cleanup_stale_inspect_dirs();
   let mut session = StartupInspectionSession::new(probe_db_path);
-  let port = if resolve_port_from_db && !should_skip_live_db_port_probe(probe_data_dir) {
+  let port = if resolve_port_from_db && !startup::should_skip_live_db_port_probe(probe_data_dir) {
     session.probe_port(fallback_port)
   } else {
     fallback_port

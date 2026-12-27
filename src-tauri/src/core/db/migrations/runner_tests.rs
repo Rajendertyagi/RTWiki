@@ -21,7 +21,7 @@ fn atomic_baseline_transaction_rolls_back_completely_on_error() {
   // Transaction rolled back: neither `_migrations` nor any baseline table exists.
   let object_count: i64 = conn
     .query_row(
-      "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+      "SELECT count(*) FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_'",
       [],
       |r| r.get(0),
     )

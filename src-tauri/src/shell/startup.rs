@@ -20,7 +20,10 @@ use crate::core::config::{
   DATABASE_FILENAME, DEFAULT_PORT, MAX_USER_PORT, MIN_USER_PORT, SETTINGS_KEY_SERVER_PORT,
 };
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
-use rusqlite::{Connection, OptionalExtension};
+use crate::features::backup::restore_service::{
+  has_unresolved_restore_evidence, inspect_control_ledger_offline, ControlLedgerRead,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -304,16 +307,54 @@ pub fn probe_port_from_connection(conn: &Connection) -> u16 {
   }
 }
 
+/// Returns `true` when unresolved restore artifacts or control-ledger state
+/// indicate that the live database must not be touched for port probing before
+/// full reconciliation runs (`A05`, `F12`, `R1`).
+pub(crate) fn should_skip_live_db_port_probe(data_dir: &Path) -> bool {
+  if data_dir.as_os_str().is_empty() {
+    return true;
+  }
+  match has_unresolved_restore_evidence(data_dir) {
+    Ok(true) | Err(_) => return true,
+    Ok(false) => {}
+  }
+  match inspect_control_ledger_offline(data_dir) {
+    ControlLedgerRead::Ready(snapshot) => snapshot
+      .operations
+      .iter()
+      .any(|op| op.stage.is_unresolved()),
+    ControlLedgerRead::Unusable(_) | ControlLedgerRead::Uninitialized(_) => true,
+    ControlLedgerRead::Absent => false,
+  }
+}
+
+/// Bounded read-only port lookup used solely for existing-instance `/health`
+/// discovery when `open_for_inspection` reports `IoOrLockError` because a
+/// running RTWiki instance already holds a writable handle on `rtwiki.sqlite`
+/// (`A06`). Never creates files or writes; returns `fallback` on any error.
+pub(crate) fn probe_port_from_locked_db_readonly(db_path: &Path, fallback: u16) -> u16 {
+  let Ok(conn) = Connection::open_with_flags(
+    db_path,
+    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+  ) else {
+    return fallback;
+  };
+  let _ = conn.busy_timeout(Duration::from_millis(250));
+  if conn.execute_batch("PRAGMA query_only = ON;").is_err() {
+    return fallback;
+  }
+  probe_port_from_connection(&conn)
+}
+
 /// The persisted port, read through the unified non-mutating offline inspector
 /// (`core::db::inspect`) without mutating the database or creating sidecars.
-/// An explicit port wins; a missing, locked, unreadable, or invalid database
+/// An explicit port wins; unresolved restore state or an unreadable database
 /// falls back to [`DEFAULT_PORT`].
 pub fn probe_port(data_dir: &Path, explicit_port: Option<u16>) -> u16 {
   if let Some(port) = explicit_port {
     return port;
   }
-  // The empty test instance must never resolve a path against the cwd.
-  if data_dir.as_os_str().is_empty() {
+  if should_skip_live_db_port_probe(data_dir) {
     return DEFAULT_PORT;
   }
   let path = data_dir.join(DATABASE_FILENAME);

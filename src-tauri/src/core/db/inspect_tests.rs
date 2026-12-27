@@ -136,8 +136,8 @@ fn windows_write_exclusion_blocks_concurrent_writer_and_fails_closed() {
 }
 
 #[test]
-fn hot_wal_and_rollback_journal_recover_on_private_copy_without_touching_originals() {
-  let base = std::env::temp_dir().join(format!("rtwiki-journal-copy-{}", uuid::Uuid::new_v4()));
+fn hot_wal_recovers_on_private_copy_without_touching_originals() {
+  let base = std::env::temp_dir().join(format!("rtwiki-wal-copy-{}", uuid::Uuid::new_v4()));
   fs::create_dir_all(&base).expect("create dir");
   let db_path = base.join("wal.sqlite");
 
@@ -201,6 +201,104 @@ fn hot_wal_and_rollback_journal_recover_on_private_copy_without_touching_origina
     !sidecar_path(&crashed_db, "-shm").exists(),
     "no -shm created next to original"
   );
+
+  let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hot_rollback_journal_recovers_on_private_copy_without_touching_originals() {
+  let base = std::env::temp_dir().join(format!("rtwiki-rollback-copy-{}", uuid::Uuid::new_v4()));
+  fs::create_dir_all(&base).expect("create dir");
+  let db_path = base.join("rollback.sqlite");
+
+  // Seed a DELETE-mode database with committed state.
+  {
+    let conn = Connection::open(&db_path).expect("open rollback db");
+    conn
+      .execute_batch(
+        "PRAGMA journal_mode = DELETE;\n\
+         CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\n\
+         INSERT INTO notes VALUES (1, 'committed');",
+      )
+      .expect("seed rollback db");
+  }
+
+  let crashed_dir = base.join("crashed");
+  fs::create_dir_all(&crashed_dir).expect("crashed dir");
+  let crashed_db = crashed_dir.join("rtwiki.sqlite");
+  let crashed_journal = sidecar_path(&crashed_db, "-journal");
+
+  // Open an uncommitted transaction with tiny cache so SQLite writes original
+  // pages into `-journal` and spills dirty pages into the main DB file, then
+  // snapshot both files before rolling back (simulating a mid-write crash).
+  {
+    let conn = Connection::open(&db_path).expect("open for uncommitted write");
+    conn
+      .execute_batch(
+        "PRAGMA journal_mode = DELETE;\n\
+         PRAGMA cache_size = 1;\n\
+         BEGIN IMMEDIATE;\n\
+         UPDATE notes SET body = 'uncommitted-dirty' WHERE id = 1;",
+      )
+      .expect("start dirty tx");
+    let pad = "x".repeat(4096);
+    for idx in 2..=40 {
+      conn
+        .execute(
+          "INSERT INTO notes VALUES (?1, ?2)",
+          rusqlite::params![idx, &pad],
+        )
+        .expect("spill dirty pages");
+    }
+    let src_journal = sidecar_path(&db_path, "-journal");
+    assert!(
+      src_journal.exists() && fs::metadata(&src_journal).unwrap().len() > 0,
+      "active rollback -journal must be non-empty before snapshot"
+    );
+    fs::copy(&db_path, &crashed_db).expect("copy main with dirty pages");
+    fs::copy(&src_journal, &crashed_journal).expect("copy hot -journal");
+    conn.execute_batch("ROLLBACK;").expect("rollback source tx");
+  }
+
+  let orig_main_bytes = fs::read(&crashed_db).expect("read orig main");
+  let orig_journal_bytes = fs::read(&crashed_journal).expect("read orig journal");
+  assert!(
+    !orig_journal_bytes.is_empty(),
+    "simulated crash has non-empty -journal"
+  );
+
+  match open_for_inspection(&crashed_db) {
+    InspectOpen::Ready(insp) => {
+      assert!(insp.copied_main_db(), "hot -journal must use private copy");
+      let body: String = insp
+        .conn()
+        .query_row("SELECT body FROM notes WHERE id = 1", [], |r| r.get(0))
+        .expect("query rolled-back row on private copy");
+      assert_eq!(
+        body, "committed",
+        "hot rollback journal must roll back uncommitted dirty write on private copy"
+      );
+      let count: i64 = insp
+        .conn()
+        .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))
+        .expect("count notes");
+      assert_eq!(count, 1, "uncommitted spilled rows must be rolled back");
+    }
+    _ => panic!("expected Ready for hot rollback-journal database"),
+  }
+
+  assert_eq!(
+    fs::read(&crashed_db).unwrap(),
+    orig_main_bytes,
+    "original main untouched after rollback-journal inspection"
+  );
+  assert_eq!(
+    fs::read(&crashed_journal).unwrap(),
+    orig_journal_bytes,
+    "original -journal untouched after rollback-journal inspection"
+  );
+  assert!(!sidecar_path(&crashed_db, "-wal").exists());
+  assert!(!sidecar_path(&crashed_db, "-shm").exists());
 
   let _ = fs::remove_dir_all(&base);
 }

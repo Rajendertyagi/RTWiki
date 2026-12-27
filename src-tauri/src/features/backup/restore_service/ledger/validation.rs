@@ -493,10 +493,21 @@ pub fn inspect_control_ledger_offline(data_dir: &Path) -> ControlLedgerRead {
       ControlLedgerRead::Unusable(detail)
     }
     crate::core::db::inspect::InspectOpen::Ready(insp) => {
-      match verify_ledger_for_read(insp.conn()) {
-        Ok(snapshot) => ControlLedgerRead::Ready(snapshot),
-        Err(fault) => fault,
+      // Check header bytes [18..=19] (`[2, 2]` = WAL): `PRAGMA journal_mode` reports `"delete"` under `immutable=1`.
+      let mut hdr = [0u8; 20];
+      let wal_ok = std::fs::File::open(&path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut hdr))
+        .map(|()| hdr[18] == 2 && hdr[19] == 2);
+      match wal_ok {
+        Ok(true) => {}
+        Ok(false) => {
+          return ControlLedgerRead::Uninitialized("restore control ledger is not WAL".to_string());
+        }
+        Err(e) => {
+          return ControlLedgerRead::Uninitialized(format!("cannot read ledger header: {e}"));
+        }
       }
+      verify_ledger_for_read(insp.conn()).map_or_else(|fault| fault, ControlLedgerRead::Ready)
     }
   }
 }

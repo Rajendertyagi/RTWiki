@@ -75,7 +75,8 @@ pub use ledger::{
   LedgerStage, LedgerWriteError, ManifestEntry, RestoreOperationRecord,
 };
 pub use leftovers::{
-  ambiguous_restore_message, assess_restore_leftovers, interrupted_restore_message, RestoreLeftover,
+  ambiguous_restore_message, assess_restore_leftovers, has_unresolved_restore_evidence,
+  interrupted_restore_message, RestoreLeftover,
 };
 pub(crate) use native::native_restore_task;
 pub use native::{

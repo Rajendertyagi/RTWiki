@@ -71,9 +71,9 @@ fn classify_sqlite_error(context: &str, err: rusqlite::Error) -> AdmissionClassi
 /// Classifies an already-open read-only inspection connection without mutating
 /// the database.
 pub fn classify_connection(conn: &Connection) -> AdmissionClassification {
-  let mut stmt = match conn
-    .prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
-  {
+  let mut stmt = match conn.prepare(
+    "SELECT name FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_' ORDER BY type, name",
+  ) {
     Ok(stmt) => stmt,
     Err(err) => return classify_sqlite_error("failed to inspect sqlite_master", err),
   };
@@ -112,15 +112,25 @@ pub fn classify_connection(conn: &Connection) -> AdmissionClassification {
     }) {
     Ok(names) => names,
     Err(err) => {
-      if let rusqlite::Error::SqliteFailure(code, _) = &err {
-        if matches!(
-          code.code,
-          rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-        ) {
-          return classify_sqlite_error("failed to read _migrations table", err);
+      return match &err {
+        rusqlite::Error::SqliteFailure(code, _)
+          if matches!(
+            code.code,
+            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+          ) =>
+        {
+          classify_sqlite_error("failed to read _migrations table", err)
         }
-      }
-      return AdmissionClassification::LegacyOrInvalidHistory { found: Vec::new() };
+        rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::Unknown => {
+          AdmissionClassification::LegacyOrInvalidHistory { found: Vec::new() }
+        }
+        rusqlite::Error::SqlInputError { .. }
+        | rusqlite::Error::InvalidColumnType(_, _, _)
+        | rusqlite::Error::FromSqlConversionFailure(_, _, _) => {
+          AdmissionClassification::LegacyOrInvalidHistory { found: Vec::new() }
+        }
+        _ => classify_sqlite_error("failed to read _migrations table", err),
+      };
     }
   };
 

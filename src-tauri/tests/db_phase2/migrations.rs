@@ -176,16 +176,54 @@ async fn fresh_db_matches_bun_golden_snapshot() {
     serde_json::from_str(include_str!("../fixtures/bun_schema_snapshot.json"))
       .expect("golden fixture parses as JSON");
 
+  // Quoted-token-aware DDL spacing normalizer for Bun's `ALTER TABLE`-evolved
+  // `sqlite_master.sql` strings (`"( id"`, `" ,"`, `" )"`), without touching
+  // any characters inside SQL string or identifier quotes (`A11`).
   let normalize_for_bun_parity = |raw: &str| {
     let base = normalize_sql(raw);
-    base
-      .replace(
-        "CREATE TABLE \"attachments\" (",
-        "CREATE TABLE attachments (",
-      )
-      .replace("( ", "(")
-      .replace(" )", ")")
-      .replace(" ,", ",")
+    let base = if let Some(rest) = base.strip_prefix("CREATE TABLE \"attachments\" (") {
+      format!("CREATE TABLE attachments ({rest}")
+    } else {
+      base
+    };
+    let mut out = String::with_capacity(base.len());
+    let chars: Vec<char> = base.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+      let ch = chars[i];
+      if let Some(q) = quote {
+        out.push(ch);
+        if ch == q {
+          if q != ']' && i + 1 < chars.len() && chars[i + 1] == q {
+            out.push(chars[i + 1]);
+            i += 1;
+          } else {
+            quote = None;
+          }
+        }
+        i += 1;
+        continue;
+      }
+      match ch {
+        '\'' | '"' | '`' => {
+          quote = Some(ch);
+          out.push(ch);
+        }
+        '[' => {
+          quote = Some(']');
+          out.push(ch);
+        }
+        ' ' if i + 1 < chars.len() && matches!(chars[i + 1], ')' | ',') => {}
+        '(' if i + 1 < chars.len() && chars[i + 1] == ' ' => {
+          out.push('(');
+          i += 1;
+        }
+        _ => out.push(ch),
+      }
+      i += 1;
+    }
+    out
   };
   let mut fixture_master: Vec<(String, String, String, Option<String>)> = fixture["sqlite_master"]
     .as_array()

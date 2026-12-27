@@ -1,6 +1,6 @@
 use super::{CloseResult, DbWorker, Job, OpenMode, WorkerSpec, DB_WORKER_QUEUE_CAPACITY};
 use crate::core::config::SHUTDOWN_FULL_SAVE_TIMEOUT_MS;
-use crate::core::db::admission::{admit_database, AdmissionPolicy};
+use crate::core::db::admission::{admit_connection, admit_database, AdmissionPolicy};
 use crate::core::db::checkpoint::{full_save_to_main_file, FullSaveResult};
 use crate::core::db::migrations::run_migrations;
 use crate::core::db::pragmas::{apply_pragmas, check_integrity};
@@ -88,6 +88,13 @@ pub(super) fn spawn_thread(
           OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?,
       };
+      // Re-verify admission on the live handle before `apply_pragmas()` or
+      // `run_migrations()` so `CreateOrOpenPreAdmitted` closes the handoff
+      // window between dropping `StartupInspectionSession` and opening
+      // `DbWorker` with zero extra database copies (`A12`).
+      if matches!(open_mode, OpenMode::CreateOrOpenPreAdmitted) {
+        admit_connection(&conn, AdmissionPolicy::CreateOrOpen)?;
+      }
       // Prepared-statement cache: the default capacity (16) is smaller
       // than the pages slice's hot set alone (page get/list/update,
       // search upsert, link reads/writes, structure-version reads, and

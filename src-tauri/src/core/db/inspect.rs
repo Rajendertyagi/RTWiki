@@ -26,11 +26,9 @@
 //!     and its matching `-wal`/`-journal` (never `-shm`) into a PID+UUID-scoped
 //!     OS temp directory owned by an RAII `Drop` guard, opens **the private copy
 //!     only** read-write to execute recovery, then sets `PRAGMA query_only = ON`.
-//! - **Non-Windows (`#[cfg(not(windows))]`, CI/dev only):** never uses
-//!   `immutable=1` and never copies an unguarded active DB (`H04`). Establishes
-//!   quiescence before copying `<db>` and matching sidecars into a private temp
-//!   directory, or refuses with `IoOrLockError` when quiescence cannot be
-//!   established.
+//! - **Non-Windows (`#[cfg(not(windows))]`):** RTWiki is a Windows-only desktop
+//!   target; non-Windows inspection fails closed with `IoOrLockError` rather
+//!   than relying on advisory locks or unguarded copies.
 
 #[path = "inspect_uri.rs"]
 mod inspect_uri;
@@ -44,9 +42,18 @@ use rusqlite::{Connection, OpenFlags};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const SQLITE_HEADER_LEN: usize = 100;
+
+static MAIN_DB_COPY_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Total number of private main-database copies performed by
+/// [`open_for_inspection`] in this process (used for `G8` startup verification).
+pub fn main_db_copy_count() -> usize {
+  MAIN_DB_COPY_COUNT.load(Ordering::Relaxed)
+}
 
 /// RAII temp directory guard for private active-journal inspection copies.
 /// Declared *after* `Connection` in [`InspectConnection`] so Rust's drop order
@@ -182,6 +189,7 @@ fn open_private_recovered_copy(
       "failed to copy database into private inspection directory: {err}"
     ));
   }
+  MAIN_DB_COPY_COUNT.fetch_add(1, Ordering::Relaxed);
   if let Some(ref mut wal) = wal_file {
     let copy_wal = sidecar_path(&copy_db, "-wal");
     if let Err(err) = copy_from_handle(wal, &copy_wal) {
@@ -371,118 +379,14 @@ pub fn open_for_inspection(path: &Path) -> InspectOpen {
   })
 }
 
-/// Opens `path` for offline non-mutating SQLite inspection on non-Windows
-/// (CI/dev only). Never uses `immutable=1` and requires established quiescence
-/// before copying (`H04`).
+/// Offline non-mutating SQLite inspection is supported only on Windows
+/// (`FILE_SHARE_READ` mandatory write exclusion). Non-Windows targets fail
+/// closed rather than relying on advisory locks or unguarded copies.
 #[cfg(not(windows))]
-pub fn open_for_inspection(path: &Path) -> InspectOpen {
-  let mut main_file = match OpenOptions::new().read(true).open(path) {
-    Ok(file) => file,
-    Err(err) if err.kind() == io::ErrorKind::NotFound => return InspectOpen::Missing,
-    Err(err) => {
-      return InspectOpen::IoOrLockError(format!(
-        "cannot open database '{}' for inspection: {err}",
-        path.display()
-      ));
-    }
-  };
-
-  let main_meta = match main_file.metadata() {
-    Ok(meta) => meta,
-    Err(err) => {
-      return InspectOpen::IoOrLockError(format!(
-        "cannot stat database '{}': {err}",
-        path.display()
-      ));
-    }
-  };
-  let main_len = main_meta.len();
-
-  let wal_path = sidecar_path(path, "-wal");
-  let journal_path = sidecar_path(path, "-journal");
-
-  type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
-  let open_sidecar = |p: &Path, label: &str| -> Result<(Option<File>, FileStamp), InspectOpen> {
-    match OpenOptions::new().read(true).open(p) {
-      Ok(file) => match file.metadata() {
-        Ok(meta) => Ok((Some(file), Some((meta.len(), meta.modified().ok())))),
-        Err(err) => Err(InspectOpen::IoOrLockError(format!(
-          "cannot stat {label} sidecar '{}': {err}",
-          p.display()
-        ))),
-      },
-      Err(err) if err.kind() == io::ErrorKind::NotFound => Ok((None, None)),
-      Err(err) => Err(InspectOpen::IoOrLockError(format!(
-        "cannot open {label} sidecar '{}': {err}",
-        p.display()
-      ))),
-    }
-  };
-  let (wal_file, wal_stamp) = match open_sidecar(&wal_path, "-wal") {
-    Ok(pair) => pair,
-    Err(outcome) => return outcome,
-  };
-  let (journal_file, journal_stamp) = match open_sidecar(&journal_path, "-journal") {
-    Ok(pair) => pair,
-    Err(outcome) => return outcome,
-  };
-  let wal_len = wal_stamp.map_or(0, |(len, _)| len);
-
-  let has_active_journal = wal_len > 0 || journal_file.is_some();
-  if main_len == 0 && !has_active_journal {
-    return InspectOpen::EmptyFile;
-  }
-
-  if let Some(outcome) = classify_header(&mut main_file, main_len, path) {
-    return outcome;
-  }
-
-  // Establish quiescence: verify no live SQLite -shm shared-memory lock is
-  // currently held by an active writer/reader, and verify main + sidecar
-  // metadata stay stable across the copy.
-  let shm_path = sidecar_path(path, "-shm");
-  if shm_path.exists() {
-    return InspectOpen::IoOrLockError(format!(
-      "cannot establish non-Windows quiescence while active -shm '{}' is present",
-      shm_path.display()
-    ));
-  }
-
-  let before_mtime = main_meta.modified().ok();
-  let outcome = open_private_recovered_copy(main_file, wal_file, journal_file, Vec::new());
-
-  // Re-verify main DB, sidecars, and absence of -shm after the copy.
-  if shm_path.exists() {
-    return InspectOpen::IoOrLockError(format!(
-      "active -shm '{}' appeared during non-Windows inspection copy; refusing inconsistent snapshot",
-      shm_path.display()
-    ));
-  }
-  let stamp_of = |p: &Path| -> io::Result<Option<(u64, Option<std::time::SystemTime>)>> {
-    match fs::metadata(p) {
-      Ok(m) => Ok(Some((m.len(), m.modified().ok()))),
-      Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-      Err(e) => Err(e),
-    }
-  };
-  match (fs::metadata(path), stamp_of(&wal_path), stamp_of(&journal_path)) {
-    (Ok(after), Ok(after_wal), Ok(after_journal))
-      if after.len() == main_len
-        && after.modified().ok() == before_mtime
-        && after_wal == wal_stamp
-        && after_journal == journal_stamp =>
-    {
-      outcome
-    }
-    (Ok(_), Ok(_), Ok(_)) => InspectOpen::IoOrLockError(format!(
-      "database '{}' or its journal sidecars changed during non-Windows inspection copy; refusing inconsistent snapshot",
-      path.display()
-    )),
-    (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => InspectOpen::IoOrLockError(format!(
-      "failed to re-verify non-Windows quiescence on '{}': {err}",
-      path.display()
-    )),
-  }
+pub fn open_for_inspection(_path: &Path) -> InspectOpen {
+  InspectOpen::IoOrLockError(
+    "offline non-mutating SQLite inspection is only supported on Windows".to_string(),
+  )
 }
 
 #[cfg(test)]
