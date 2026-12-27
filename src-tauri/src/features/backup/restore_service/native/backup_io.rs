@@ -108,24 +108,12 @@ fn backup_into_connection(
   retry_budget: Duration,
   label: &str,
 ) -> Result<(), String> {
-  use crate::core::db::pragmas::{readback_mismatches, BUSY_TIMEOUT_MS};
+  use crate::core::db::pragmas::apply_and_verify_connection_pragmas;
 
   // The guard restores the connection's previous timeout on every exit path,
   // including the `?`s below (a stepped timeout must never outlive its step).
   let mut restore = BusyTimeoutRestore::new(&mut dest_conn);
-  restore
-    .busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))
-    .map_err(|err| format!("{label} busy timeout failed: {err}"))?;
-  restore
-    .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
-    .map_err(|err| format!("{label} settings failed: {err}"))?;
-  let mismatches = readback_mismatches(&restore);
-  if !mismatches.is_empty() {
-    return Err(format!(
-      "{label} did not take required settings ({})",
-      mismatches.join("; ")
-    ));
-  }
+  apply_and_verify_connection_pragmas(&restore, label)?;
   match run_backup(source, &mut restore, retry_budget) {
     Ok(BackupStepOutcome::Done) => {}
     Ok(BackupStepOutcome::BusyExhausted) => {

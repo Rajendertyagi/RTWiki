@@ -1,4 +1,4 @@
-use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
+use crate::core::db::pragmas::{apply_and_verify_connection_pragmas, BUSY_TIMEOUT_MS};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -11,8 +11,8 @@ use std::time::Duration;
 /// wiki when it finds one with no live database.
 pub const RESTORE_PARTIAL_FILENAME: &str = "rtwiki.restore-partial";
 
-/// Chunk size of the identity hash pass.
-const IDENTITY_CHUNK_BYTES: usize = 1024 * 1024;
+/// Chunk size of the copy/identity SHA-256 passes.
+pub(super) const HASH_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// A connection the restore owns exclusively while the `DbWorker` is closed
 /// (plan §3.1). SQLite requires exclusive control of the destination
@@ -58,6 +58,8 @@ impl MaintenanceConnection {
   /// `foreign_keys = ON`, and `busy_timeout`.
   pub fn open(path: &Path) -> Result<Self, MaintenanceError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Keep busy_timeout before journal_mode = WAL so WAL negotiation tolerates
+    // transient lock contention; the shared helper verifies all three afterwards.
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
     let current_mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     let journal_mode = if current_mode.eq_ignore_ascii_case("wal") {
@@ -70,25 +72,8 @@ impl MaintenanceConnection {
         "the restore maintenance connection did not take journal_mode = WAL (got '{journal_mode}')"
       )));
     }
-    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")?;
-    let synchronous = read_pragma(&conn, "synchronous");
-    if synchronous != Some(SYNCHRONOUS_FULL) {
-      return Err(MaintenanceError::NotVerified(format!(
-        "the restore maintenance connection did not take synchronous = FULL (got {synchronous:?})"
-      )));
-    }
-    let foreign_keys = read_pragma(&conn, "foreign_keys");
-    if foreign_keys != Some(1) {
-      return Err(MaintenanceError::NotVerified(format!(
-        "the restore maintenance connection did not take foreign_keys = ON (got {foreign_keys:?})"
-      )));
-    }
-    let busy_timeout = read_pragma(&conn, "busy_timeout");
-    if busy_timeout != Some(BUSY_TIMEOUT_MS) {
-      return Err(MaintenanceError::NotVerified(format!(
-        "the restore maintenance connection did not take busy_timeout = {BUSY_TIMEOUT_MS} (got {busy_timeout:?})"
-      )));
-    }
+    apply_and_verify_connection_pragmas(&conn, "the restore maintenance connection")
+      .map_err(MaintenanceError::NotVerified)?;
     Ok(Self { conn })
   }
 
@@ -126,7 +111,7 @@ impl MaintenanceConnection {
 pub fn file_size_and_sha256(path: &Path) -> std::io::Result<(u64, String)> {
   let mut file = std::fs::File::open(path)?;
   let mut hasher = Sha256::new();
-  let mut buffer = vec![0u8; IDENTITY_CHUNK_BYTES];
+  let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
   let mut total: u64 = 0;
   loop {
     let read = file.read(&mut buffer)?;

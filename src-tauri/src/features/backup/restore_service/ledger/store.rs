@@ -13,7 +13,7 @@ use super::validation::{
   is_bare_name, is_sha256_hex, validate_manifest, validate_operation, verify_ledger,
 };
 use crate::core::config::RESTORE_CONTROL_SCHEMA_VERSION;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 /// The writable ledger handle. Every method opens a short-lived connection
@@ -88,16 +88,15 @@ impl ControlLedger {
         "the restore control ledger cannot be opened",
       )
     };
-    let conn = open_control_connection_with_flags(&path, flags, true, open_context)?;
+    let mut conn = open_control_connection_with_flags(&path, flags, true, open_context)?;
     if created {
       let initialized = (|| -> rusqlite::Result<()> {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-        conn.execute_batch(CREATE_OPERATIONS_TABLE)?;
-        conn.pragma_update(None, "user_version", RESTORE_CONTROL_SCHEMA_VERSION)?;
-        conn.execute_batch("COMMIT")
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(CREATE_OPERATIONS_TABLE)?;
+        tx.pragma_update(None, "user_version", RESTORE_CONTROL_SCHEMA_VERSION)?;
+        tx.commit()
       })();
       if let Err(err) = initialized {
-        let _ = conn.execute_batch("ROLLBACK");
         return Err(format!(
           "the restore control ledger could not be initialized: {err}"
         ));
@@ -116,7 +115,7 @@ impl ControlLedger {
   pub(super) fn write<T>(
     &self,
     context: &str,
-    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
   ) -> Result<T, LedgerWriteError> {
     if let Some(detail) = latched_write_failure(&self.path) {
       return Err(LedgerWriteError(format!(
@@ -124,8 +123,8 @@ impl ControlLedger {
       )));
     }
     let result = (|| -> Result<T, String> {
-      let conn = open_control_connection(&self.path, true)?;
-      f(&conn).map_err(|err| db_error(context, err))
+      let mut conn = open_control_connection(&self.path, true)?;
+      f(&mut conn).map_err(|err| db_error(context, err))
     })();
     match result {
       Ok(value) => Ok(value),

@@ -265,3 +265,19 @@ fn h4_retention_preserves_newest_succeeded_past_many_failed_rows() {
     "the newest Succeeded row must survive retention pruning"
   );
 }
+
+#[test]
+fn open_control_connection_readonly_preserves_both_errors_when_fallback_fails() {
+  let dir = TempDir::new("both-open-errors");
+  let missing = dir.path().join("does-not-exist.sqlite");
+  let err = open_control_connection(&missing, false)
+    .expect_err("missing ledger must fail both read-write and read-only opens");
+  assert!(
+    err.contains("the restore control ledger cannot be opened"),
+    "primary error must be preserved: {err}"
+  );
+  assert!(
+    err.contains("read-only fallback also failed:"),
+    "fallback error must be preserved: {err}"
+  );
+}

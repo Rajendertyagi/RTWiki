@@ -1,5 +1,5 @@
 use super::types::{ExecutionPhase, LedgerStage, ManifestEntry, RestoreOperationRecord};
-use crate::core::db::pragmas::{read_pragma, BUSY_TIMEOUT_MS, SYNCHRONOUS_FULL};
+use crate::core::db::pragmas::{apply_and_verify_connection_pragmas, BUSY_TIMEOUT_MS};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,27 +69,7 @@ pub(super) fn open_control_connection_with_flags(
       ));
     }
   }
-  conn
-    .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
-    .map_err(|err| format!("the restore control ledger settings failed: {err}"))?;
-  let synchronous = read_pragma(&conn, "synchronous");
-  if synchronous != Some(SYNCHRONOUS_FULL) {
-    return Err(format!(
-      "the restore control ledger did not take synchronous = FULL (got {synchronous:?})"
-    ));
-  }
-  let foreign_keys = read_pragma(&conn, "foreign_keys");
-  if foreign_keys != Some(1) {
-    return Err(format!(
-      "the restore control ledger did not take foreign_keys = ON (got {foreign_keys:?})"
-    ));
-  }
-  let busy_timeout = read_pragma(&conn, "busy_timeout");
-  if busy_timeout != Some(BUSY_TIMEOUT_MS) {
-    return Err(format!(
-      "the restore control ledger did not take busy_timeout = {BUSY_TIMEOUT_MS} (got {busy_timeout:?})"
-    ));
-  }
+  apply_and_verify_connection_pragmas(&conn, "the restore control ledger")?;
   Ok(conn)
 }
 
@@ -117,12 +97,13 @@ pub fn open_control_connection(path: &Path, writable: bool) -> Result<Connection
     "the restore control ledger cannot be opened",
   ) {
     Ok(conn) => Ok(conn),
-    Err(_) => open_control_connection_with_flags(
+    Err(rw_err) => open_control_connection_with_flags(
       path,
       OpenFlags::SQLITE_OPEN_READ_ONLY,
       false,
       "the restore control ledger cannot be opened",
-    ),
+    )
+    .map_err(|ro_err| format!("{rw_err}; read-only fallback also failed: {ro_err}")),
   }
 }
 

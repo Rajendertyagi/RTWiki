@@ -109,6 +109,29 @@ pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
   })
 }
 
+/// Sets `busy_timeout`, `synchronous = FULL`, and `foreign_keys = ON`, then
+/// verifies all three through [`readback_mismatches`]. Never modifies
+/// `journal_mode`, `query_only`, or storage pragmas (`page_size`, `auto_vacuum`).
+pub(crate) fn apply_and_verify_connection_pragmas(
+  conn: &Connection,
+  label: &str,
+) -> std::result::Result<(), String> {
+  conn
+    .busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))
+    .map_err(|err| format!("{label} busy timeout failed: {err}"))?;
+  conn
+    .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
+    .map_err(|err| format!("{label} settings failed: {err}"))?;
+  let mismatches = readback_mismatches(conn);
+  if !mismatches.is_empty() {
+    return Err(format!(
+      "{label} did not take required settings ({})",
+      mismatches.join("; ")
+    ));
+  }
+  Ok(())
+}
+
 /// Reads back the connection pragmas and describes every mismatch as
 /// `pragma expected X, got Y` (no user content). Empty when all applied.
 pub(crate) fn readback_mismatches(conn: &Connection) -> Vec<String> {

@@ -443,3 +443,18 @@ fn e13_a_busy_checkpoint_after_commit_does_not_undo_the_commit() {
   maintenance.close().expect("close");
   reader.execute_batch("ROLLBACK").expect("release reader");
 }
+
+#[test]
+fn apply_and_verify_connection_pragmas_sets_all_three_without_touching_journal_mode() {
+  let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+  let before_mode: String = conn
+    .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+    .expect("journal_mode before");
+  crate::core::db::pragmas::apply_and_verify_connection_pragmas(&conn, "test connection")
+    .expect("connection pragmas should apply and verify");
+  let after_mode: String = conn
+    .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+    .expect("journal_mode after");
+  assert_eq!(before_mode, after_mode);
+  assert!(crate::core::db::pragmas::readback_mismatches(&conn).is_empty());
+}

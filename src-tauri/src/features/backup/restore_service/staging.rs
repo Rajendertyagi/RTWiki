@@ -17,6 +17,7 @@
 //! SHA-256 is the digest of exactly the staged bytes -- the artifact that is
 //! validated afterwards.
 
+use super::file_ops::{hex_digest, HASH_CHUNK_BYTES};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -30,9 +31,6 @@ pub const RESTORE_STAGING_FILENAME: &str = "rtwiki.restore-candidate";
 /// junction is a directory reparse point that `is_symlink` does not report.
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
-/// Chunk size of the copy-and-hash pass.
-const STAGING_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// Why a backup could not be staged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +185,7 @@ fn copy_and_hash(source: &Path, staging: &Path) -> std::io::Result<(u64, String)
     .create_new(true)
     .open(staging)?;
   let mut hasher = Sha256::new();
-  let mut buffer = vec![0u8; STAGING_CHUNK_BYTES];
+  let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
   let mut total: u64 = 0;
   loop {
     let read = source.read(&mut buffer)?;
@@ -201,15 +199,6 @@ fn copy_and_hash(source: &Path, staging: &Path) -> std::io::Result<(u64, String)
   destination.sync_all()?;
   let digest = hasher.finalize();
   Ok((total, hex_digest(&digest[..])))
-}
-
-fn hex_digest(digest: &[u8]) -> String {
-  use std::fmt::Write as _;
-  let mut text = String::with_capacity(digest.len() * 2);
-  for byte in digest {
-    let _ = write!(text, "{byte:02x}");
-  }
-  text
 }
 
 fn is_reparse_point(path: &Path) -> bool {

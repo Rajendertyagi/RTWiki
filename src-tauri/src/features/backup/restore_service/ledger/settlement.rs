@@ -5,7 +5,32 @@ use super::types::{
 };
 use super::validation::validate_manifest;
 use crate::core::config::RESTORE_CONTROL_RETAINED_OPERATIONS;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+fn terminal_evidence_clause(stage: LedgerStage) -> &'static str {
+  if stage == LedgerStage::Succeeded {
+    " AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
+     AND preserved_size IS NOT NULL \
+     AND phase IN ('restoring', 'verifying', 'recovering')"
+  } else {
+    ""
+  }
+}
+
+/// Bounded retention in the same transaction: only terminal rows are pruned,
+/// newest kept, and the newest `succeeded` row is always exempt so startup
+/// generation verification never loses the latest committed generation `R`.
+fn prune_retained_operations(conn: &Connection) -> rusqlite::Result<()> {
+  conn.execute(
+    "DELETE FROM restore_operations WHERE stage IN ('succeeded', 'failed') AND \
+       operation_id NOT IN (SELECT operation_id FROM restore_operations \
+         WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1) AND \
+       operation_id NOT IN (SELECT operation_id FROM restore_operations \
+         WHERE stage = 'succeeded' ORDER BY rowid DESC LIMIT 1)",
+    params![RESTORE_CONTROL_RETAINED_OPERATIONS as i64],
+  )?;
+  Ok(())
+}
 
 impl ControlLedger {
   /// the read contract refuses the same row.
@@ -21,87 +46,76 @@ impl ControlLedger {
     validate_manifest("recovery manifest", entries).map_err(LedgerWriteError)?;
     let entries = entries.to_vec();
     self.write("the recovery phase could not be recorded", move |conn| {
-      conn.execute_batch("BEGIN IMMEDIATE")?;
-      let outcome = (|| -> rusqlite::Result<Vec<ManifestEntry>> {
-        let raw: Option<String> = conn.query_row(
-          "SELECT recovery_manifest FROM restore_operations \
-           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
-          params![operation_id],
-          |row| row.get(0),
-        )?;
-        let mut merged: Vec<ManifestEntry> = match raw {
-          Some(raw) => serde_json::from_str(&raw).map_err(|err| {
-            rusqlite::Error::FromSqlConversionFailure(
-              0,
-              rusqlite::types::Type::Text,
-              Box::new(std::io::Error::new(
+      let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+      let raw: Option<String> = tx.query_row(
+        "SELECT recovery_manifest FROM restore_operations \
+         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed')",
+        params![operation_id],
+        |row| row.get(0),
+      )?;
+      let mut merged: Vec<ManifestEntry> = match raw {
+        Some(raw) => serde_json::from_str(&raw).map_err(|err| {
+          rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+              std::io::ErrorKind::InvalidData,
+              format!("corrupt recovery manifest JSON: {err}"),
+            )),
+          )
+        })?,
+        None => Vec::new(),
+      };
+      for entry in entries {
+        match merged.iter().find(|existing| existing.name == entry.name) {
+          Some(existing) if existing == &entry => {}
+          Some(existing) => {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+              std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("corrupt recovery manifest JSON: {err}"),
-              )),
-            )
-          })?,
-          None => Vec::new(),
-        };
-        for entry in entries {
-          match merged.iter().find(|existing| existing.name == entry.name) {
-            Some(existing) if existing == &entry => {}
-            Some(existing) => {
-              return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                std::io::Error::new(
-                  std::io::ErrorKind::InvalidData,
-                  format!(
-                    "the preserved live-path file {} was recorded with a different identity",
-                    existing.name
-                  ),
+                format!(
+                  "the preserved live-path file {} was recorded with a different identity",
+                  existing.name
                 ),
-              )))
-            }
-            None => merged.push(entry),
+              ),
+            )))
           }
-        }
-        // The merged result goes through the same validator: an entry already
-        // stored (or a duplicate it would create) can never survive a merge
-        // that the reader would refuse.
-        validate_manifest("recovery manifest", &merged).map_err(|detail| {
-          rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            detail,
-          )))
-        })?;
-        let manifest = serde_json::to_string(&merged).map_err(|err| {
-          rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("the recovery manifest cannot be encoded: {err}"),
-          )))
-        })?;
-        let changed = conn.execute(
-          "UPDATE restore_operations SET phase = ?4, recovery_manifest = ?2, updated_at = ?3 \
-           WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed') \
-             AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
-             AND preserved_size IS NOT NULL \
-             AND quarantine_filename IS NOT NULL AND manifest IS NOT NULL",
-          params![
-            operation_id,
-            manifest,
-            now,
-            ExecutionPhase::Recovering.as_str()
-          ],
-        )?;
-        if changed == 0 {
-          return Err(rusqlite::Error::QueryReturnedNoRows);
-        }
-        Ok(merged)
-      })();
-      match outcome {
-        Ok(merged) => {
-          conn.execute_batch("COMMIT")?;
-          Ok(merged)
-        }
-        Err(err) => {
-          let _ = conn.execute_batch("ROLLBACK");
-          Err(err)
+          None => merged.push(entry),
         }
       }
+      // The merged result goes through the same validator: an entry already
+      // stored (or a duplicate it would create) can never survive a merge
+      // that the reader would refuse.
+      validate_manifest("recovery manifest", &merged).map_err(|detail| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+          std::io::ErrorKind::InvalidData,
+          detail,
+        )))
+      })?;
+      let manifest = serde_json::to_string(&merged).map_err(|err| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+          std::io::ErrorKind::InvalidData,
+          format!("the recovery manifest cannot be encoded: {err}"),
+        )))
+      })?;
+      let changed = tx.execute(
+        "UPDATE restore_operations SET phase = ?4, recovery_manifest = ?2, updated_at = ?3 \
+         WHERE operation_id = ?1 AND stage NOT IN ('succeeded', 'failed') \
+           AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
+           AND preserved_size IS NOT NULL \
+           AND quarantine_filename IS NOT NULL AND manifest IS NOT NULL",
+        params![
+          operation_id,
+          manifest,
+          now,
+          ExecutionPhase::Recovering.as_str()
+        ],
+      )?;
+      if changed == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+      }
+      tx.commit()?;
+      Ok(merged)
     })
   }
 
@@ -147,13 +161,7 @@ impl ControlLedger {
     }
     let condition =
       format!("stage NOT IN ('succeeded', 'failed', 'needs_recovery') AND {NOT_IN_RECOVERY}");
-    let evidence = if stage == LedgerStage::Succeeded {
-      " AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
-       AND preserved_size IS NOT NULL \
-       AND phase IN ('restoring', 'verifying', 'recovering')"
-    } else {
-      ""
-    };
+    let evidence = terminal_evidence_clause(stage);
     let select_sql =
       format!("SELECT {SELECT_COLUMNS} FROM restore_operations WHERE operation_id = ?1");
     let update_sql = format!(
@@ -161,43 +169,26 @@ impl ControlLedger {
        WHERE operation_id = ?1 AND {condition}{evidence}"
     );
     self.write("the restore outcome could not be recorded", |conn| {
-      conn.execute_batch("BEGIN IMMEDIATE")?;
-      let outcome = (|| -> rusqlite::Result<Option<RestoreOperationRecord>> {
-        if let Some(existing) = conn
-          .query_row(&select_sql, params![operation_id], row_to_record)
-          .optional()?
-        {
-          if existing.stage.is_settled() || existing.stage == LedgerStage::NeedsRecovery {
-            return Ok(Some(existing));
-          }
-        }
-        let changed = conn.execute(
-          &update_sql,
-          params![operation_id, stage.as_str(), detail, now],
-        )?;
-        if changed == 0 {
-          return Err(rusqlite::Error::QueryReturnedNoRows);
-        }
-        conn.execute(
-          "DELETE FROM restore_operations WHERE stage IN ('succeeded', 'failed') AND \
-             operation_id NOT IN (SELECT operation_id FROM restore_operations \
-               WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1) AND \
-             operation_id NOT IN (SELECT operation_id FROM restore_operations \
-               WHERE stage = 'succeeded' ORDER BY rowid DESC LIMIT 1)",
-          params![RESTORE_CONTROL_RETAINED_OPERATIONS as i64],
-        )?;
-        Ok(None)
-      })();
-      match outcome {
-        Ok(existing) => {
-          conn.execute_batch("COMMIT")?;
-          Ok(existing)
-        }
-        Err(err) => {
-          let _ = conn.execute_batch("ROLLBACK");
-          Err(err)
+      let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+      if let Some(existing) = tx
+        .query_row(&select_sql, params![operation_id], row_to_record)
+        .optional()?
+      {
+        if existing.stage.is_settled() || existing.stage == LedgerStage::NeedsRecovery {
+          tx.commit()?;
+          return Ok(Some(existing));
         }
       }
+      let changed = tx.execute(
+        &update_sql,
+        params![operation_id, stage.as_str(), detail, now],
+      )?;
+      if changed == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+      }
+      prune_retained_operations(&tx)?;
+      tx.commit()?;
+      Ok(None)
     })
   }
 
@@ -238,61 +229,34 @@ impl ControlLedger {
     // read contract: a success without the preserved identity, or before the
     // copy could have committed, could never be read back - and a row that
     // cannot be read disables the whole history.
-    let evidence = if stage == LedgerStage::Succeeded {
-      " AND preserved_filename IS NOT NULL AND preserved_sha256 IS NOT NULL \
-       AND preserved_size IS NOT NULL \
-       AND phase IN ('restoring', 'verifying', 'recovering')"
-    } else {
-      ""
-    };
+    let evidence = terminal_evidence_clause(stage);
     let sql = format!(
       "UPDATE restore_operations SET stage = ?2, detail = COALESCE(?3, detail), updated_at = ?4 \
        WHERE operation_id = ?1 AND {condition}{evidence}"
     );
     self.write("the restore outcome could not be recorded", |conn| {
-      conn.execute_batch("BEGIN IMMEDIATE")?;
-      let outcome = (|| -> rusqlite::Result<bool> {
-        let changed = conn.execute(&sql, params![operation_id, stage.as_str(), detail, now])?;
-        if changed == 0 {
-          // Zero rows affected: allow an idempotent repeat of the exact same
-          // terminal stage, but fail closed if the row is missing or holds a
-          // conflicting terminal stage.
-          let existing_stage: Option<String> = conn
-            .query_row(
-              "SELECT stage FROM restore_operations WHERE operation_id = ?1",
-              params![operation_id],
-              |row| row.get(0),
-            )
-            .optional()?;
-          if existing_stage.as_deref() == Some(stage.as_str()) {
-            return Ok(false);
-          }
-          return Err(rusqlite::Error::QueryReturnedNoRows);
+      let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+      let changed = tx.execute(&sql, params![operation_id, stage.as_str(), detail, now])?;
+      if changed == 0 {
+        // Zero rows affected: allow an idempotent repeat of the exact same
+        // terminal stage, but fail closed if the row is missing or holds a
+        // conflicting terminal stage.
+        let existing_stage: Option<String> = tx
+          .query_row(
+            "SELECT stage FROM restore_operations WHERE operation_id = ?1",
+            params![operation_id],
+            |row| row.get(0),
+          )
+          .optional()?;
+        if existing_stage.as_deref() == Some(stage.as_str()) {
+          tx.commit()?;
+          return Ok(false);
         }
-        // Bounded retention in the same transaction: only terminal rows are
-        // pruned, newest kept, and the newest `succeeded` row is always exempt
-        // so startup generation verification never loses the latest committed
-        // generation `R`.
-        conn.execute(
-          "DELETE FROM restore_operations WHERE stage IN ('succeeded', 'failed') AND \
-             operation_id NOT IN (SELECT operation_id FROM restore_operations \
-               WHERE stage IN ('succeeded', 'failed') ORDER BY rowid DESC LIMIT ?1) AND \
-             operation_id NOT IN (SELECT operation_id FROM restore_operations \
-               WHERE stage = 'succeeded' ORDER BY rowid DESC LIMIT 1)",
-          params![RESTORE_CONTROL_RETAINED_OPERATIONS as i64],
-        )?;
-        Ok(true)
-      })();
-      match outcome {
-        Ok(changed) => {
-          conn.execute_batch("COMMIT")?;
-          Ok(changed)
-        }
-        Err(err) => {
-          let _ = conn.execute_batch("ROLLBACK");
-          Err(err)
-        }
+        return Err(rusqlite::Error::QueryReturnedNoRows);
       }
+      prune_retained_operations(&tx)?;
+      tx.commit()?;
+      Ok(true)
     })
   }
 }
