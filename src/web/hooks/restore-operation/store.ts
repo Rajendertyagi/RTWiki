@@ -52,7 +52,7 @@ export function nowMs(): number {
 
 export interface DesktopBridgeAdapter {
   isNative: () => boolean
-  listen: (event: string, handler: () => void) => Promise<() => void>
+  listen: (event: string, handler: (event?: { payload?: unknown }) => void) => Promise<() => void>
   invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -60,7 +60,7 @@ export const defaultDesktopAdapter: DesktopBridgeAdapter = {
   isNative: isNativeMode,
   listen: async (event, handler) => {
     const { listen } = await import('@tauri-apps/api/event')
-    return await listen(event, handler)
+    return await listen(event, (tauriEvent) => handler(tauriEvent))
   },
   invoke: async <T>(command: string, args?: Record<string, unknown>) => {
     const { invoke } = await import('@tauri-apps/api/core')

@@ -188,6 +188,7 @@ pub fn run() {
       crate::desktop::restore_ipc::quit_application,
       crate::desktop::restore_ipc::get_startup_recovery_status,
       crate::desktop::restore_ipc::get_restore_status,
+      crate::desktop::backend_lifecycle::shell::get_backend_lifecycle,
     ])
     .setup(move |app| {
       let paths = setup_paths.clone();
@@ -215,6 +216,7 @@ pub fn run() {
         startup_recovery_payload: Arc::new(Mutex::new(None)),
         last_terminal_restore: Mutex::new(None),
         redirect_in_flight: Arc::new(AtomicBool::new(false)),
+        lifecycle: Arc::new(crate::desktop::backend_lifecycle::BackendLifecycle::new()),
       });
       spawn_desktop_exit_executor(app.handle().clone());
       log::info!("Shell initial port: {initial_port}");

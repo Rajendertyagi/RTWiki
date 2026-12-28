@@ -7,6 +7,7 @@
 //! `graceful_shutdown`, `start_server`, ...).
 
 mod backend;
+pub(crate) mod backend_lifecycle;
 mod health;
 mod lifecycle;
 mod logging;

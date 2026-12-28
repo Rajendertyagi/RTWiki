@@ -219,3 +219,41 @@ async fn fatal_dialog_registration_is_idempotent_and_blocked_after_exit_commit()
   assert!(!late_snap.fatal);
   assert!(late_tx.is_none());
 }
+
+#[test]
+fn initiating_cause_is_first_writer_wins_across_escalations_and_fatal_override() {
+  let intent = ShutdownIntent::new();
+  assert_eq!(intent.initiating_cause(), None);
+
+  let s1 = intent.request_with_cause(ShutdownAction::StopServer, LifecycleCause::UserStop);
+  assert_eq!(s1.initiating_cause, Some(LifecycleCause::UserStop));
+  assert_eq!(s1.action, Some(ShutdownAction::StopServer));
+
+  // Escalating StopServer -> Quit preserves UserStop initiating cause.
+  let s2 = intent.request_with_cause(ShutdownAction::Quit, LifecycleCause::Exit);
+  assert_eq!(s2.initiating_cause, Some(LifecycleCause::UserStop));
+  assert_eq!(s2.action, Some(ShutdownAction::Quit));
+
+  // Fatal override also preserves the original first-writer initiating cause.
+  let (s3, _tx) = intent.request_fatal_quit_with_dialog();
+  assert_eq!(s3.initiating_cause, Some(LifecycleCause::UserStop));
+  assert!(s3.fatal);
+
+  // Restore stop sets Restore cause and preserves it across Quit escalation.
+  let restore_intent = ShutdownIntent::new();
+  let r1 = restore_intent.request_stop_for_restore("op-123");
+  assert_eq!(r1.initiating_cause, Some(LifecycleCause::Restore));
+  assert_eq!(
+    restore_intent.stop_server_operation_id().as_deref(),
+    Some("op-123")
+  );
+  let r2 = restore_intent.request_with_cause(ShutdownAction::Quit, LifecycleCause::Exit);
+  assert_eq!(r2.initiating_cause, Some(LifecycleCause::Restore));
+  assert_eq!(r2.action, Some(ShutdownAction::Quit));
+
+  // Fatal quit as first writer records Error (or explicit Crash).
+  let fatal_intent = ShutdownIntent::new();
+  let (f1, _tx2) = fatal_intent.request_fatal_quit_with_dialog_cause(LifecycleCause::Crash);
+  assert_eq!(f1.initiating_cause, Some(LifecycleCause::Crash));
+  assert!(f1.fatal);
+}

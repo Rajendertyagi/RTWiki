@@ -17,7 +17,10 @@ pub type AdmissionCloser = Arc<dyn Fn() + Send + Sync>;
 
 /// Monotonically ordered shutdown actions (`StopServer < Quit < Restart`).
 /// Upgrades are atomic; downgrades are impossible.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+  Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum ShutdownAction {
   /// Stop the embedded HTTP backend and keep the desktop shell open.
   StopServer,
@@ -34,10 +37,25 @@ impl ShutdownAction {
   }
 }
 
+/// First-writer-wins initiating cause of a backend shutdown or lifecycle failure.
+/// Recorded atomically under `ShutdownIntent`'s mutex and never overwritten by
+/// subsequent action escalations (`StopServer -> Quit | Restart`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LifecycleCause {
+  Startup,
+  UserStop,
+  Restore,
+  Crash,
+  Error,
+  Exit,
+}
+
 /// Point-in-time view of [`ShutdownIntent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShutdownIntentSnapshot {
   pub action: Option<ShutdownAction>,
+  pub initiating_cause: Option<LifecycleCause>,
   pub sequence: u64,
   pub exit_committed: bool,
   pub fatal: bool,
@@ -55,6 +73,7 @@ pub struct CommittedExit {
 #[derive(Default)]
 struct ShutdownIntentState {
   action: Option<ShutdownAction>,
+  initiating_cause: Option<LifecycleCause>,
   sequence: u64,
   stop_server_operation_id: Option<String>,
   exit_committed: bool,
@@ -98,6 +117,21 @@ impl ShutdownIntent {
   ///   same mutex critical section, and wake waiting coordinators.
   /// - Equal or lower actions are idempotent no-ops (sequence unchanged).
   pub fn request(&self, action: ShutdownAction) -> ShutdownIntentSnapshot {
+    let default_cause = if action.is_exit_action() {
+      LifecycleCause::Exit
+    } else {
+      LifecycleCause::UserStop
+    };
+    self.request_with_cause(action, default_cause)
+  }
+
+  /// Synchronously requests `action` and atomically records first-writer-wins
+  /// `initiating_cause` under the same mutex critical section.
+  pub fn request_with_cause(
+    &self,
+    action: ShutdownAction,
+    cause: LifecycleCause,
+  ) -> ShutdownIntentSnapshot {
     let (snapshot, upgraded) = {
       let mut state = self.lock_state();
       if state.exit_committed || state.fatal {
@@ -108,6 +142,9 @@ impl ShutdownIntent {
         Some(current) => action > current,
       };
       if upgraded {
+        if state.initiating_cause.is_none() {
+          state.initiating_cause = Some(cause);
+        }
         state.action = Some(action);
         state.sequence = state.sequence.saturating_add(1);
         if let Some(closer) = state.closer.as_ref() {
@@ -139,6 +176,9 @@ impl ShutdownIntent {
         Some(current) => ShutdownAction::StopServer > current,
       };
       if upgraded {
+        if state.initiating_cause.is_none() {
+          state.initiating_cause = Some(LifecycleCause::Restore);
+        }
         state.action = Some(ShutdownAction::StopServer);
         state.sequence = state.sequence.saturating_add(1);
         if let Some(closer) = state.closer.as_ref() {
@@ -172,12 +212,27 @@ impl ShutdownIntent {
     ShutdownIntentSnapshot,
     Option<tokio::sync::oneshot::Sender<()>>,
   ) {
+    self.request_fatal_quit_with_dialog_cause(LifecycleCause::Error)
+  }
+
+  /// Variant of [`Self::request_fatal_quit_with_dialog`] allowing callers to
+  /// specify the first-writer-wins `cause` (e.g. `Error` vs `Crash`).
+  pub fn request_fatal_quit_with_dialog_cause(
+    &self,
+    cause: LifecycleCause,
+  ) -> (
+    ShutdownIntentSnapshot,
+    Option<tokio::sync::oneshot::Sender<()>>,
+  ) {
     let (snapshot, changed, dialog_tx) = {
       let mut state = self.lock_state();
       if state.exit_committed {
         return (Self::snapshot_from(&state), None);
       }
       let changed = !state.fatal || state.action != Some(ShutdownAction::Quit);
+      if state.initiating_cause.is_none() {
+        state.initiating_cause = Some(cause);
+      }
       state.fatal = true;
       state.action = Some(ShutdownAction::Quit);
       if changed {
@@ -281,6 +336,11 @@ impl ShutdownIntent {
     self.snapshot().action
   }
 
+  /// First-writer-wins initiating cause, if any.
+  pub fn initiating_cause(&self) -> Option<LifecycleCause> {
+    self.snapshot().initiating_cause
+  }
+
   /// Current monotonic sequence watermark.
   pub fn sequence(&self) -> u64 {
     self.snapshot().sequence
@@ -314,6 +374,7 @@ impl ShutdownIntent {
   fn snapshot_from(state: &ShutdownIntentState) -> ShutdownIntentSnapshot {
     ShutdownIntentSnapshot {
       action: state.action,
+      initiating_cause: state.initiating_cause,
       sequence: state.sequence,
       exit_committed: state.exit_committed,
       fatal: state.fatal,

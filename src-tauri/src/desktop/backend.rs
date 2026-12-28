@@ -1,5 +1,6 @@
+use super::backend_lifecycle::on_entry_published;
 use super::health::{base_url, health_ok};
-use super::lifecycle::{quit_app, report_error, request_fatal_exit, BACKEND_STOPPED_EVENT};
+use super::lifecycle::{quit_app, request_fatal_exit};
 use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{refresh_close_behavior_from, resolve_close_behavior, reveal_main_window};
@@ -17,7 +18,7 @@ use crate::shell::lifecycle::{FlushShellSettings, Lifecycle, ShutdownWait};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 /// How long the shell's final geometry flush may wait for the queued write.
 /// The lifecycle additionally bounds it by the remaining pre-close budget.
@@ -53,7 +54,9 @@ fn start_embedded_backend(app: AppHandle) {
     log::info!("Restore recovery: the user chose to quit");
     // Published so the quit path does not wait out the startup grace for a
     // backend that will never start.
-    state.backend.publish(BackendEntry::Stopped);
+    let stopped = BackendEntry::Stopped;
+    state.backend.publish(stopped.clone());
+    on_entry_published(&app, &stopped);
     quit_app(&app);
     return;
   }
@@ -112,15 +115,10 @@ fn start_embedded_backend(app: AppHandle) {
       let message = error.to_string();
       let payload =
         super::restore_ipc::startup_recovery_payload_from_error(&error, &paths.data_dir);
-      let mut payload_set = false;
       if let Some(state) = app.try_state::<ShellState>() {
         if let Ok(mut slot) = state.startup_recovery_payload.lock() {
           *slot = Some(payload);
-          payload_set = true;
         }
-      }
-      if !payload_set {
-        report_error(&app, &message);
       }
       match ownership {
         StartupFailureOwnership::Settled => BackendEntry::FailedSettled(message),
@@ -162,10 +160,11 @@ fn start_embedded_backend(app: AppHandle) {
     .unwrap_or(true);
   if exit_requested {
     if let Some(state) = app.try_state::<ShellState>() {
-      publish_startup_while_quitting(&state.backend, entry, |backend| {
+      let settled = publish_startup_while_quitting(&state.backend, entry, |backend| {
         log::info!("Backend finished starting while exit was requested; shutting it down");
         tauri::async_runtime::block_on(backend.shutdown(Lifecycle::default_shutdown_deadline()))
       });
+      on_entry_published(&app, &settled);
     }
     return;
   }
@@ -176,7 +175,6 @@ fn start_embedded_backend(app: AppHandle) {
         if let Ok(mut guard) = state.port.lock() {
           *guard = backend.current_port();
         }
-        watch_embedded_shutdown(app.clone(), backend.clone());
       }
       BackendEntry::Borrowed { url } => {
         if let Some(borrowed_port) = tauri::Url::parse(url)
@@ -190,7 +188,8 @@ fn start_embedded_backend(app: AppHandle) {
       }
       _ => {}
     }
-    state.backend.publish(entry);
+    state.backend.publish(entry.clone());
+    on_entry_published(&app, &entry);
   }
 }
 
@@ -207,7 +206,7 @@ fn publish_startup_while_quitting(
   slot: &BackendSlot,
   entry: BackendEntry,
   shutdown: impl FnOnce(&EmbeddedBackend) -> ShutdownWait,
-) {
+) -> BackendEntry {
   let settled = match entry {
     BackendEntry::Running(backend) => match startup_quit_settlement(&shutdown(&backend)) {
       StartupQuitSettlement::KeepRunning => BackendEntry::Running(backend),
@@ -215,7 +214,8 @@ fn publish_startup_while_quitting(
     },
     other => other,
   };
-  slot.publish(settled);
+  slot.publish(settled.clone());
+  settled
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,32 +231,6 @@ fn startup_quit_settlement(wait: &ShutdownWait) -> StartupQuitSettlement {
     }
     ShutdownWait::Finished(_) => StartupQuitSettlement::Stopped,
   }
-}
-
-/// Watches the persistent shutdown coordinator for UI notification only:
-/// emits `backend:stopped` on the first `Finished` publication (including
-/// `Finished(StopServer)`). Final process exit and `StopServer -> Quit/Restart`
-/// delta upgrades are owned by `spawn_desktop_exit_executor` via
-/// sequence-matched `wait_for_finished`, never by this watcher.
-fn watch_embedded_shutdown(app: AppHandle, backend: Arc<EmbeddedBackend>) {
-  tauri::async_runtime::spawn(async move {
-    let outcome = backend.wait_for_shutdown().await;
-    let action = outcome.action;
-    log::info!(
-      "Backend stopped ({:?}, {:?}, full save: {:?})",
-      outcome.action,
-      outcome.exit_class,
-      outcome.full_save_ok
-    );
-    if emits_backend_stopped(&ShutdownWait::Finished(outcome)) {
-      super::restore_ipc::latch_last_terminal_restore(&app, action);
-      let _ = app.emit(BACKEND_STOPPED_EVENT, ());
-    }
-  });
-}
-
-fn emits_backend_stopped(wait: &ShutdownWait) -> bool {
-  matches!(wait, ShutdownWait::Finished(_))
 }
 
 /// Waits until the backend is really serving. The startup slot is
@@ -721,24 +695,5 @@ mod tests {
   fn browser_mode_arms_no_reveal_fallback() {
     assert!(!arms_reveal_fallback(true));
     assert!(arms_reveal_fallback(false));
-  }
-
-  /// `backend:stopped` tells the UI the backend is gone; a deferred shutdown
-  /// stopped nothing, so it must not be announced. Every other outcome did
-  /// stop it and is announced exactly once (one emit site in the watcher).
-  #[test]
-  fn a_deferred_http_shutdown_is_not_announced_as_stopped() {
-    use crate::core::shutdown_intent::ShutdownAction;
-    use crate::shell::lifecycle::{ShutdownExitClass, ShutdownOutcome};
-    let finished = ShutdownWait::Finished(ShutdownOutcome {
-      action: ShutdownAction::StopServer,
-      exit_class: ShutdownExitClass::Clean,
-      handled_sequence: 1,
-      exit_code: 0,
-      full_save_ok: Some(true),
-      detail: None,
-    });
-    assert!(!emits_backend_stopped(&ShutdownWait::TimedOut));
-    assert!(emits_backend_stopped(&finished));
   }
 }

@@ -232,6 +232,20 @@ impl Lifecycle {
       .await
   }
 
+  /// Requests `action` with explicit first-writer-wins `cause` and awaits
+  /// sequence-matched `Finished` up to `deadline`.
+  pub async fn request_shutdown_with_cause(
+    &self,
+    action: ShutdownAction,
+    cause: crate::core::shutdown_intent::LifecycleCause,
+    deadline: Duration,
+  ) -> ShutdownWait {
+    let snap = self.inner.intent.request_with_cause(action, cause);
+    self
+      .wait_for_finished(action, snap.sequence, deadline)
+      .await
+  }
+
   /// Sequence-matched, cancel-safe wait for `ShutdownState::Finished` where
   /// `outcome.action >= min_action && outcome.handled_sequence >= min_sequence`
   /// (`GC-H3`). Never manufactures `Finished`: if the coordinator task exits

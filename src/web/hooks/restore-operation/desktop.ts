@@ -1,3 +1,4 @@
+import { parseBackendLifecycleSnapshot } from '@rtwiki/shared/schemas/backend-lifecycle.js'
 import {
   parseRestoreStatusRead,
   parseStartupRecoveryPayload,
@@ -30,7 +31,11 @@ export async function ensureBackendStopListener(onStop: () => void): Promise<voi
   setBackendStopListenPromise(
     (async () => {
       try {
-        const unlisten = await desktopAdapter.listen('backend:stopped', () => {
+        const unlisten = await desktopAdapter.listen('backend:lifecycle', (event) => {
+          const parsed = parseBackendLifecycleSnapshot(event?.payload)
+          if (parsed && parsed.state !== 'stopped' && parsed.state !== 'failed') {
+            return
+          }
           void onStop()
         })
         if (listeners.size === 0 || epoch !== listenerEpoch) {

@@ -180,7 +180,11 @@ impl StartupOwnedResources {
       // `StopServer` so an ordinary startup failure never triggers desktop Quit.
       lifecycle.enter_startup_settling();
       match lifecycle
-        .request_shutdown(ShutdownAction::StopServer, budget)
+        .request_shutdown_with_cause(
+          ShutdownAction::StopServer,
+          crate::core::shutdown_intent::LifecycleCause::Startup,
+          budget,
+        )
         .await
       {
         ShutdownWait::Finished(outcome) if outcome.action.is_exit_action() => {

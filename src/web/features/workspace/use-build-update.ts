@@ -1,6 +1,7 @@
 import { BUILD_UPDATE_CHECK_INTERVAL_MS } from '@rtwiki/shared/constants'
 import { useEffect, useState } from 'react'
 import { requestRaw } from '../../services/http.js'
+import { isNativeMode } from '../../services/native-bridge.js'
 import { isNewerBuild, loadedIndexAsset } from './build-update.js'
 
 /**
@@ -14,6 +15,9 @@ export function useBuildUpdate(): boolean {
   const [updateAvailable, setUpdateAvailable] = useState(false)
 
   useEffect(() => {
+    // Native desktop shells ship bundled assets alongside the embedded binary;
+    // polling `/` for a newer web build is browser-only (`Item 10(b)`).
+    if (isNativeMode()) return
     const loaded = loadedIndexAsset(document)
     if (loaded === null) return
     let activeController: AbortController | null = null
@@ -48,11 +52,11 @@ export function useBuildUpdate(): boolean {
     const timer = window.setInterval(onVisible, BUILD_UPDATE_CHECK_INTERVAL_MS)
 
     return () => {
-      activeController?.abort()
-      activeController = null
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
       window.removeEventListener('pageshow', onVisible)
+      activeController?.abort()
+      activeController = null
       window.clearInterval(timer)
     }
   }, [])

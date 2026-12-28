@@ -248,10 +248,12 @@ pub(crate) struct ShellState {
   pub(crate) startup_recovery: Arc<StartupRecoveryGate>,
   /// Pre-bind startup recovery payload surfaced when the backend cannot start.
   pub(crate) startup_recovery_payload: Arc<Mutex<Option<StartupRecoveryPayload>>>,
-  /// Last terminal restore outcome latched before `backend:stopped` is emitted.
+  /// Last terminal restore outcome latched before `backend:lifecycle` (`stopped`) is emitted.
   pub(crate) last_terminal_restore: Mutex<Option<RestoreOperationWireStatus>>,
   /// Single-flight guard for the stopped-backend reload redirect.
   pub(crate) redirect_in_flight: Arc<AtomicBool>,
+  /// Authoritative read-only projection of backend lifecycle state (`P2-5`, `A4`).
+  pub(crate) lifecycle: Arc<super::backend_lifecycle::BackendLifecycle>,
 }
 
 impl ShellState {
@@ -274,9 +276,11 @@ impl ShellState {
       | Some(BackendEntry::FailedSettled(_))
       | Some(BackendEntry::FailedCoordinatorOwned { .. })
       | Some(BackendEntry::FailedUnsettled { .. }) => true,
-      Some(BackendEntry::Running(backend)) => {
-        matches!(backend.shutdown_state(), ShutdownState::Finished(..))
-      }
+      Some(BackendEntry::Running(backend)) => match backend.shutdown_state() {
+        ShutdownState::Finished(..) => true,
+        ShutdownState::CoordinatorFailed { .. } => !backend.is_listening(),
+        _ => false,
+      },
       Some(BackendEntry::Borrowed { .. }) | None => false,
     }
   }

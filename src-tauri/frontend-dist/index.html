@@ -160,70 +160,184 @@
           return Math.max(0, deadline - nowMs());
         }
 
-        const ipcDeadline = nowMs() + 5000;
+        function listenEvent(name, handler) {
+          const tauri = window.__TAURI__;
+          if (typeof tauri?.event?.listen !== 'function') {
+            return Promise.resolve(() => {});
+          }
+          return tauri.event.listen(name, handler);
+        }
 
-        withTimeout(invoke('get_startup_recovery_status'), remainingMs(ipcDeadline))
-          .then((startup) => {
-            if (startup && typeof startup === 'object') {
-              showPanel(
-                kindLabel(startup.kind),
-                startup.detail || 'RTWiki could not start safely.',
-                'Quit RTWiki and follow the recovery guidance before opening it again.',
-                [
-                  ['Data folder', startup.dataDir],
-                  ['Preserved file', startup.preservedFilename]
-                ]
-              );
-              return null;
+        const IPC_TIMEOUT_MS = 5000;
+        let lastLifecycleId = -1;
+        let hasPriorityPanel = false;
+        let reconcileInFlight = false;
+        let reconcileDirty = false;
+
+        function lifecycleCopy(snap) {
+          if (snap.state === 'stopping') {
+            if (snap.effectiveAction === 'restart') {
+              return [
+                'Restarting RTWiki…',
+                snap.message || 'Waiting for the local RTWiki server to finish shutting down.',
+                'If RTWiki does not reopen shortly, quit and launch it again.'
+              ];
             }
-            return withTimeout(
-              invoke('get_restore_status', { operationId: null }),
-              remainingMs(ipcDeadline)
-            );
-          })
-          .then((status) => {
-            if (!status || typeof status !== 'object') return;
-            if (status.kind === 'found' && status.operation) {
-              const op = status.operation;
-              const state = op.state || 'unknown';
-              if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
-                showPanel(
-                  `Restore ${state.replace('_', ' ')}`,
-                  op.detail ||
-                    `Restore operation ${op.operationId} finished with state: ${state}.`,
-                  'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
-                  [
-                    ['Operation', op.operationId],
-                    ['Stage', op.stage],
-                    ['Worker state', op.workerState]
-                  ]
-                );
-                return;
+            return [
+              'Stopping RTWiki…',
+              snap.message || 'Saving and closing the local RTWiki server.',
+              'Quit RTWiki if it does not finish shortly.'
+            ];
+          }
+          if (snap.state === 'failed') {
+            const detailText =
+              snap.failureReason ||
+              snap.message ||
+              'The local RTWiki server encountered an unexpected error.';
+            const guidanceText = snap.resourcesSettled
+              ? 'Quit RTWiki before opening it again.'
+              : 'Local resources may still be settling. Quit RTWiki before opening it again.';
+            return ['RTWiki stopped with an error', detailText, guidanceText];
+          }
+          if (snap.effectiveAction === 'restart') {
+            return [
+              'Restarting RTWiki…',
+              snap.message || 'The local server stopped and RTWiki is restarting.',
+              'If RTWiki does not reopen shortly, quit and launch it again.'
+            ];
+          }
+          return [
+            'RTWiki has stopped',
+            snap.message || 'The RTWiki server is no longer running.',
+            'Quit RTWiki before opening it again.'
+          ];
+        }
+
+        function renderLifecycleSnapshot(snap) {
+          if (!snap || typeof snap !== 'object') return false;
+          if (typeof snap.transitionId !== 'number' || snap.transitionId <= lastLifecycleId) {
+            return false;
+          }
+          lastLifecycleId = snap.transitionId;
+          if (snap.state === 'starting' || snap.state === 'running') {
+            return false;
+          }
+          const copy = lifecycleCopy(snap);
+          const fields = [];
+          if (snap.initiatingCause) fields.push(['Cause', snap.initiatingCause]);
+          if (snap.effectiveAction) fields.push(['Action', snap.effectiveAction]);
+          showPanel(copy[0], copy[1], copy[2], fields);
+          return true;
+        }
+
+        function renderDefaultStopped() {
+          showPanel(
+            'RTWiki has stopped',
+            'The RTWiki server is no longer running.',
+            'Quit RTWiki before opening it again.',
+            []
+          );
+        }
+
+        // Each reconciliation allocates a fresh bounded IPC deadline rather than
+        // reusing the expired initial startup deadline.
+        function reconcileRecoveryShell() {
+          if (reconcileInFlight) {
+            reconcileDirty = true;
+            return Promise.resolve();
+          }
+          reconcileInFlight = true;
+          const deadline = nowMs() + IPC_TIMEOUT_MS;
+
+          const initialChain = hasPriorityPanel
+            ? Promise.resolve(null)
+            : withTimeout(invoke('get_startup_recovery_status'), remainingMs(deadline))
+                .then((startup) => {
+                  if (startup && typeof startup === 'object') {
+                    hasPriorityPanel = true;
+                    showPanel(
+                      kindLabel(startup.kind),
+                      startup.detail || 'RTWiki could not start safely.',
+                      'Quit RTWiki and follow the recovery guidance before opening it again.',
+                      [
+                        ['Data folder', startup.dataDir],
+                        ['Preserved file', startup.preservedFilename]
+                      ]
+                    );
+                    return null;
+                  }
+                  return withTimeout(
+                    invoke('get_restore_status', { operationId: null }),
+                    remainingMs(deadline)
+                  );
+                })
+                .then((status) => {
+                  if (hasPriorityPanel) return null;
+                  if (status && typeof status === 'object') {
+                    if (status.kind === 'found' && status.operation) {
+                      const op = status.operation;
+                      const state = op.state || 'unknown';
+                      if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
+                        hasPriorityPanel = true;
+                        showPanel(
+                          `Restore ${state.replace('_', ' ')}`,
+                          op.detail ||
+                            `Restore operation ${op.operationId} finished with state: ${state}.`,
+                          'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
+                          [
+                            ['Operation', op.operationId],
+                            ['Stage', op.stage],
+                            ['Worker state', op.workerState]
+                          ]
+                        );
+                        return null;
+                      }
+                    } else if (status.kind === 'unavailable') {
+                      hasPriorityPanel = true;
+                      showPanel(
+                        'Restore status unavailable',
+                        status.detail || 'RTWiki stopped and restore status is unavailable.',
+                        'Quit RTWiki before opening it again.',
+                        []
+                      );
+                      return null;
+                    }
+                  }
+                  return null;
+                });
+
+          return initialChain
+            .then(() => withTimeout(invoke('get_backend_lifecycle'), remainingMs(deadline)))
+            .then((lifecycle) => {
+              const isFatalFailure =
+                lifecycle &&
+                typeof lifecycle === 'object' &&
+                lifecycle.state === 'failed' &&
+                lifecycle.fatal === true;
+              if (hasPriorityPanel && !isFatalFailure) return;
+              if (!renderLifecycleSnapshot(lifecycle) && panel.style.display !== 'block') {
+                renderDefaultStopped();
               }
-            } else if (status.kind === 'unavailable') {
-              showPanel(
-                'Restore status unavailable',
-                status.detail || 'RTWiki stopped and restore status is unavailable.',
-                'Quit RTWiki before opening it again.',
-                []
-              );
-              return;
-            }
-            showPanel(
-              'RTWiki has stopped',
-              'The RTWiki server is no longer running.',
-              'Quit RTWiki before opening it again.',
-              []
-            );
-          })
-          .catch(() => {
-            showPanel(
-              'RTWiki has stopped',
-              'The RTWiki server is no longer running.',
-              'Quit RTWiki before opening it again.',
-              []
-            );
-          });
+            })
+            .catch(() => {
+              if (!hasPriorityPanel && panel.style.display !== 'block') {
+                renderDefaultStopped();
+              }
+            })
+            .finally(() => {
+              reconcileInFlight = false;
+              if (reconcileDirty) {
+                reconcileDirty = false;
+                void reconcileRecoveryShell();
+              }
+            });
+        }
+
+        void reconcileRecoveryShell();
+
+        listenEvent('backend:lifecycle', () => {
+          void reconcileRecoveryShell();
+        }).catch(() => {});
       })();
     </script>
   </body>

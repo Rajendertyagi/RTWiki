@@ -36,7 +36,7 @@ pub use logging::{
   Logger, LoggerOptions, PathRedactionContext, SharedLogger,
 };
 pub use shutdown_intent::{
-  AdmissionCloser, ShutdownAction, ShutdownIntent, ShutdownIntentSnapshot,
+  AdmissionCloser, LifecycleCause, ShutdownAction, ShutdownIntent, ShutdownIntentSnapshot,
 };
 pub use state::{AppState, DesktopSettingsObserver};
 

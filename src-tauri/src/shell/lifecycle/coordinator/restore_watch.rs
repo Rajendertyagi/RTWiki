@@ -7,7 +7,7 @@
 //! or overriding an already-requested `Quit`/`Restart` intent.
 
 use super::super::types::LifecycleInner;
-use crate::core::shutdown_intent::ShutdownAction;
+use crate::core::shutdown_intent::{LifecycleCause, ShutdownAction};
 use crate::features::backup::restore_service::{RestoreOutcome, RestoreSettlement};
 use std::time::Duration;
 
@@ -84,7 +84,9 @@ pub(super) async fn await_or_observe_restore(
     .is_err()
     || inner.restore_gate.has_unresolved_restore()
   {
-    inner.intent.request(ShutdownAction::StopServer);
+    inner
+      .intent
+      .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
     inner.restore_gate.mark_restore_observed();
     return;
   }
@@ -123,7 +125,9 @@ fn apply_post_settlement_decision(
   let worker_healthy = !inner.worker.is_shutdown() && !inner.worker.is_fenced_open();
   if settlement_unchanged {
     if !worker_healthy {
-      inner.intent.request(ShutdownAction::StopServer);
+      inner
+        .intent
+        .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
     }
     return;
   }
@@ -131,22 +135,30 @@ fn apply_post_settlement_decision(
     // Row 1: no durable settlement recorded
     None => {
       if !worker_healthy {
-        inner.intent.request(ShutdownAction::StopServer);
+        inner
+          .intent
+          .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
       }
     }
     // Row 2: Succeeded -> controlled StopServer
     Some(RestoreSettlement::Finished(RestoreOutcome::Ok { .. })) => {
-      inner.intent.request(ShutdownAction::StopServer);
+      inner
+        .intent
+        .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
     }
     // Row 3 & Row 4: Failed -> continue serving iff worker is healthy, else StopServer
     Some(RestoreSettlement::Finished(RestoreOutcome::Err(_))) => {
       if !worker_healthy {
-        inner.intent.request(ShutdownAction::StopServer);
+        inner
+          .intent
+          .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
       }
     }
     // Row 5: NeedsRecovery -> controlled Recoverable shutdown
     Some(RestoreSettlement::NeedsRecovery { .. }) => {
-      inner.intent.request(ShutdownAction::StopServer);
+      inner
+        .intent
+        .request_with_cause(ShutdownAction::StopServer, LifecycleCause::Restore);
     }
   }
 }

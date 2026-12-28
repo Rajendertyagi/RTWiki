@@ -10,9 +10,10 @@ pub(crate) mod exit_policy;
 #[cfg(test)]
 mod tests;
 
+use super::backend_lifecycle::publish_failure;
 use super::state::{BackendEntry, BackendSlot, ClosePromptClaim, ShellState};
 use super::window::{cached_close_behavior, save_geometry};
-use crate::core::shutdown_intent::{CommittedExit, ShutdownAction, ShutdownIntent};
+use crate::core::shutdown_intent::{CommittedExit, LifecycleCause, ShutdownAction, ShutdownIntent};
 use crate::shell::lifecycle::{Lifecycle, ShutdownWait, StartupRecoveryGate};
 use exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
@@ -32,16 +33,6 @@ pub(crate) const CLOSE_PROMPT_GRACE: Duration = Duration::from_secs(10);
 /// How long a close press waits for the in-app dialog to signal readiness
 /// before falling back to hiding to the tray.
 pub(crate) const CLOSE_PROMPT_READY_TIMEOUT: Duration = Duration::from_millis(1500);
-/// Event carrying a backend failure to the frontend.
-pub(crate) const BACKEND_ERROR_EVENT: &str = "backend:error";
-/// Event emitted after an HTTP-requested shutdown (restore or /api/shutdown).
-pub(crate) const BACKEND_STOPPED_EVENT: &str = "backend:stopped";
-
-/// Emit an event to the frontend and log the message.
-pub(crate) fn report_error(app: &AppHandle, message: &str) {
-  log::error!("{}", message);
-  let _ = app.emit(BACKEND_ERROR_EVENT, message.to_string());
-}
 
 /// Requests an application quit on the shared upgrade-only `ShutdownIntent`.
 /// Idempotent across tray Quit, close dialog, `CloseBehavior::Quit`, and OS
@@ -68,7 +59,9 @@ fn request_exit_action(app: &AppHandle, action: ShutdownAction, reason: &str) {
   if action.is_exit_action() {
     save_geometry(app);
   }
-  let snap = state.shutdown_intent.request(action);
+  let snap = state
+    .shutdown_intent
+    .request_with_cause(action, LifecycleCause::Exit);
   log::info!(
     "Desktop exit intent recorded ({reason}): requested={action:?}, effective={:?}, seq={}",
     snap.action,
@@ -117,9 +110,11 @@ pub(crate) fn spawn_desktop_exit_executor(app: AppHandle) {
         app.exit(exit_code);
       }
       None => {
-        report_error(
+        publish_failure(
           &app,
+          LifecycleCause::Crash,
           "Shutdown did not settle cleanly; keeping application open to protect owned resources.",
+          true,
         );
       }
     }

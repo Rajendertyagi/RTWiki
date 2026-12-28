@@ -43,6 +43,28 @@ function formatInvokeError(err: unknown): string {
   return 'Could not quit RTWiki. Please close the window manually.'
 }
 
+const RENDERABLE_RESTORE_STATES = new Set([
+  'starting',
+  'running',
+  'succeeded',
+  'needs_recovery',
+  'outcome-unknown',
+  'failed'
+])
+
+/**
+ * Exact visibility predicate matching {@link RestoreStatusBanner}'s render branches.
+ * Reused by `BackendLifecycleOverlay` so the generic recovery overlay is never
+ * suppressed when `RestoreStatusBanner` would return `null`.
+ */
+export function isRestoreStatusBannerVisible(restore: RestoreBannerRestore): boolean {
+  if (restore.startupOutcome === 'checking') return true
+  if (restore.startupRecovery) return true
+  if (restore.startupOutcome === 'blocked') return true
+  if (!restore.operation) return false
+  return RENDERABLE_RESTORE_STATES.has(restore.operation.state)
+}
+
 export function RestoreStatusBanner({ restore }: RestoreStatusBannerProps): JSX.Element | null {
   const {
     operation,

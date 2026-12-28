@@ -29,6 +29,7 @@
 
 use crate::core::config::SHUTDOWN_TOKEN_HEADER;
 use crate::core::error::{json_error, not_found_response, ApiErrorCode};
+use crate::core::shutdown_intent::LifecycleCause;
 use crate::core::state::{AppState, ShutdownAction};
 use crate::http::middleware::origin::is_same_origin;
 use axum::{
@@ -109,9 +110,11 @@ pub(crate) async fn post_shutdown(
       "Invalid shutdown token",
     );
   }
-  // Fire-and-forget: record `StopServer` on the shared `ShutdownIntent`;
-  // the persistent coordinator owns completion (`M2`, `GC-H4`).
-  state.shutdown_intent.request(ShutdownAction::StopServer);
+  // Fire-and-forget: record `StopServer` with `UserStop` cause on the shared
+  // `ShutdownIntent`; the persistent coordinator owns completion (`M2`, `GC-H4`).
+  state
+    .shutdown_intent
+    .request_with_cause(ShutdownAction::StopServer, LifecycleCause::UserStop);
   (
     StatusCode::ACCEPTED,
     Json(json!({"status": "shutting_down"})),

@@ -52,6 +52,7 @@ fn empty_shell_state() -> ShellState {
     startup_recovery_payload: Arc::new(Mutex::new(None)),
     last_terminal_restore: Mutex::new(None),
     redirect_in_flight: Arc::new(AtomicBool::new(false)),
+    lifecycle: Arc::new(crate::desktop::backend_lifecycle::BackendLifecycle::new()),
   }
 }
 

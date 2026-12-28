@@ -14,12 +14,16 @@ import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.j
 import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
 import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BackendLifecycleOverlay } from './components/backend-lifecycle-overlay.js'
 import { CloseDialog } from './components/close-dialog.js'
 import { pageTypeLabel } from './components/page-type-badge.js'
 import { WindowChrome } from './components/window-chrome.js'
 import { UI_TEXT } from './config/index.js'
 import { debugLog } from './diagnostics/debug-log.js'
-import { RestoreStatusBanner } from './features/backup/restore-status-banner.js'
+import {
+  isRestoreStatusBannerVisible,
+  RestoreStatusBanner
+} from './features/backup/restore-status-banner.js'
 import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
@@ -107,11 +111,7 @@ function buildPageUrl(id: string | null): string {
   return qs ? `${window.location.pathname}?${qs}` : window.location.pathname
 }
 
-/** Mirrors the active page into the URL. Skipped when the URL already matches
- * (avoids duplicate history entries); during a popstate we replace rather than
- * push so the browser's own history entry is authoritative. When a committed
- * ref is passed it is updated to the synced id/URL — the popstate handler
- * restores that URL when a back/forward flush is cancelled. */
+/** Mirrors the active page into the URL, replacing during popstate. */
 function syncHistory(
   id: string | null,
   isPopstate: boolean,
@@ -130,24 +130,13 @@ function syncHistory(
   if (committed) committed.current = { id, url }
 }
 
-/**
- * True when the page runs inside the Tauri desktop shell. Constant for the
- * lifetime of the document: the IPC bridge is injected before the app boots
- * and never appears or disappears at runtime.
- */
 const isNative = isNativeMode()
 
 export function App(): JSX.Element {
-  // Tell the native shell to reveal the window only once React has actually
-  // mounted and rendered. The shell used to reveal on WebView2's page-load
-  // event, which also fires for ERR_CONNECTION_REFUSED error pages — showing a
-  // connection-error flash during boot. This signal proves the real app is on
-  // screen. Browser mode has no shell bridge, so the call is a safe no-op there.
+  // Signal window reveal only once React mounts, avoiding connection-error flashes.
   useEffect(() => {
     if (!isNative) return
-    void invoke('app_ready').catch(() => {
-      // Best-effort: the shell's safety timeout reveals the window regardless.
-    })
+    void invoke('app_ready').catch(() => {})
   }, [])
 
   const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
@@ -1083,12 +1072,15 @@ export function App(): JSX.Element {
 
   if (shutdownStatus === 'stopped') {
     return (
-      <Stack align="center" justify="center" h="100vh">
-        <IconCheck size={48} color="var(--mantine-color-green-filled)" />
-        <Text size="lg" fw={600}>
-          {UI_TEXT.stopSuccessMessage}
-        </Text>
-      </Stack>
+      <>
+        <Stack align="center" justify="center" h="100vh">
+          <IconCheck size={48} color="var(--mantine-color-green-filled)" />
+          <Text size="lg" fw={600}>
+            {UI_TEXT.stopSuccessMessage}
+          </Text>
+        </Stack>
+        <BackendLifecycleOverlay hasRestoreBanner={false} hasStopScreen />
+      </>
     )
   }
 
@@ -1469,9 +1461,11 @@ export function App(): JSX.Element {
       <ShortcutHelpModal opened={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <CloseDialog />
-
+      <BackendLifecycleOverlay
+        hasRestoreBanner={isRestoreStatusBannerVisible(restoreOperation)}
+        hasStopScreen={false}
+      />
       <ScheduleNotifierHost />
-
       <BuildUpdateBanner visible={buildUpdateAvailable} />
     </>
   )
