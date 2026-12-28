@@ -1,5 +1,6 @@
 import { createReactBlockSpec } from '@blocknote/react'
 import { Button, Group, Loader, Modal, Stack, Text, Textarea } from '@mantine/core'
+import { attachmentIdFromUrl } from '@rtwiki/shared/schemas/file-content'
 import { IconDownload, IconEye, IconFileText } from '@tabler/icons-react'
 import { useCallback, useState } from 'react'
 import {
@@ -7,6 +8,7 @@ import {
   ACCEPTED_DOCUMENT_MIME_TYPES
 } from '../../../../shared/attachments/document-formats.js'
 import { LAYOUT, UI_TEXT } from '../../../config/index.js'
+import { fetchAttachmentText } from '../../file-note/file-note-api.js'
 import classes from './document-block.module.css'
 
 /**
@@ -94,7 +96,7 @@ export const createReactDocumentSpec = () =>
         >('idle')
         const [textOpen, setTextOpen] = useState(false)
 
-        const attachmentId = attachmentIdFrom(url)
+        const attachmentId = attachmentIdFromUrl(url)
 
         // The text is fetched when the user asks for it, not on mount: a note can
         // hold many attachments and none of them should cost a request until
@@ -103,10 +105,8 @@ export const createReactDocumentSpec = () =>
           setTextOpen(true)
           if (textState !== 'idle' || !attachmentId) return
           setTextState('loading')
-          void fetch(`/api/attachments/${attachmentId}/text`)
-            .then((res) => (res.ok ? res.json() : Promise.reject(new Error('text unavailable'))))
-            .then((body: unknown) => {
-              const value = readString(body, 'text') ?? ''
+          void fetchAttachmentText(url)
+            .then((value) => {
               // A document with no extractable text — a scanned PDF, or a file the
               // parser could read but found empty — must say so. An empty box
               // would read as a bug rather than as an answer.
@@ -116,7 +116,7 @@ export const createReactDocumentSpec = () =>
             .catch(() => {
               setTextState('error')
             })
-        }, [attachmentId, textState])
+        }, [attachmentId, textState, url])
 
         if (!url) {
           return (
@@ -237,25 +237,3 @@ export const createReactDocumentSpec = () =>
       }
     }
   )()
-
-/**
- * The catalogue id inside an attachment URL, or `null`.
- *
- * The URL is what gets stored, so this is how a block reaches its row. It accepts
- * only a UUID, which means a stored prop can never become a path to somewhere
- * else — the same reason the server refuses to be addressed by filename.
- */
-function attachmentIdFrom(url: string): string | null {
-  const match =
-    /^\/api\/attachments\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
-      url
-    )
-  return match?.[1] ?? null
-}
-
-/** Reads one string field from a response body, or `null` if it is not there. */
-function readString(body: unknown, field: string): string | null {
-  if (typeof body !== 'object' || body === null) return null
-  const value = (body as Record<string, unknown>)[field]
-  return typeof value === 'string' ? value : null
-}

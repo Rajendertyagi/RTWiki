@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
+import { requestJson } from '../../services/http.js'
 import { batchRestorePages } from '../../services/pages-api.js'
 import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
@@ -108,11 +109,9 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/pages/trash')
-      if (!res.ok) {
-        throw new Error('Failed to fetch trashed pages')
-      }
-      const data = (await res.json()) as { pages: Page[] }
+      const data = await requestJson<{ pages: Page[] }>('/api/pages/trash', {
+        fallbackError: 'Failed to fetch trashed pages'
+      })
       setTrashedPages(data.pages)
       setSelectedPageIds((prev) => {
         const present = new Set(data.pages.map((page) => page.id))
@@ -130,9 +129,10 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     setAttachmentsLoading(true)
     setAttachmentsError(null)
     try {
-      const res = await fetch('/api/attachments/trash')
-      if (!res.ok) throw new Error(UI_TEXT.attachmentLoadFailed)
-      const data = (await res.json()) as { attachments: TrashedAttachment[] }
+      const data = await requestJson<{ attachments: TrashedAttachment[] }>(
+        '/api/attachments/trash',
+        { fallbackError: UI_TEXT.attachmentLoadFailed }
+      )
       setTrashedAttachments(data.attachments)
     } catch {
       // A transport failure and a refused response both leave the list empty;
@@ -151,17 +151,23 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     void fetchTrashedAttachments()
   }, [fetchTrashedAttachments])
 
+  const removeFromSelection = (id: string): void => {
+    setSelectedPageIds((prev) => {
+      if (!prev.has(id)) return prev
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+  }
+
   const handleRestore = async (id: string): Promise<void> => {
     try {
-      const res = await fetch(`/api/pages/${id}/restore`, { method: 'POST' })
-      if (!res.ok) throw new Error('Failed to restore page')
-      setTrashedPages((prev) => prev.filter((p) => p.id !== id))
-      setSelectedPageIds((prev) => {
-        if (!prev.has(id)) return prev
-        const next = new Set(prev)
-        next.delete(id)
-        return next
+      await requestJson<void>(`/api/pages/${encodeURIComponent(id)}/restore`, {
+        method: 'POST',
+        fallbackError: 'Failed to restore page'
       })
+      setTrashedPages((prev) => prev.filter((p) => p.id !== id))
+      removeFromSelection(id)
       onRestorePages?.([id])
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -218,17 +224,13 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
       // The query parameter is the deliberate speed bump for every irreversible
       // delete, exactly as the attachment purge below does. The server refuses
       // the call with 400 confirmation_required without it.
-      const res = await fetch(`/api/pages/${id}/permanent?confirm=permanent`, {
-        method: 'DELETE'
+      const url = `/api/pages/${encodeURIComponent(id)}/permanent?confirm=permanent`
+      await requestJson<void>(url, {
+        method: 'DELETE',
+        fallbackError: 'Failed to permanently delete page'
       })
-      if (!res.ok) throw new Error('Failed to permanently delete page')
       setTrashedPages((prev) => prev.filter((p) => p.id !== id))
-      setSelectedPageIds((prev) => {
-        if (!prev.has(id)) return prev
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
+      removeFromSelection(id)
       setConfirmDeleteId(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -238,8 +240,8 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
   const handleRestoreAttachment = async (id: string): Promise<void> => {
     setAttachmentsError(null)
     try {
-      const res = await fetch(`/api/attachments/${id}/restore`, { method: 'POST' })
-      if (!res.ok) throw new Error(UI_TEXT.attachmentRestoreFailed)
+      const url = `/api/attachments/${encodeURIComponent(id)}/restore`
+      await requestJson<void>(url, { method: 'POST' })
       await fetchTrashedAttachments()
     } catch {
       setAttachmentsError(UI_TEXT.attachmentRestoreFailed)
@@ -251,10 +253,8 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     try {
       // The query parameter is the deliberate speed bump for every irreversible
       // delete. It is sent only after the confirmation modal was accepted.
-      const res = await fetch(`/api/attachments/${id}/permanent?confirm=permanent`, {
-        method: 'DELETE'
-      })
-      if (!res.ok) throw new Error(UI_TEXT.attachmentPurgeFailed)
+      const url = `/api/attachments/${encodeURIComponent(id)}/permanent?confirm=permanent`
+      await requestJson<void>(url, { method: 'DELETE' })
       setConfirmPurgeId(null)
       await fetchTrashedAttachments()
     } catch {

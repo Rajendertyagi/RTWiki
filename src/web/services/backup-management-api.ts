@@ -3,6 +3,8 @@ import {
   type BackupSlot,
   type BackupValidationReason
 } from '@rtwiki/shared/constants'
+import { z } from 'zod'
+import { requestJson, requestRaw } from './http.js'
 
 /** Why a backup could not be written. Mirrors `BackupFailure` on the server. */
 export type BackupFailure =
@@ -29,12 +31,60 @@ export interface BackupSettings {
   slots: Record<BackupSlot, BackupSlotSettings>
 }
 
+export interface BackupPrePresetFile {
+  filename: string
+  path: string
+  byteSize: number
+  modifiedAt: string | null
+}
+
 export interface BackupOverview {
   backups: BackupSlotFile[]
   settings: BackupSettings
   due: BackupSlot[]
   filenames: Record<BackupSlot, string>
+  prePreset?: BackupPrePresetFile[]
 }
+
+const BackupFailureSchema = z.enum([
+  'unavailable',
+  'mid-migration-attachments',
+  'insufficient-disk-space',
+  'write-failed'
+])
+
+const BackupSlotSchema = z.enum(BACKUP_SLOTS)
+
+const BackupSlotFileSchema = z.object({
+  slot: BackupSlotSchema,
+  filename: z.string(),
+  path: z.string(),
+  byteSize: z.number().nullable(),
+  modifiedAt: z.string().nullable()
+})
+
+const BackupSlotSettingsSchema = z.object({
+  enabled: z.boolean(),
+  intervalHours: z.number(),
+  lastRunAt: z.string().nullable()
+})
+
+const BackupPrePresetFileSchema = z.object({
+  filename: z.string(),
+  path: z.string(),
+  byteSize: z.number(),
+  modifiedAt: z.string().nullable()
+})
+
+const BackupOverviewSchema = z.object({
+  backups: z.array(BackupSlotFileSchema),
+  settings: z.object({
+    slots: z.record(BackupSlotSchema, BackupSlotSettingsSchema)
+  }),
+  due: z.array(BackupSlotSchema),
+  filenames: z.record(BackupSlotSchema, z.string()),
+  prePreset: z.array(BackupPrePresetFileSchema).optional()
+})
 
 /** The verdict for one candidate, or why it cannot be used. */
 export type BackupInspection =
@@ -43,36 +93,11 @@ export type BackupInspection =
   | { kind: 'unavailable' }
   | { kind: 'path-outside-backups'; filename: string }
 
-export async function readJson(res: Response, signal?: AbortSignal): Promise<unknown> {
-  if (signal?.aborted) return null
-  try {
-    const jsonPromise = res.json() as Promise<unknown>
-    if (!signal) return await jsonPromise
-    if (signal.aborted) return null
-    return await new Promise<unknown>((resolve) => {
-      const onAbort = () => resolve(null)
-      signal.addEventListener('abort', onAbort, { once: true })
-      jsonPromise.then(
-        (value) => {
-          signal.removeEventListener('abort', onAbort)
-          resolve(value)
-        },
-        () => {
-          signal.removeEventListener('abort', onAbort)
-          resolve(null)
-        }
-      )
-    })
-  } catch {
-    return null
-  }
-}
-
 export async function fetchBackups(): Promise<BackupOverview | null> {
   try {
-    const res = await fetch('/api/backup')
-    if (!res.ok) return null
-    return (await readJson(res)) as BackupOverview | null
+    const data = await requestJson<unknown>('/api/backup')
+    const parsed = BackupOverviewSchema.safeParse(data)
+    return parsed.success ? (parsed.data as BackupOverview) : null
   } catch {
     return null
   }
@@ -82,21 +107,18 @@ export async function saveBackupSettings(
   slots: Record<BackupSlot, { enabled: boolean; intervalHours: number }>
 ): Promise<BackupSettings | null> {
   try {
-    const res = await fetch('/api/backup/settings', {
+    return await requestJson<BackupSettings>('/api/backup/settings', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      // Only the fields the user can change; `lastRunAt` is the server's to own.
-      body: JSON.stringify({
+      json: {
+        // Only the fields the user can change; `lastRunAt` is the server's to own.
         slots: Object.fromEntries(
           BACKUP_SLOTS.map((slot) => [
             slot,
             { enabled: slots[slot].enabled, intervalHours: slots[slot].intervalHours }
           ])
         )
-      })
+      }
     })
-    if (!res.ok) return null
-    return (await readJson(res)) as BackupSettings | null
   } catch {
     return null
   }
@@ -104,14 +126,18 @@ export async function saveBackupSettings(
 
 export async function runBackup(slot: BackupSlot): Promise<BackupFailure | null> {
   try {
-    const res = await fetch('/api/backup/run', {
+    const { response, text } = await requestRaw('/api/backup/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ slot })
+      json: { slot }
     })
-    if (res.ok) return null
-    const body = (await readJson(res)) as { reason?: BackupFailure } | null
-    return body?.reason ?? 'write-failed'
+    if (response.ok) return null
+    try {
+      const body = text.trim() ? (JSON.parse(text) as { reason?: unknown } | null) : null
+      const parsed = BackupFailureSchema.safeParse(body?.reason)
+      return parsed.success ? parsed.data : 'write-failed'
+    } catch {
+      return 'write-failed'
+    }
   } catch {
     return 'write-failed'
   }
@@ -119,9 +145,9 @@ export async function runBackup(slot: BackupSlot): Promise<BackupFailure | null>
 
 export async function inspectBackup(filename: string): Promise<BackupInspection | null> {
   try {
-    const res = await fetch(`/api/backup/inspect?file=${encodeURIComponent(filename)}`)
-    if (!res.ok) return null
-    return (await readJson(res)) as BackupInspection | null
+    return await requestJson<BackupInspection>(
+      `/api/backup/inspect?file=${encodeURIComponent(filename)}`
+    )
   } catch {
     return null
   }

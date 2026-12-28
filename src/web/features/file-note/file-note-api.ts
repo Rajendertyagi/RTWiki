@@ -1,7 +1,8 @@
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { attachmentIdFromUrl } from '@rtwiki/shared/schemas/file-content'
-import { isNoteColor, isNoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { PageSchema } from '@rtwiki/shared/schemas/pages'
 import { UI_TEXT } from '../../config/index.js'
+import { requestRaw } from '../../services/http.js'
 import { observeServerPage } from '../../services/pages-api.js'
 
 /**
@@ -12,11 +13,11 @@ import { observeServerPage } from '../../services/pages-api.js'
 
 /** Fetches the stored bytes of a File Note's attachment as a Uint8Array. */
 export async function fetchAttachmentBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const response = await fetch(url, { signal })
+  const { response, bytes } = await requestRaw(url, { signal, asBytes: true })
   if (!response.ok) {
     throw new Error(`The file could not be loaded (${response.status}).`)
   }
-  return new Uint8Array(await response.arrayBuffer())
+  return bytes ?? new Uint8Array()
 }
 
 /**
@@ -29,11 +30,19 @@ export async function fetchAttachmentBytes(url: string, signal?: AbortSignal): P
 export async function fetchAttachmentText(url: string, signal?: AbortSignal): Promise<string> {
   const id = attachmentIdFromUrl(url)
   if (id === null) throw new Error('This Document does not reference a valid attachment.')
-  const response = await fetch(`/api/attachments/${encodeURIComponent(id)}/text`, { signal })
+  const { response, text: rawText } = await requestRaw(
+    `/api/attachments/${encodeURIComponent(id)}/text`,
+    { signal }
+  )
   if (!response.ok) {
     throw new Error(`The file's text could not be loaded (${response.status}).`)
   }
-  const payload: unknown = await response.json().catch(() => null)
+  let payload: unknown = null
+  try {
+    payload = rawText.trim() ? JSON.parse(rawText) : null
+  } catch {
+    payload = null
+  }
   if (typeof payload !== 'object' || payload === null) return ''
   const text = (payload as { text?: unknown }).text
   return typeof text === 'string' ? text : ''
@@ -60,7 +69,9 @@ export function mimeFromExtension(displayName: string): string {
   const dot = displayName.lastIndexOf('.')
   if (dot < 0 || dot === displayName.length - 1) return 'application/octet-stream'
   const extension = displayName.slice(dot + 1).toLowerCase()
-  return MIME_BY_EXTENSION[extension] ?? 'application/octet-stream'
+  return Object.hasOwn(MIME_BY_EXTENSION, extension)
+    ? MIME_BY_EXTENSION[extension]
+    : 'application/octet-stream'
 }
 
 /**
@@ -85,44 +96,9 @@ function readRevisionResult(payload: unknown): FileNoteRevisionResult | null {
   if (typeof payload !== 'object' || payload === null) return null
   const attachmentId = (payload as { attachmentId?: unknown }).attachmentId
   if (typeof attachmentId !== 'string' || attachmentId.length === 0) return null
-  const raw = (payload as { page?: unknown }).page
-  if (typeof raw !== 'object' || raw === null) return null
-  const candidate = raw as Record<string, unknown>
-  if (
-    typeof candidate.id !== 'string' ||
-    typeof candidate.title !== 'string' ||
-    typeof candidate.content !== 'string' ||
-    typeof candidate.pageType !== 'string' ||
-    typeof candidate.position !== 'number' ||
-    typeof candidate.version !== 'number' ||
-    typeof candidate.createdAt !== 'string' ||
-    typeof candidate.updatedAt !== 'string' ||
-    (candidate.parentId !== null && typeof candidate.parentId !== 'string') ||
-    (candidate.deletedAt !== null && typeof candidate.deletedAt !== 'string')
-  ) {
-    return null
-  }
-  const page: Page = {
-    id: candidate.id,
-    title: candidate.title,
-    content: candidate.content,
-    pageType: candidate.pageType as Page['pageType'],
-    parentId: candidate.parentId as string | null,
-    position: candidate.position,
-    createdAt: candidate.createdAt,
-    updatedAt: candidate.updatedAt,
-    deletedAt: candidate.deletedAt as string | null,
-    version: candidate.version,
-    // Identity is additive: an older server response simply has no values, and
-    // an unknown value is treated as unset rather than crashing the workspace.
-    icon: isNoteIcon(candidate.icon) ? candidate.icon : null,
-    color: isNoteColor(candidate.color) ? candidate.color : null,
-    // Template/snippet flags are additive like identity: an older server
-    // response has no values, and anything but literal true reads as false.
-    isTemplate: candidate.isTemplate === true,
-    isSnippet: candidate.isSnippet === true
-  }
-  return { page, attachmentId }
+  const parsed = PageSchema.safeParse((payload as { page?: unknown }).page)
+  if (!parsed.success) return null
+  return { page: parsed.data as Page, attachmentId }
 }
 
 /**
@@ -148,8 +124,11 @@ export async function replaceFileNoteRevision(
   body.append('detectedFormat', detectedFormat)
 
   let response: Response
+  let text: string
   try {
-    response = await fetch('/api/import/file-note-revision', { method: 'POST', body })
+    const raw = await requestRaw('/api/import/file-note-revision', { method: 'POST', body })
+    response = raw.response
+    text = raw.text
   } catch {
     throw new Error(UI_TEXT.fileNoteUploadFailed)
   }
@@ -157,9 +136,14 @@ export async function replaceFileNoteRevision(
   if (response.status === 409) {
     throw new Error(UI_TEXT.fileNoteRevisionConflict)
   }
+  let payload: unknown = null
+  try {
+    payload = text.trim() ? JSON.parse(text) : null
+  } catch {
+    payload = null
+  }
   if (!response.ok) {
     let message: string = UI_TEXT.fileNoteUploadFailed
-    const payload: unknown = await response.json().catch(() => null)
     if (typeof payload === 'object' && payload !== null) {
       const error = (payload as { error?: unknown }).error
       if (typeof error === 'string' && error.length > 0) message = error
@@ -167,7 +151,7 @@ export async function replaceFileNoteRevision(
     throw new Error(message)
   }
 
-  const result = readRevisionResult(await response.json().catch(() => null))
+  const result = readRevisionResult(payload)
   if (result === null) throw new Error(UI_TEXT.fileNoteRevisionFailed)
   // The server already committed this page; re-baseline the client's version so
   // a following rename/autosave does not offer the pre-revision version.

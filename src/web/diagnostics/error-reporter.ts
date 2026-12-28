@@ -1,5 +1,6 @@
 import { CLIENT_ERRORS_PATH } from '@rtwiki/shared/constants'
 import type { ClientErrorReport } from '@rtwiki/shared/schemas/client-error'
+import { postBeaconJson } from '../services/http.js'
 import { debugLog } from './debug-log.js'
 
 type SafeEvent = ClientErrorReport['event']
@@ -104,16 +105,7 @@ function topStackLocation(error: unknown): string | undefined {
 }
 
 async function post(report: ClientErrorReport): Promise<void> {
-  try {
-    await fetch(CLIENT_ERRORS_PATH, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(report),
-      keepalive: true
-    })
-  } catch {
-    // Reporting must never disturb the application.
-  }
+  await postBeaconJson(CLIENT_ERRORS_PATH, report)
 }
 
 /**

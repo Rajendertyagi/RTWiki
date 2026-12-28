@@ -1,6 +1,6 @@
 import { SHUTDOWN_TOKEN_HEADER } from '@rtwiki/shared/constants'
 import { z } from 'zod'
-import { readJson } from './backup-management-api.js'
+import { composeAbortSignal, readJsonLossless } from './http.js'
 import {
   RestoreStatusFoundSchema,
   RestoreStatusNoneSchema,
@@ -58,20 +58,16 @@ async function fetchJsonWithTimeout(
   externalSignal?: AbortSignal
 ): Promise<{ res: Response; body: unknown }> {
   if (timeoutMs <= 0) throw new Error('timeout')
-  const controller = new AbortController()
+  const timeoutController = new AbortController()
   let timedOut = false
-  const onAbort = () => controller.abort()
-  if (externalSignal) {
-    if (externalSignal.aborted) controller.abort()
-    else externalSignal.addEventListener('abort', onAbort, { once: true })
-  }
+  const { signal, cleanup } = composeAbortSignal(externalSignal, timeoutController.signal)
   const timer = timerAdapter.setTimeout(() => {
     timedOut = true
-    controller.abort()
+    timeoutController.abort()
   }, timeoutMs)
   try {
-    const res = await fetch(input, { ...init, signal: controller.signal })
-    const body = await readJson(res, controller.signal)
+    const res = await fetch(input, { ...init, signal })
+    const body = await readJsonLossless(res, signal)
     if (timedOut) throw new Error('timeout')
     return { res, body }
   } catch (error) {
@@ -79,7 +75,7 @@ async function fetchJsonWithTimeout(
     throw error
   } finally {
     timerAdapter.clearTimeout(timer)
-    if (externalSignal) externalSignal.removeEventListener('abort', onAbort)
+    cleanup()
   }
 }
 
@@ -248,6 +244,11 @@ export async function startRestore(
   }
 }
 
+const RestoreUnavailableBodySchema = z.object({
+  detail: z.string().optional(),
+  error: z.string().optional()
+})
+
 export async function fetchRestoreStatus(
   operationId?: string,
   options?: { timeoutMs?: number; signal?: AbortSignal; timer?: TimerAdapter }
@@ -259,26 +260,22 @@ export async function fetchRestoreStatus(
   let res: Response
   let body: unknown
   try {
-    const controller = new AbortController()
+    const timeoutController = new AbortController()
     let timedOut = false
-    const onAbort = () => controller.abort()
-    if (options?.signal) {
-      if (options.signal.aborted) controller.abort()
-      else options.signal.addEventListener('abort', onAbort, { once: true })
-    }
+    const { signal, cleanup } = composeAbortSignal(options?.signal, timeoutController.signal)
     const timerId = timer.setTimeout(() => {
       timedOut = true
-      controller.abort()
+      timeoutController.abort()
     }, timeoutMs)
     try {
       res = await fetch(`/api/backup/restore/status${query}`, {
         method: 'GET',
-        signal: controller.signal
+        signal
       })
-      body = await readJson(res, controller.signal)
+      body = await readJsonLossless(res, signal)
     } finally {
       timer.clearTimeout(timerId)
-      if (options?.signal) options.signal.removeEventListener('abort', onAbort)
+      cleanup()
     }
     if (timedOut) return { kind: 'unreachable' }
   } catch {
@@ -293,14 +290,10 @@ export async function fetchRestoreStatus(
   }
 
   if (res.status === 503 || !res.ok) {
-    const detail =
-      body && typeof body === 'object' && typeof (body as { detail?: unknown }).detail === 'string'
-        ? (body as { detail: string }).detail
-        : body &&
-            typeof body === 'object' &&
-            typeof (body as { error?: unknown }).error === 'string'
-          ? (body as { error: string }).error
-          : `http-${res.status}`
+    const parsed = RestoreUnavailableBodySchema.safeParse(body)
+    const detail = parsed.success
+      ? (parsed.data.detail ?? parsed.data.error ?? `http-${res.status}`)
+      : `http-${res.status}`
     return { kind: 'unavailable', detail }
   }
 

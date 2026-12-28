@@ -1,3 +1,6 @@
+import { timeString } from '@rtwiki/shared/schemas/schedule'
+import { z } from 'zod'
+
 /**
  * Versioned browser preference store for the study Scheduler (Slice 2).
  *
@@ -31,10 +34,6 @@ export function defaultSchedulerPreferences(): SchedulerPreferences {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
 function readStorage(): string | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
@@ -44,26 +43,25 @@ function readStorage(): string | null {
   }
 }
 
-const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/
-
 export function parseTime(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  return TIME_RE.test(value) ? value : null
+  const parsed = timeString.safeParse(value)
+  return parsed.success ? parsed.data : null
 }
+
+const SchedulerPreferencesSchema = z.object({
+  inAppEnabled: z.boolean().catch(true),
+  browserEnabled: z.boolean().catch(false),
+  quietStart: timeString.nullable().catch(null),
+  quietEnd: timeString.nullable().catch(null)
+})
 
 export function loadSchedulerPreferences(): SchedulerPreferences {
   const fallback = defaultSchedulerPreferences()
   try {
     const raw = readStorage()
     if (!raw) return fallback
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed)) return fallback
-    return {
-      inAppEnabled: parsed.inAppEnabled !== false,
-      browserEnabled: parsed.browserEnabled === true,
-      quietStart: parseTime(parsed.quietStart),
-      quietEnd: parseTime(parsed.quietEnd)
-    }
+    const parsed = SchedulerPreferencesSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : fallback
   } catch {
     return fallback
   }

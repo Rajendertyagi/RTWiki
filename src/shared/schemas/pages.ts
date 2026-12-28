@@ -26,6 +26,29 @@ export function isPageType(value: unknown): value is PageType {
   return typeof value === 'string' && (PAGE_TYPES as readonly string[]).includes(value)
 }
 
+export const PageTypeSchema = z.enum(PAGE_TYPES)
+
+/**
+ * Additive runtime schema for a returned `Page` record. Coerces optional
+ * identity/flag fields so older payloads never crash the workspace.
+ */
+export const PageSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  content: z.string(),
+  pageType: PageTypeSchema,
+  parentId: z.string().nullable(),
+  position: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
+  version: z.number(),
+  icon: NoteIconSchema.nullable().catch(null),
+  color: NoteColorSchema.nullable().catch(null),
+  isTemplate: z.boolean().catch(false),
+  isSnippet: z.boolean().catch(false)
+})
+
 export const CreatePageSchema = z.object({
   title: z.string().min(1).max(MAX_PAGE_TITLE_LENGTH),
   pageType: z.enum(PAGE_TYPES).default('rich'),

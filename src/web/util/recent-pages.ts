@@ -1,4 +1,5 @@
 import type { Page } from '@rtwiki/shared/contracts/pages'
+import { z } from 'zod'
 
 /**
  * Bounded client-side record of genuinely opened pages, persisted across
@@ -15,6 +16,11 @@ export interface RecentPageEntry {
   openedAt: number
 }
 
+const RecentPageEntrySchema = z.object({
+  id: z.string(),
+  openedAt: z.number()
+})
+
 export function loadRecentPages(): RecentPageEntry[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
@@ -23,16 +29,9 @@ export function loadRecentPages(): RecentPageEntry[] {
     if (!Array.isArray(parsed)) return []
     const entries: RecentPageEntry[] = []
     for (const item of parsed) {
-      if (
-        item &&
-        typeof item === 'object' &&
-        typeof (item as RecentPageEntry).id === 'string' &&
-        typeof (item as RecentPageEntry).openedAt === 'number'
-      ) {
-        entries.push({
-          id: (item as RecentPageEntry).id,
-          openedAt: (item as RecentPageEntry).openedAt
-        })
+      const checked = RecentPageEntrySchema.safeParse(item)
+      if (checked.success) {
+        entries.push(checked.data)
       }
     }
     // Newest first; bound enforced on write too, but prune here defensively.

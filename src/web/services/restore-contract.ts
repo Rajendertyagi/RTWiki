@@ -53,7 +53,7 @@ export interface StoredRestoreOperation {
   bootId: string | null
 }
 
-const BackendRestoreStageSchema = z.enum([
+export const BackendRestoreStageSchema = z.enum([
   'accepted',
   'validating',
   'waiting_for_backup',
@@ -67,7 +67,7 @@ const BackendRestoreStageSchema = z.enum([
   'needs_recovery'
 ])
 
-const BackendRestoreStateSchema = z.enum([
+export const BackendRestoreStateSchema = z.enum([
   'starting',
   'running',
   'succeeded',
@@ -75,7 +75,7 @@ const BackendRestoreStateSchema = z.enum([
   'needs_recovery'
 ])
 
-const RestoreWorkerStateSchema = z.enum(['open', 'closed', 'reopened', 'unknown'])
+export const RestoreWorkerStateSchema = z.enum(['open', 'closed', 'reopened', 'unknown'])
 
 export const STAGE_STATE_ALLOWED: Record<BackendRestoreStage, readonly BackendRestoreState[]> = {
   accepted: ['starting'],

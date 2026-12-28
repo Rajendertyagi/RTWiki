@@ -1,4 +1,5 @@
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
+import { requestRaw } from '../../../services/http.js'
 
 /**
  * The per-kind wording for one attachment upload.
@@ -46,19 +47,34 @@ export async function postAttachment(
   body.append('file', file, file.name)
 
   let response: Response
+  let text: string
   try {
-    response = await fetch('/api/attachments', { method: 'POST', body })
+    const raw = await requestRaw('/api/attachments', { method: 'POST', body })
+    response = raw.response
+    text = raw.text
   } catch {
     // A network-level failure says nothing about the file, so it gets the same
     // plain message as a rejection rather than a technical one.
     throw new Error(messages.failed)
   }
 
-  if (!response.ok) {
-    throw new Error(messages.messageForStatus(response.status, await readErrorCode(response)))
+  let payload: unknown = null
+  try {
+    payload = text.trim() ? JSON.parse(text) : null
+  } catch {
+    payload = null
   }
 
-  const payload: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const code =
+      typeof payload === 'object' &&
+      payload !== null &&
+      typeof (payload as { code?: unknown }).code === 'string'
+        ? (payload as { code: string }).code
+        : null
+    throw new Error(messages.messageForStatus(response.status, code))
+  }
+
   if (!readAttachmentUrl(payload)) throw new Error(messages.failed)
   return payload
 }

@@ -8,21 +8,9 @@ import type {
   SchedulePreset,
   SchedulePresetData
 } from '@rtwiki/shared/contracts/schedule'
+import { requestJson } from './http.js'
 
 const API_BASE = '/api'
-
-interface ApiError {
-  error: string
-}
-
-async function parseError(res: Response): Promise<Error> {
-  try {
-    const body = (await res.json()) as ApiError
-    return new Error(body.error || `Request failed (${res.status})`)
-  } catch {
-    return new Error(`Request failed (${res.status})`)
-  }
-}
 
 export interface ScheduleEntryPayload {
   recurrenceKind: 'weekly' | 'oneoff'
@@ -47,9 +35,9 @@ export interface ReminderPayload {
 }
 
 export async function listEntries(signal?: AbortSignal): Promise<ScheduleEntry[]> {
-  const res = await fetch(`${API_BASE}/schedule/entries`, { signal })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { entries: ScheduleEntry[] }
+  const data = await requestJson<{ entries: ScheduleEntry[] }>(`${API_BASE}/schedule/entries`, {
+    signal
+  })
   return data.entries
 }
 
@@ -57,14 +45,11 @@ export async function createEntry(
   payload: ScheduleEntryPayload,
   signal?: AbortSignal
 ): Promise<ScheduleEntry> {
-  const res = await fetch(`${API_BASE}/schedule/entries`, {
+  const data = await requestJson<{ entry: ScheduleEntry }>(`${API_BASE}/schedule/entries`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    json: payload,
     signal
   })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { entry: ScheduleEntry }
   return data.entry
 }
 
@@ -73,29 +58,24 @@ export async function updateEntry(
   payload: ScheduleEntryPayload,
   signal?: AbortSignal
 ): Promise<ScheduleEntry> {
-  const res = await fetch(`${API_BASE}/schedule/entries/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal
-  })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { entry: ScheduleEntry }
+  const data = await requestJson<{ entry: ScheduleEntry }>(
+    `${API_BASE}/schedule/entries/${encodeURIComponent(id)}`,
+    { method: 'PATCH', json: payload, signal }
+  )
   return data.entry
 }
 
 export async function deleteEntry(id: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${API_BASE}/schedule/entries/${encodeURIComponent(id)}`, {
+  await requestJson<void>(`${API_BASE}/schedule/entries/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     signal
   })
-  if (!res.ok) throw await parseError(res)
 }
 
 export async function listReminders(signal?: AbortSignal): Promise<Reminder[]> {
-  const res = await fetch(`${API_BASE}/schedule/reminders`, { signal })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { reminders: Reminder[] }
+  const data = await requestJson<{ reminders: Reminder[] }>(`${API_BASE}/schedule/reminders`, {
+    signal
+  })
   return data.reminders
 }
 
@@ -103,14 +83,11 @@ export async function createReminder(
   payload: ReminderPayload,
   signal?: AbortSignal
 ): Promise<Reminder> {
-  const res = await fetch(`${API_BASE}/schedule/reminders`, {
+  const data = await requestJson<{ reminder: Reminder }>(`${API_BASE}/schedule/reminders`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    json: payload,
     signal
   })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { reminder: Reminder }
   return data.reminder
 }
 
@@ -119,29 +96,24 @@ export async function updateReminder(
   payload: ReminderPayload,
   signal?: AbortSignal
 ): Promise<Reminder> {
-  const res = await fetch(`${API_BASE}/schedule/reminders/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal
-  })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { reminder: Reminder }
+  const data = await requestJson<{ reminder: Reminder }>(
+    `${API_BASE}/schedule/reminders/${encodeURIComponent(id)}`,
+    { method: 'PATCH', json: payload, signal }
+  )
   return data.reminder
 }
 
 export async function deleteReminder(id: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${API_BASE}/schedule/reminders/${encodeURIComponent(id)}`, {
+  await requestJson<void>(`${API_BASE}/schedule/reminders/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     signal
   })
-  if (!res.ok) throw await parseError(res)
 }
 
 export async function listPresets(signal?: AbortSignal): Promise<SchedulePreset[]> {
-  const res = await fetch(`${API_BASE}/schedule/presets`, { signal })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { presets: SchedulePreset[] }
+  const data = await requestJson<{ presets: SchedulePreset[] }>(`${API_BASE}/schedule/presets`, {
+    signal
+  })
   return data.presets
 }
 
@@ -150,14 +122,11 @@ export async function createPreset(
   data: SchedulePresetData,
   signal?: AbortSignal
 ): Promise<SchedulePreset> {
-  const res = await fetch(`${API_BASE}/schedule/presets`, {
+  const result = await requestJson<{ preset: SchedulePreset }>(`${API_BASE}/schedule/presets`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, data }),
+    json: { name, data },
     signal
   })
-  if (!res.ok) throw await parseError(res)
-  const result = (await res.json()) as { preset: SchedulePreset }
   return result.preset
 }
 
@@ -166,23 +135,18 @@ export async function updatePreset(
   patch: { name?: string; data?: SchedulePresetData },
   signal?: AbortSignal
 ): Promise<SchedulePreset> {
-  const res = await fetch(`${API_BASE}/schedule/presets/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-    signal
-  })
-  if (!res.ok) throw await parseError(res)
-  const data = (await res.json()) as { preset: SchedulePreset }
+  const data = await requestJson<{ preset: SchedulePreset }>(
+    `${API_BASE}/schedule/presets/${encodeURIComponent(id)}`,
+    { method: 'PATCH', json: patch, signal }
+  )
   return data.preset
 }
 
 export async function deletePreset(id: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${API_BASE}/schedule/presets/${encodeURIComponent(id)}`, {
+  await requestJson<void>(`${API_BASE}/schedule/presets/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     signal
   })
-  if (!res.ok) throw await parseError(res)
 }
 
 export async function applyPreset(
@@ -190,11 +154,9 @@ export async function applyPreset(
   mode: PresetApplyMode,
   signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/schedule/presets/apply`, {
+  await requestJson<void>(`${API_BASE}/schedule/presets/apply`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source, mode }),
+    json: { source, mode },
     signal
   })
-  if (!res.ok) throw await parseError(res)
 }

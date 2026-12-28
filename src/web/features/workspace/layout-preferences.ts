@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { LAYOUT } from '../../config/index.js'
 
 /**
@@ -62,14 +63,35 @@ export function defaultLayoutPreferences(): LayoutPreferences {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+const ThemePresetSchema = z.enum(['catppuccin', 'nord', 'dark', 'light'])
+const TreeDensitySchema = z.enum(['relaxed', 'dense'])
+const TreeSortSchema = z.enum(['manual', 'title-asc', 'title-desc', 'updated', 'created'])
 
-function clampPrefWidth(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return Math.min(Math.max(value, min), max)
-}
+const LayoutPreferencesSchema = z.object({
+  treeWidth: z
+    .number()
+    .finite()
+    .transform((value) =>
+      Math.min(Math.max(value, LAYOUT.treePaneMinWidth), LAYOUT.treePaneMaxWidth)
+    )
+    .catch(LAYOUT.treePaneWidth),
+  rightSidebarWidth: z
+    .number()
+    .finite()
+    .transform((value) =>
+      Math.min(Math.max(value, LAYOUT.rightSidebarMinWidth), LAYOUT.rightSidebarMaxWidth)
+    )
+    .catch(LAYOUT.rightSidebarWidth),
+  treeCollapsed: z.boolean().catch(false),
+  rightSidebarCollapsed: z.boolean().catch(false),
+  themePreset: ThemePresetSchema.catch('catppuccin'),
+  // Default true: only an explicit stored `false` disables follow-active,
+  // so stores written before this field existed keep today's behaviour.
+  followActiveTree: z.boolean().catch(true),
+  treeDensity: TreeDensitySchema.catch('relaxed'),
+  showBacklinkCounts: z.boolean().catch(false),
+  treeSort: TreeSortSchema.catch('manual')
+})
 
 function readStorage(): string | null {
   try {
@@ -85,51 +107,8 @@ export function loadLayoutPreferences(): LayoutPreferences {
   try {
     const raw = readStorage()
     if (!raw) return fallback
-    const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed)) return fallback
-    const presetRaw = parsed.themePreset
-    const themePreset: ThemePreset =
-      presetRaw === 'nord' ||
-      presetRaw === 'dark' ||
-      presetRaw === 'light' ||
-      presetRaw === 'catppuccin'
-        ? presetRaw
-        : fallback.themePreset
-    const densityRaw = parsed.treeDensity
-    const treeDensity: TreeDensity =
-      densityRaw === 'dense' || densityRaw === 'relaxed' ? densityRaw : fallback.treeDensity
-    const sortRaw = parsed.treeSort
-    const treeSort: TreeSort =
-      sortRaw === 'manual' ||
-      sortRaw === 'title-asc' ||
-      sortRaw === 'title-desc' ||
-      sortRaw === 'updated' ||
-      sortRaw === 'created'
-        ? sortRaw
-        : fallback.treeSort
-    return {
-      treeWidth: clampPrefWidth(
-        parsed.treeWidth,
-        LAYOUT.treePaneMinWidth,
-        LAYOUT.treePaneMaxWidth,
-        fallback.treeWidth
-      ),
-      rightSidebarWidth: clampPrefWidth(
-        parsed.rightSidebarWidth,
-        LAYOUT.rightSidebarMinWidth,
-        LAYOUT.rightSidebarMaxWidth,
-        fallback.rightSidebarWidth
-      ),
-      treeCollapsed: parsed.treeCollapsed === true,
-      rightSidebarCollapsed: parsed.rightSidebarCollapsed === true,
-      themePreset,
-      // Default true: only an explicit stored `false` disables follow-active,
-      // so stores written before this field existed keep today's behaviour.
-      followActiveTree: parsed.followActiveTree !== false,
-      treeDensity,
-      showBacklinkCounts: parsed.showBacklinkCounts === true,
-      treeSort
-    }
+    const parsed = LayoutPreferencesSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : fallback
   } catch {
     return fallback
   }

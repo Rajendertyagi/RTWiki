@@ -4,12 +4,16 @@ import {
   MAX_BATCH_RESTORE_PAGES
 } from '@rtwiki/shared/constants'
 import type { CreatePageRequest, Page, UpdatePageRequest } from '@rtwiki/shared/contracts/pages'
+import { PageSchema } from '@rtwiki/shared/schemas/pages'
+import { z } from 'zod'
+import { ApiError, requestJson } from './http.js'
 
 const API_BASE = '/api'
 
-interface ApiError {
-  error: string
-}
+const PagesResultSchema = z.object({
+  pages: z.array(PageSchema),
+  total: z.number()
+})
 
 /**
  * The page version this client last observed, per page, and the pages whose
@@ -67,14 +71,14 @@ export function observeServerPage(page: Page): void {
   observePage(page)
 }
 
-/** Server error text, or `fallback` when the body is missing or not JSON. */
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
-  try {
-    const body = (await res.json()) as ApiError
-    return body.error || fallback
-  } catch {
-    return fallback
-  }
+function isVersionConflict(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.code === 'version_conflict' || err.status === 409)
+}
+
+function errorMessage(err: ApiError, requestFallback: string, conflictFallback: string): string {
+  // ApiError falls back to `requestFallback (status)` when the server sent no message.
+  const synthetic = `${requestFallback} (${err.status})`
+  return err.message && err.message !== synthetic ? err.message : conflictFallback
 }
 
 export interface PagesResult {
@@ -147,12 +151,11 @@ export async function listPages(
   if (params?.snippet) query.set('snippet', 'true')
   const qs = query.toString()
   const url = `${API_BASE}/pages${qs ? `?${qs}` : ''}`
-  const res = await fetch(url, { signal })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to list pages (${res.status})`)
-  }
-  const result = (await res.json()) as PagesResult
+  const result = await requestJson<PagesResult>(url, {
+    signal,
+    schema: PagesResultSchema as z.ZodType<PagesResult>,
+    fallbackError: 'Failed to list pages'
+  })
   for (const page of result.pages) {
     observePage(page)
   }
@@ -160,17 +163,12 @@ export async function listPages(
 }
 
 export async function createPage(request: CreatePageRequest, signal?: AbortSignal): Promise<Page> {
-  const res = await fetch(`${API_BASE}/pages`, {
+  const data = await requestJson<{ page: Page }>(`${API_BASE}/pages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal
+    json: request,
+    signal,
+    fallbackError: 'Failed to create page'
   })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to create page (${res.status})`)
-  }
-  const data = (await res.json()) as { page: Page }
   observePage(data.page)
   return data.page
 }
@@ -194,17 +192,15 @@ export async function movePage(
   request: MovePageRequest,
   signal?: AbortSignal
 ): Promise<MoveReconciliation> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}/move`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-    signal
-  })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to move page (${res.status})`)
-  }
-  const reconciliation = (await res.json()) as MoveReconciliation
+  const reconciliation = await requestJson<MoveReconciliation>(
+    `${API_BASE}/pages/${encodeURIComponent(id)}/move`,
+    {
+      method: 'POST',
+      json: request,
+      signal,
+      fallbackError: 'Failed to move page'
+    }
+  )
   // A cross-parent move bumps the page version, so the moved page carries the
   // new baseline this client must write against.
   observePage(reconciliation.page)
@@ -251,25 +247,26 @@ export async function updatePage(
     )
   }
 
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...request, version }),
-    signal
-  })
-
-  if (res.status === 409) {
-    const message = await readErrorMessage(res, CONFLICT_FALLBACK_MESSAGE)
-    conflictedPages.set(id, version)
-    throw new PageVersionConflictError(id, version, message)
+  try {
+    const data = await requestJson<{ page: Page }>(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      json: { ...request, version },
+      signal,
+      fallbackError: 'Failed to update page'
+    })
+    observePage(data.page)
+    return data.page
+  } catch (err) {
+    if (isVersionConflict(err)) {
+      conflictedPages.set(id, version)
+      throw new PageVersionConflictError(
+        id,
+        version,
+        errorMessage(err, 'Failed to update page', CONFLICT_FALLBACK_MESSAGE)
+      )
+    }
+    throw err
   }
-  if (!res.ok) {
-    const message = await readErrorMessage(res, `Failed to update page (${res.status})`)
-    throw new Error(message)
-  }
-  const data = (await res.json()) as { page: Page }
-  observePage(data.page)
-  return data.page
 }
 
 /** Result of a successful type conversion, including a lossy-conversion warning. */
@@ -290,49 +287,50 @@ export async function convertPage(
   expectedVersion: number,
   signal?: AbortSignal
 ): Promise<ConvertPageResult> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}/convert`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetType, expectedVersion }),
-    signal
-  })
-  if (res.status === 409) {
-    const body = (await res.json()) as ApiError
-    conflictedPages.set(id, expectedVersion)
-    throw new PageVersionConflictError(id, expectedVersion, body.error || CONFLICT_FALLBACK_MESSAGE)
+  try {
+    const data = await requestJson<ConvertPageResult>(
+      `${API_BASE}/pages/${encodeURIComponent(id)}/convert`,
+      {
+        method: 'POST',
+        json: { targetType, expectedVersion },
+        signal,
+        fallbackError: 'Failed to convert page'
+      }
+    )
+    observePage(data.page)
+    return data
+  } catch (err) {
+    if (isVersionConflict(err)) {
+      conflictedPages.set(id, expectedVersion)
+      throw new PageVersionConflictError(
+        id,
+        expectedVersion,
+        errorMessage(err, 'Failed to convert page', CONFLICT_FALLBACK_MESSAGE)
+      )
+    }
+    throw err
   }
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to convert page (${res.status})`)
-  }
-  const data = (await res.json()) as ConvertPageResult
-  observePage(data.page)
-  return data
 }
 
 export async function duplicatePage(id: string, signal?: AbortSignal): Promise<Page> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}/duplicate`, {
-    method: 'POST',
-    signal
-  })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to duplicate page (${res.status})`)
-  }
-  const data = (await res.json()) as { page: Page }
+  const data = await requestJson<{ page: Page }>(
+    `${API_BASE}/pages/${encodeURIComponent(id)}/duplicate`,
+    {
+      method: 'POST',
+      signal,
+      fallbackError: 'Failed to duplicate page'
+    }
+  )
   observePage(data.page)
   return data.page
 }
 
 export async function deletePage(id: string, signal?: AbortSignal): Promise<void> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
+  await requestJson<void>(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    signal
+    signal,
+    fallbackError: 'Failed to delete page'
   })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to delete page (${res.status})`)
-  }
 }
 
 /**
@@ -348,17 +346,12 @@ export async function batchDeletePages(ids: string[], signal?: AbortSignal): Pro
   const trashedIds: string[] = []
   for (let start = 0; start < ids.length; start += MAX_BATCH_DELETE_PAGES) {
     const chunk = ids.slice(start, start + MAX_BATCH_DELETE_PAGES)
-    const res = await fetch(`${API_BASE}/pages/batch-delete`, {
+    const data = await requestJson<{ trashedIds: string[] }>(`${API_BASE}/pages/batch-delete`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: chunk }),
-      signal
+      json: { ids: chunk },
+      signal,
+      fallbackError: 'Failed to delete pages'
     })
-    if (!res.ok) {
-      const body = (await res.json()) as ApiError
-      throw new Error(body.error || `Failed to delete pages (${res.status})`)
-    }
-    const data = (await res.json()) as { trashedIds: string[] }
     trashedIds.push(...data.trashedIds)
   }
   return trashedIds
@@ -377,17 +370,12 @@ export async function batchRestorePages(ids: string[], signal?: AbortSignal): Pr
   const restoredIds: string[] = []
   for (let start = 0; start < ids.length; start += MAX_BATCH_RESTORE_PAGES) {
     const chunk = ids.slice(start, start + MAX_BATCH_RESTORE_PAGES)
-    const res = await fetch(`${API_BASE}/pages/batch-restore`, {
+    const data = await requestJson<{ restoredIds: string[] }>(`${API_BASE}/pages/batch-restore`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: chunk }),
-      signal
+      json: { ids: chunk },
+      signal,
+      fallbackError: 'Failed to restore pages'
     })
-    if (!res.ok) {
-      const body = (await res.json()) as ApiError
-      throw new Error(body.error || `Failed to restore pages (${res.status})`)
-    }
-    const data = (await res.json()) as { restoredIds: string[] }
     restoredIds.push(...data.restoredIds)
   }
   return restoredIds
@@ -407,17 +395,12 @@ export async function batchMovePages(
   const movedIds: string[] = []
   for (let start = 0; start < moves.length; start += MAX_BATCH_MOVE_PAGES) {
     const chunk = moves.slice(start, start + MAX_BATCH_MOVE_PAGES)
-    const res = await fetch(`${API_BASE}/pages/batch-move`, {
+    const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moves: chunk }),
-      signal
+      json: { moves: chunk },
+      signal,
+      fallbackError: 'Failed to move pages'
     })
-    if (!res.ok) {
-      const body = (await res.json()) as ApiError
-      throw new Error(body.error || `Failed to move pages (${res.status})`)
-    }
-    const data = (await res.json()) as { movedIds: string[] }
     movedIds.push(...data.movedIds)
   }
   return movedIds
@@ -430,13 +413,12 @@ export async function getBacklinks(
   pageId: string,
   signal?: AbortSignal
 ): Promise<Array<{ id: string; title: string; snippet: string | null }>> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(pageId)}/backlinks`, { signal })
-  if (!res.ok) {
-    throw new Error(`Backlinks request failed (${res.status})`)
-  }
-  const body = (await res.json()) as {
+  const body = await requestJson<{
     backlinks: Array<{ id: string; title: string; snippet: string | null }>
-  }
+  }>(`${API_BASE}/pages/${encodeURIComponent(pageId)}/backlinks`, {
+    signal,
+    fallbackError: 'Backlinks request failed'
+  })
   return body.backlinks
 }
 /**
@@ -447,12 +429,11 @@ export async function getOutgoingLinks(
   pageId: string,
   signal?: AbortSignal
 ): Promise<Array<{ id: string; title: string; snippet: string | null }>> {
-  const res = await fetch(`${API_BASE}/pages/${encodeURIComponent(pageId)}/links`, { signal })
-  if (!res.ok) {
-    throw new Error(`Outgoing links request failed (${res.status})`)
-  }
-  const body = (await res.json()) as {
+  const body = await requestJson<{
     links: Array<{ id: string; title: string; snippet: string | null }>
-  }
+  }>(`${API_BASE}/pages/${encodeURIComponent(pageId)}/links`, {
+    signal,
+    fallbackError: 'Outgoing links request failed'
+  })
   return body.links
 }

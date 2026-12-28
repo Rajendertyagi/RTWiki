@@ -16,61 +16,51 @@ describe('shutdown client', () => {
   })
 
   it('fetchShutdownToken returns token on success', async () => {
-    // @ts-expect-error - override global fetch for test
-    globalThis.fetch = async () =>
-      ({
-        ok: true,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ token: 'test-token-123' }), {
         status: 200,
-        json: async () => ({ token: 'test-token-123' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const token = await fetchShutdownToken()
     expect(token).toBe('test-token-123')
   })
 
   it('fetchShutdownToken returns null on failure', async () => {
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: false,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'forbidden' }), {
         status: 403,
-        json: async () => ({ error: 'forbidden' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const token = await fetchShutdownToken()
     expect(token).toBeNull()
   })
 
   it('requestShutdown succeeds with HTTP 202', async () => {
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: true,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: 'shutting_down' }), {
         status: 202,
-        json: async () => ({ status: 'shutting_down' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const result = await requestShutdown('valid-token')
     expect(result.success).toBe(true)
   })
 
   it('requestShutdown succeeds with HTTP 200 (backward compat)', async () => {
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: true,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: 'shutting_down' }), {
         status: 200,
-        json: async () => ({ status: 'shutting_down' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const result = await requestShutdown('valid-token')
     expect(result.success).toBe(true)
   })
 
   it('requestShutdown fails with invalid token', async () => {
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: false,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'Invalid shutdown token' }), {
         status: 403,
-        json: async () => ({ error: 'Invalid shutdown token' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const result = await requestShutdown('bad-token')
     expect(result.success).toBe(false)
     expect(result.error).toContain('Invalid shutdown token')
@@ -88,23 +78,19 @@ describe('shutdown client', () => {
 
   it('shutdown confirmation flow requires explicit token', async () => {
     const token = 'secret-uuid-token'
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: true,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: 'shutting_down' }), {
         status: 202,
-        json: async () => ({ status: 'shutting_down' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const result = await requestShutdown(token)
     expect(result.success).toBe(true)
     // Ensure error messages do not contain token
-    // @ts-expect-error
-    globalThis.fetch = async () =>
-      ({
-        ok: false,
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'Invalid shutdown token' }), {
         status: 403,
-        json: async () => ({ error: 'Invalid shutdown token' })
-      }) as unknown as Response
+        headers: { 'Content-Type': 'application/json' }
+      })) as unknown as typeof globalThis.fetch
     const fail = await requestShutdown('wrong')
     expect(fail.error).not.toContain(token)
   })

@@ -341,11 +341,11 @@ export function createThrottledEmitter<A extends unknown[]>(
   intervalMs: number,
   emit: (...args: A) => void
 ): (...args: A) => void {
-  let lastEmittedAt = 0
+  let lastEmittedAt = -Infinity
   let trailingTimer: ReturnType<typeof setTimeout> | null = null
   let trailingArgs: A | null = null
   return (...args: A): void => {
-    const now = Date.now()
+    const now = performance.now()
     if (now - lastEmittedAt >= intervalMs) {
       lastEmittedAt = now
       emit(...args)
@@ -356,7 +356,7 @@ export function createThrottledEmitter<A extends unknown[]>(
       trailingTimer = setTimeout(() => {
         trailingTimer = null
         if (trailingArgs !== null) {
-          lastEmittedAt = Date.now()
+          lastEmittedAt = performance.now()
           emit(...(trailingArgs as A))
           trailingArgs = null
         }

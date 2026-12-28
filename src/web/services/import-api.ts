@@ -4,13 +4,9 @@ import type {
   ImportItemFields,
   ImportPreview
 } from '@rtwiki/shared/schemas/import.js'
+import { requestForm, requestJson, requestRaw } from './http.js'
 
 const API_BASE = '/api'
-
-interface ApiError {
-  error: string
-  code?: string
-}
 
 /** The attachment record the server reads back after a successful import. */
 export interface ImportedAttachment {
@@ -89,12 +85,9 @@ export async function importFile(file: File, opts?: ImportRequestOptions): Promi
   if (opts?.items !== undefined) form.append('items', JSON.stringify(opts.items))
   form.append('source', JSON.stringify({ kind: 'file' }))
 
-  const res = await fetch(`${API_BASE}/import`, { method: 'POST', body: form })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to import file (${res.status})`)
-  }
-  return (await res.json()) as ImportResult
+  return requestForm<ImportResult>(`${API_BASE}/import`, form, {
+    fallbackError: 'Failed to import file'
+  })
 }
 
 /**
@@ -115,12 +108,9 @@ export async function previewImport(
   if (opts?.items !== undefined) form.append('items', JSON.stringify(opts.items))
   form.append('source', JSON.stringify({ kind: 'file' }))
 
-  const res = await fetch(`${API_BASE}/import/preview`, { method: 'POST', body: form })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to preview import (${res.status})`)
-  }
-  return (await res.json()) as ImportPreview
+  return requestForm<ImportPreview>(`${API_BASE}/import/preview`, form, {
+    fallbackError: 'Failed to preview import'
+  })
 }
 
 /**
@@ -130,7 +120,7 @@ export async function previewImport(
  * the entry simply expires on its own. No page or attachment is ever created.
  */
 export function discardImportPreview(previewId: string): void {
-  void fetch(`${API_BASE}/import/preview/${encodeURIComponent(previewId)}`, {
+  void requestRaw(`${API_BASE}/import/preview/${encodeURIComponent(previewId)}`, {
     method: 'DELETE'
   }).catch(() => {
     // Deliberately swallowed: discarding is best-effort and has no user-visible
@@ -147,18 +137,13 @@ export async function confirmImport(
   previewId: string,
   opts?: { parentId?: string | null; items?: readonly ImportItemFields[] }
 ): Promise<ImportConfirmResult> {
-  const res = await fetch(`${API_BASE}/import/confirm`, {
+  return requestJson<ImportConfirmResult>(`${API_BASE}/import/confirm`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+    json: {
       previewId,
       ...(opts?.parentId !== undefined ? { parentId: opts.parentId } : {}),
       ...(opts?.items !== undefined ? { items: opts.items } : {})
-    })
+    },
+    fallbackError: 'Failed to confirm import'
   })
-  if (!res.ok) {
-    const body = (await res.json()) as ApiError
-    throw new Error(body.error || `Failed to confirm import (${res.status})`)
-  }
-  return (await res.json()) as ImportConfirmResult
 }

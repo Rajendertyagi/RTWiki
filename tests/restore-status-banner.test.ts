@@ -498,6 +498,7 @@ describe('RestoreStatusBanner + BackupPanel single-banner contract', () => {
         {
           slot: 'daily',
           filename: 'rtwiki-backup-daily',
+          path: 'D:\\Temp\\RTWiki\\backups\\rtwiki-backup-daily',
           byteSize: 1024,
           modifiedAt: '2026-12-26T00:00:00.000Z'
         }

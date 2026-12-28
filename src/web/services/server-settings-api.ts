@@ -9,8 +9,15 @@
  * so the user is told to close and reopen RTWiki.
  */
 
-import { AI_TOOL_GROUPS, type AiToolGroup, type CloseBehavior } from '@rtwiki/shared/constants'
+import {
+  AI_TOOL_GROUPS,
+  type AiToolGroup,
+  CLOSE_BEHAVIORS,
+  type CloseBehavior
+} from '@rtwiki/shared/constants'
 import { invoke } from '@tauri-apps/api/core'
+import { z } from 'zod'
+import { requestJson } from './http.js'
 import { isNativeMode } from './native-bridge.js'
 
 const SETTINGS_BASE = '/api/settings'
@@ -27,6 +34,11 @@ export interface DesktopSettings {
   rememberCloseChoice: boolean
 }
 
+const DesktopSettingsSchema = z.object({
+  closeBehavior: z.enum(CLOSE_BEHAVIORS),
+  rememberCloseChoice: z.boolean()
+})
+
 export interface AppearanceSettings {
   themeId: string
   colorScheme: 'auto' | 'light' | 'dark'
@@ -34,22 +46,21 @@ export interface AppearanceSettings {
 }
 
 export async function getAppearanceSettings(signal?: AbortSignal): Promise<AppearanceSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/appearance`, { signal })
-  if (!res.ok) throw new Error(await readError(res, 'Could not load appearance settings'))
-  return (await res.json()) as AppearanceSettings
+  return requestJson<AppearanceSettings>(`${SETTINGS_BASE}/appearance`, {
+    signal,
+    fallbackError: 'Could not load appearance settings'
+  })
 }
 
 export async function updateAppearance(input: {
   themeId?: string
   colorScheme?: 'auto' | 'light' | 'dark'
 }): Promise<AppearanceSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/appearance`, {
+  return requestJson<AppearanceSettings>(`${SETTINGS_BASE}/appearance`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input)
+    json: input,
+    fallbackError: 'Could not save appearance settings'
   })
-  if (!res.ok) throw new Error(await readError(res, 'Could not save appearance settings'))
-  return (await res.json()) as AppearanceSettings
 }
 
 export async function updateColorScheme(
@@ -58,57 +69,47 @@ export async function updateColorScheme(
   return updateAppearance({ colorScheme })
 }
 
-async function readError(res: Response, fallback: string): Promise<string> {
-  try {
-    const body = (await res.json()) as { error?: string }
-    return body.error || `${fallback} (${res.status})`
-  } catch {
-    return `${fallback} (${res.status})`
-  }
-}
-
 export async function getServerSettings(signal?: AbortSignal): Promise<ServerPortSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/server`, { signal })
-  if (!res.ok) throw new Error(await readError(res, 'Could not load server settings'))
-  return (await res.json()) as ServerPortSettings
+  return requestJson<ServerPortSettings>(`${SETTINGS_BASE}/server`, {
+    signal,
+    fallbackError: 'Could not load server settings'
+  })
 }
 
 export async function updateServerPort(port: number): Promise<ServerPortSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/server`, {
+  return requestJson<ServerPortSettings>(`${SETTINGS_BASE}/server`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ port })
+    json: { port },
+    fallbackError: 'Could not save port'
   })
-  if (!res.ok) throw new Error(await readError(res, 'Could not save port'))
-  return (await res.json()) as ServerPortSettings
 }
 
 export async function getDesktopSettings(signal?: AbortSignal): Promise<DesktopSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/desktop`, { signal })
-  if (!res.ok) throw new Error(await readError(res, 'Could not load desktop settings'))
-  return (await res.json()) as DesktopSettings
+  return requestJson<DesktopSettings>(`${SETTINGS_BASE}/desktop`, {
+    signal,
+    schema: DesktopSettingsSchema,
+    fallbackError: 'Could not load desktop settings'
+  })
 }
 
 export async function updateCloseBehavior(closeBehavior: CloseBehavior): Promise<DesktopSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/desktop`, {
+  return requestJson<DesktopSettings>(`${SETTINGS_BASE}/desktop`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ closeBehavior })
+    json: { closeBehavior },
+    schema: DesktopSettingsSchema,
+    fallbackError: 'Could not save close behavior'
   })
-  if (!res.ok) throw new Error(await readError(res, 'Could not save close behavior'))
-  return (await res.json()) as DesktopSettings
 }
 
 export async function updateRememberCloseChoice(
   rememberCloseChoice: boolean
 ): Promise<DesktopSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/desktop`, {
+  return requestJson<DesktopSettings>(`${SETTINGS_BASE}/desktop`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rememberCloseChoice })
+    json: { rememberCloseChoice },
+    schema: DesktopSettingsSchema,
+    fallbackError: 'Could not save the close-dialog preference'
   })
-  if (!res.ok) throw new Error(await readError(res, 'Could not save the close-dialog preference'))
-  return (await res.json()) as DesktopSettings
 }
 
 /**
@@ -134,19 +135,18 @@ export interface AiToolsSettings {
 }
 
 export async function getAiToolsSettings(signal?: AbortSignal): Promise<AiToolsSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, { signal })
-  if (!res.ok) throw new Error(await readError(res, 'Could not load AI tool settings'))
-  return (await res.json()) as AiToolsSettings
+  return requestJson<AiToolsSettings>(`${SETTINGS_BASE}/ai-tools`, {
+    signal,
+    fallbackError: 'Could not load AI tool settings'
+  })
 }
 
 export async function updateAiToolsSettings(input: AiToolsSettings): Promise<AiToolsSettings> {
-  const res = await fetch(`${SETTINGS_BASE}/ai-tools`, {
+  return requestJson<AiToolsSettings>(`${SETTINGS_BASE}/ai-tools`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input)
+    json: input,
+    fallbackError: 'Could not save AI tool settings'
   })
-  if (!res.ok) throw new Error(await readError(res, 'Could not save AI tool settings'))
-  return (await res.json()) as AiToolsSettings
 }
 
 export { AI_TOOL_GROUPS, type AiToolGroup }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { z } from 'zod'
 
 /**
  * Versioned browser preference store for editor behaviour (Slice 3).
@@ -54,28 +55,27 @@ function readStorage(): string | null {
   }
 }
 
+const EditorPreferencesSchema = z.object({
+  wordWrap: z.boolean().catch(true),
+  spellCheck: z.boolean().catch(true),
+  personalWords: z
+    .array(z.unknown())
+    .transform((items) =>
+      items
+        .slice(0, MAX_PERSONAL_WORDS)
+        .map(normaliseWord)
+        .filter((word): word is string => word !== null)
+    )
+    .catch([])
+})
+
 function load(): EditorPreferences {
   const raw = readStorage()
   if (!raw) return defaultEditorPreferences()
   const fallback = defaultEditorPreferences()
   try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return fallback
-    const record = parsed as Record<string, unknown>
-
-    // Field by field rather than all-or-nothing: a payload written before a
-    // field existed must still get that field's default instead of the whole
-    // record being discarded.
-    return {
-      wordWrap: typeof record.wordWrap === 'boolean' ? record.wordWrap : fallback.wordWrap,
-      spellCheck: typeof record.spellCheck === 'boolean' ? record.spellCheck : fallback.spellCheck,
-      personalWords: Array.isArray(record.personalWords)
-        ? record.personalWords
-            .slice(0, MAX_PERSONAL_WORDS)
-            .map(normaliseWord)
-            .filter((word): word is string => word !== null)
-        : fallback.personalWords
-    }
+    const parsed = EditorPreferencesSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : fallback
   } catch {
     // Corrupt value: fall back to defaults rather than throwing during render.
     return fallback

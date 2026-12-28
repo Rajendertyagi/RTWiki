@@ -5,34 +5,19 @@ import {
   STAGE_STATE_ALLOWED,
   type StoredRestoreOperation
 } from '../../services/backup-api.js'
+import {
+  BackendRestoreStageSchema,
+  BackendRestoreStateSchema,
+  RestoreWorkerStateSchema
+} from '../../services/restore-contract.js'
 import { STORAGE_KEY } from './store.js'
 
 const StoredRestoreOperationSchema = z
   .strictObject({
     operationId: z.string().min(1),
-    state: z.enum([
-      'starting',
-      'running',
-      'succeeded',
-      'failed',
-      'needs_recovery',
-      'outcome-unknown'
-    ]),
-    stage: z.enum([
-      'accepted',
-      'validating',
-      'waiting_for_backup',
-      'closing_database',
-      'preserving_live_database',
-      'copying_candidate',
-      'committing',
-      'succeeded',
-      'rolling_back',
-      'failed',
-      'needs_recovery',
-      'unknown'
-    ]),
-    workerState: z.enum(['open', 'closed', 'reopened', 'unknown']),
+    state: z.union([BackendRestoreStateSchema, z.literal('outcome-unknown')]),
+    stage: z.union([BackendRestoreStageSchema, z.literal('unknown')]),
+    workerState: RestoreWorkerStateSchema,
     detail: z.string().nullable(),
     bootId: z.string().min(1).nullable()
   })

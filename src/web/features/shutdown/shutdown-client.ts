@@ -1,4 +1,5 @@
 import { SHUTDOWN_TOKEN_HEADER } from '@rtwiki/shared/constants'
+import { requestJson, requestRaw } from '../../services/http.js'
 
 export interface ShutdownResult {
   success: boolean
@@ -7,9 +8,7 @@ export interface ShutdownResult {
 
 export async function fetchShutdownToken(): Promise<string | null> {
   try {
-    const res = await fetch('/api/shutdown/token')
-    if (!res.ok) return null
-    const data = (await res.json()) as { token: string }
+    const data = await requestJson<{ token: string }>('/api/shutdown/token')
     return data.token ?? null
   } catch {
     return null
@@ -18,15 +17,21 @@ export async function fetchShutdownToken(): Promise<string | null> {
 
 export async function requestShutdown(token: string): Promise<ShutdownResult> {
   try {
-    const res = await fetch('/api/shutdown', {
+    const { response, text } = await requestRaw('/api/shutdown', {
       method: 'POST',
       headers: { [SHUTDOWN_TOKEN_HEADER]: token }
     })
-    if (res.ok) {
+    if (response.ok) {
       return { success: true }
     }
-    const body = (await res.json().catch(() => ({ error: 'Unknown error' }))) as { error?: string }
-    return { success: false, error: body.error ?? `Shutdown failed (${res.status})` }
+    let error: string | undefined
+    try {
+      const body = text.trim() ? (JSON.parse(text) as { error?: string }) : null
+      error = body?.error
+    } catch {
+      error = 'Unknown error'
+    }
+    return { success: false, error: error ?? `Shutdown failed (${response.status})` }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Shutdown failed'
     return { success: false, error: message }

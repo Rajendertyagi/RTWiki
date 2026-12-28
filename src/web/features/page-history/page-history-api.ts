@@ -1,5 +1,6 @@
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
+import { ApiError, requestJson, requestRaw } from '../../services/http.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 
 /**
@@ -37,7 +38,7 @@ export type RestoreRevisionResult =
   | { ok: false; status: number; code: string | null }
 
 export function knownPageType(value: string): PageType | null {
-  return value in PAGE_TYPE_REGISTRY ? (value as PageType) : null
+  return Object.hasOwn(PAGE_TYPE_REGISTRY, value) ? (value as PageType) : null
 }
 
 /**
@@ -45,10 +46,10 @@ export function knownPageType(value: string): PageType | null {
  * non-JSON error body is not an excuse to guess: the caller still gets the
  * status and a null code, and falls back to the generic failure sentence.
  */
-async function readErrorCode(res: Response): Promise<string | null> {
+function readErrorCodeFromText(text: string): string | null {
   try {
-    const body = (await res.json()) as { code?: unknown }
-    return typeof body.code === 'string' ? body.code : null
+    const body = (text.trim() ? JSON.parse(text) : null) as { code?: unknown } | null
+    return body && typeof body.code === 'string' ? body.code : null
   } catch {
     return null
   }
@@ -56,11 +57,14 @@ async function readErrorCode(res: Response): Promise<string | null> {
 
 export async function fetchPageRevisions(pageId: string): Promise<FetchRevisionsResult> {
   try {
-    const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/revisions`)
-    if (!res.ok) return { ok: false, status: res.status }
-    const data = (await res.json()) as { revisions: PageRevision[] }
+    const data = await requestJson<{ revisions: PageRevision[] }>(
+      `/api/pages/${encodeURIComponent(pageId)}/revisions`
+    )
     return { ok: true, revisions: data.revisions }
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && err.status !== undefined) {
+      return { ok: false, status: err.status }
+    }
     return { ok: false, status: 0 }
   }
 }
@@ -70,11 +74,13 @@ export async function restorePageRevision(
   revisionId: string
 ): Promise<RestoreRevisionResult> {
   try {
-    const res = await fetch(
+    const { response, text } = await requestRaw(
       `/api/pages/${encodeURIComponent(pageId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
       { method: 'POST' }
     )
-    if (!res.ok) return { ok: false, status: res.status, code: await readErrorCode(res) }
+    if (!response.ok) {
+      return { ok: false, status: response.status, code: readErrorCodeFromText(text) }
+    }
     return { ok: true }
   } catch {
     return { ok: false, status: 0, code: null }

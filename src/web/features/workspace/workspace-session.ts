@@ -1,4 +1,5 @@
 import type { Page } from '@rtwiki/shared/contracts/pages'
+import { z } from 'zod'
 import { UI_TEXT } from '../../config/index.js'
 import type { OpenTab } from '../tabs/tabs-model.js'
 
@@ -35,11 +36,30 @@ export interface WorkspaceStorage {
   removeItem(key: string): void
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UuidSchema = z.uuid()
 
-function isUuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID_PATTERN.test(value)
-}
+const WorkspaceSessionSchema = z.object({
+  version: z.literal(WORKSPACE_SESSION_VERSION),
+  openPageIds: z
+    .array(z.unknown())
+    .transform((items) =>
+      items
+        .filter((item): item is string => UuidSchema.safeParse(item).success)
+        .slice(0, MAX_OPEN_PAGE_IDS)
+    )
+    .catch([]),
+  activePageId: z
+    .unknown()
+    .transform((value) => (UuidSchema.safeParse(value).success ? (value as string) : null)),
+  expandedTreeIds: z
+    .array(z.unknown())
+    .transform((items) =>
+      items
+        .filter((item): item is string => UuidSchema.safeParse(item).success)
+        .slice(0, MAX_EXPANDED_IDS)
+    )
+    .catch([])
+})
 
 /**
  * Parses and validates a stored session payload. Returns null for absent,
@@ -54,30 +74,8 @@ export function parseWorkspaceSession(raw: string | null): WorkspaceSessionState
   } catch {
     return null
   }
-  if (json === null || typeof json !== 'object') return null
-  const candidate = json as Record<string, unknown>
-  if (candidate.version !== WORKSPACE_SESSION_VERSION) return null
-
-  const openPageIds = Array.isArray(candidate.openPageIds)
-    ? candidate.openPageIds.filter(isUuid).slice(0, MAX_OPEN_PAGE_IDS)
-    : []
-  const expandedTreeIds = Array.isArray(candidate.expandedTreeIds)
-    ? candidate.expandedTreeIds.filter(isUuid).slice(0, MAX_EXPANDED_IDS)
-    : []
-
-  const activePageId =
-    candidate.activePageId === null || candidate.activePageId === undefined
-      ? null
-      : isUuid(candidate.activePageId)
-        ? candidate.activePageId
-        : null
-
-  return {
-    version: WORKSPACE_SESSION_VERSION,
-    openPageIds,
-    activePageId,
-    expandedTreeIds
-  }
+  const parsed = WorkspaceSessionSchema.safeParse(json)
+  return parsed.success ? parsed.data : null
 }
 
 export function serializeWorkspaceSession(state: WorkspaceSessionState): string {

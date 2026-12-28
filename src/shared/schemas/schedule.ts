@@ -5,7 +5,9 @@ import {
   SCHEDULE_COLORS
 } from '../constants/index.js'
 
-const timeString = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected a time in HH:mm format')
+export const timeString = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected a time in HH:mm format')
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a date in YYYY-MM-DD format')
 
@@ -30,98 +32,82 @@ export const reminderNotificationPrefsSchema = z.object({
   customOffsets: z.array(z.number().int())
 })
 
-/**
- * Shared shape for creating or fully replacing a schedule entry. The UI always
- * sends the complete object, so the same schema serves create and update.
- */
-export const scheduleEntrySchema = z
-  .object({
-    recurrenceKind: z.enum(['weekly', 'oneoff']),
-    title: z.string().min(1, 'Title is required').max(200),
-    weekdays: z.array(z.number().int().min(0).max(6)).nullable().default(null),
-    date: dateString.nullable().default(null),
-    startTime: timeString,
-    endTime: timeString,
-    linkedPageId: z.string().uuid().nullable().default(null),
-    category: z.string().max(80).nullable().default(null),
-    color: colorSchema.nullable().default(null),
-    notes: z.string().nullable().default(null),
-    notifications: periodNotificationPrefsSchema.default(DEFAULT_PERIOD_NOTIFICATIONS)
-  })
-  .superRefine((value, ctx) => {
-    if (value.recurrenceKind === 'weekly') {
-      if (!Array.isArray(value.weekdays) || value.weekdays.length === 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Weekly periods need at least one weekday',
-          path: ['weekdays']
-        })
-      }
-      if (value.date !== null) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Weekly periods must not set a date',
-          path: ['date']
-        })
-      }
-    } else {
-      if (!value.date) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'One-off periods need a date',
-          path: ['date']
-        })
-      }
-      if (value.weekdays !== null && value.weekdays.length > 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'One-off periods must not set weekdays',
-          path: ['weekdays']
-        })
-      }
-    }
-    if (value.startTime >= value.endTime) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'End time must be after start time',
-        path: ['endTime']
-      })
-    }
-  })
-
-export type ScheduleEntryInput = z.infer<typeof scheduleEntrySchema>
-
-export const reminderSchema = z.object({
-  title: z.string().min(1, 'Title is required').max(200),
-  dueDatetime: dateTimeString,
-  linkedPageId: z.string().uuid().nullable().default(null),
-  message: z.string().nullable().default(null),
-  notifications: reminderNotificationPrefsSchema.default(DEFAULT_REMINDER_NOTIFICATIONS)
-})
-
-export type ReminderInput = z.infer<typeof reminderSchema>
-
-export const periodTemplateSchema = z.object({
-  title: z.string().min(1).max(200),
+const basePeriodSchema = z.object({
   recurrenceKind: z.enum(['weekly', 'oneoff']),
+  title: z.string().min(1, 'Title is required').max(200),
   weekdays: z.array(z.number().int().min(0).max(6)).nullable().default(null),
   date: dateString.nullable().default(null),
   startTime: timeString,
   endTime: timeString,
+  linkedPageId: z.uuid().nullable().default(null),
   category: z.string().max(80).nullable().default(null),
   color: colorSchema.nullable().default(null),
   notes: z.string().nullable().default(null),
-  linkedPageId: z.string().uuid().nullable().default(null),
   notifications: periodNotificationPrefsSchema.default(DEFAULT_PERIOD_NOTIFICATIONS)
 })
 
-export const reminderTemplateSchema = z.object({
-  title: z.string().min(1).max(200),
+const baseReminderSchema = z.object({
+  title: z.string().min(1, 'Title is required').max(200),
   dueDatetime: dateTimeString,
-  linkedPageId: z.string().uuid().nullable().default(null),
+  linkedPageId: z.uuid().nullable().default(null),
   message: z.string().nullable().default(null),
   notifications: reminderNotificationPrefsSchema.default(DEFAULT_REMINDER_NOTIFICATIONS)
 })
+
+/**
+ * Shared shape for creating or fully replacing a schedule entry. The UI always
+ * sends the complete object, so the same schema serves create and update.
+ */
+export const scheduleEntrySchema = basePeriodSchema.superRefine((value, ctx) => {
+  if (value.recurrenceKind === 'weekly') {
+    if (!Array.isArray(value.weekdays) || value.weekdays.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Weekly periods need at least one weekday',
+        path: ['weekdays']
+      })
+    }
+    if (value.date !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Weekly periods must not set a date',
+        path: ['date']
+      })
+    }
+  } else {
+    if (!value.date) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'One-off periods need a date',
+        path: ['date']
+      })
+    }
+    if (value.weekdays !== null && value.weekdays.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'One-off periods must not set weekdays',
+        path: ['weekdays']
+      })
+    }
+  }
+  if (value.startTime >= value.endTime) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'End time must be after start time',
+      path: ['endTime']
+    })
+  }
+})
+
+export type ScheduleEntryInput = z.infer<typeof scheduleEntrySchema>
+
+export const reminderSchema = baseReminderSchema
+
+export type ReminderInput = z.infer<typeof reminderSchema>
+
+export const periodTemplateSchema = basePeriodSchema
+
+export const reminderTemplateSchema = baseReminderSchema
 
 export const schedulePresetDataSchema = z.object({
   periods: z.array(periodTemplateSchema),
