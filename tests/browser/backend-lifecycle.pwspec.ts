@@ -11,7 +11,14 @@ test('native mode disables build-update polling on focus', async ({ page }) => {
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>
     w.isTauri = true
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: () => {}
+    }
     w.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: 'main' },
+        currentWebview: { label: 'main' }
+      },
       invoke: async (cmd: string) => {
         if (cmd === 'get_backend_lifecycle') {
           return {
@@ -27,7 +34,8 @@ test('native mode disables build-update polling on focus', async ({ page }) => {
         }
         return null
       },
-      transformCallback: () => 0
+      transformCallback: () => 0,
+      unregisterCallback: () => {}
     }
   })
 
@@ -159,4 +167,150 @@ test('bundled recovery shell consumes backend:lifecycle and uses a fresh deadlin
     ).__TEST_SHELL__.getQuitClicks()
   )
   expect(quitClicks).toBe(1)
+})
+
+test('recovery shell still reads backend lifecycle when restore IPC fails, avoids false stopped state, and reconciles fresh restore status', async ({
+  page
+}) => {
+  await page.route('http://tauri.localhost/index.html', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: RECOVERY_SHELL_HTML
+    })
+  })
+
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>
+    const listeners: Record<string, Array<() => void>> = {}
+    let restoreMode: 'fail' | 'unavailable' | 'succeeded' = 'fail'
+    let lifecycleMode: 'fail' | 'unsettled-failed' | 'stopped' = 'fail'
+    let lifecycleReads = 0
+
+    w.__TEST_SHELL__ = {
+      setRestoreMode: (m: typeof restoreMode) => {
+        restoreMode = m
+      },
+      setLifecycleMode: (m: typeof lifecycleMode) => {
+        lifecycleMode = m
+      },
+      emitLifecycle: () => {
+        for (const fn of listeners['backend:lifecycle'] || []) fn()
+      },
+      getLifecycleReads: () => lifecycleReads
+    }
+
+    w.__TAURI__ = {
+      core: {
+        invoke: async (cmd: string) => {
+          if (cmd === 'get_startup_recovery_status') return null
+          if (cmd === 'get_restore_status') {
+            if (restoreMode === 'fail') throw new Error('restore IPC failed')
+            if (restoreMode === 'unavailable') {
+              return { kind: 'unavailable', detail: 'Restore journal temporarily busy.' }
+            }
+            return {
+              kind: 'found',
+              operation: {
+                operationId: 'op-99',
+                state: 'succeeded',
+                stage: 'succeeded',
+                workerState: 'closed',
+                detail: 'Restore completed cleanly.'
+              }
+            }
+          }
+          if (cmd === 'get_backend_lifecycle') {
+            lifecycleReads += 1
+            if (lifecycleMode === 'fail') throw new Error('lifecycle IPC failed')
+            if (lifecycleMode === 'unsettled-failed') {
+              return {
+                transitionId: 4,
+                state: 'failed',
+                initiatingCause: 'restore',
+                effectiveAction: 'stop-server',
+                fatal: false,
+                serverAvailable: true,
+                resourcesSettled: false,
+                message: 'Unsettled lifecycle failure',
+                failureReason: 'Unsettled lifecycle failure',
+                at: '2026-12-28T12:00:05.000Z'
+              }
+            }
+            return {
+              transitionId: 2,
+              state: 'stopped',
+              initiatingCause: 'restore',
+              effectiveAction: 'stop-server',
+              fatal: false,
+              serverAvailable: false,
+              resourcesSettled: true,
+              message: 'Backend stopped for restore.',
+              at: '2026-12-28T12:00:02.000Z'
+            }
+          }
+          return null
+        }
+      },
+      event: {
+        listen: async (name: string, cb: () => void) => {
+          listeners[name] = listeners[name] || []
+          listeners[name].push(cb)
+          return () => {}
+        }
+      }
+    }
+  })
+
+  await page.goto('http://tauri.localhost/index.html')
+
+  // 1. Both restore and lifecycle IPC failed: must NOT falsely claim "RTWiki has stopped".
+  await expect(page.locator('#title')).toHaveText('Unable to confirm RTWiki status')
+  await expect(page.getByRole('button', { name: 'Retry status check' })).toBeVisible()
+  const readsAfterFailure = await page.evaluate(() =>
+    (
+      window as unknown as { __TEST_SHELL__: { getLifecycleReads: () => number } }
+    ).__TEST_SHELL__.getLifecycleReads()
+  )
+  expect(readsAfterFailure).toBeGreaterThanOrEqual(1)
+
+  // 2. Restore IPC still fails, lifecycle succeeds with stopped: lifecycle read still executes and renders.
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_SHELL__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_SHELL__
+    api.setLifecycleMode('stopped')
+  })
+  await page.getByRole('button', { name: 'Retry status check' }).click()
+  await expect(page.locator('#title')).toHaveText('RTWiki has stopped')
+
+  // 3. Transient "unavailable" restore panel does NOT latch permanently: fresh reconcile updates to "Restore succeeded".
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_SHELL__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_SHELL__
+    api.setRestoreMode('unavailable')
+    api.emitLifecycle()
+  })
+  await expect(page.locator('#title')).toHaveText('Restore status unavailable')
+
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_SHELL__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_SHELL__
+    api.setRestoreMode('succeeded')
+    api.emitLifecycle()
+  })
+  await expect(page.locator('#title')).toHaveText('Restore succeeded')
+
+  // 4. Unsettled non-fatal lifecycle failure takes priority over the restore panel (aligned with React overlay).
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_SHELL__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_SHELL__
+    api.setLifecycleMode('unsettled-failed')
+    api.emitLifecycle()
+  })
+  await expect(page.locator('#title')).toHaveText('RTWiki stopped with an error')
+  await expect(page.locator('#detail')).toContainText('Unsettled lifecycle failure')
 })

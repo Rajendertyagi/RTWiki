@@ -175,3 +175,157 @@ fn snapshot_serializes_with_expected_camel_and_kebab_case_contract() {
   assert!(value.get("failureReason").is_none());
   assert!(value["at"].is_string());
 }
+
+#[test]
+fn finished_projection_preserves_escalated_intent_action_over_completed_stop_server() {
+  let intent = ShutdownIntent::new();
+  let stop_snap = intent.request_with_cause(ShutdownAction::StopServer, LifecycleCause::UserStop);
+  let escalated_quit = intent.request_with_cause(ShutdownAction::Quit, LifecycleCause::Exit);
+
+  let projected = project_coordinator_state(
+    &ShutdownState::Finished(ShutdownOutcome {
+      action: ShutdownAction::StopServer,
+      exit_class: ShutdownExitClass::Clean,
+      handled_sequence: stop_snap.sequence,
+      exit_code: 0,
+      full_save_ok: Some(true),
+      detail: None,
+    }),
+    &escalated_quit,
+    false,
+    false,
+    None,
+  );
+  assert_eq!(projected.state, BackendLifecycleState::Stopped);
+  assert_eq!(projected.initiating_cause, Some(LifecycleCause::UserStop));
+  assert_eq!(projected.effective_action, Some(ShutdownAction::Quit));
+  assert!(!projected.fatal);
+
+  let escalated_restart = intent.request_with_cause(ShutdownAction::Restart, LifecycleCause::Exit);
+  let projected_restart = project_coordinator_state(
+    &ShutdownState::Finished(ShutdownOutcome {
+      action: ShutdownAction::StopServer,
+      exit_class: ShutdownExitClass::Clean,
+      handled_sequence: stop_snap.sequence,
+      exit_code: 0,
+      full_save_ok: Some(true),
+      detail: None,
+    }),
+    &escalated_restart,
+    false,
+    false,
+    Some("startup failed"),
+  );
+  assert_eq!(projected_restart.state, BackendLifecycleState::Failed);
+  assert_eq!(
+    projected_restart.effective_action,
+    Some(ShutdownAction::Restart)
+  );
+  assert!(projected_restart.fatal);
+}
+
+#[test]
+fn shell_failure_is_not_overwritten_by_subsequent_coordinator_projection_in_same_generation() {
+  let pub_state = BackendLifecycle::new();
+  let gen = pub_state.advance_generation();
+
+  let failed = pub_state
+    .publish_shell_failure(
+      LifecycleCause::Crash,
+      "Shutdown did not settle cleanly".to_string(),
+      true,
+      |_| LifecycleUpdate {
+        state: BackendLifecycleState::Failed,
+        initiating_cause: Some(LifecycleCause::Crash),
+        effective_action: Some(ShutdownAction::Quit),
+        fatal: true,
+        server_available: false,
+        resources_settled: false,
+        message: Some("Shutdown did not settle cleanly".to_string()),
+        failure_reason: Some("Shutdown did not settle cleanly".to_string()),
+      },
+    )
+    .expect("shell failure must publish");
+  assert_eq!(failed.state, BackendLifecycleState::Failed);
+  assert!(failed.fatal);
+
+  // Subsequent coordinator projection in the same generation must keep Failed + fatal
+  // while still allowing live action/settlement fields to update.
+  let updated = pub_state
+    .publish_for_generation(gen, |_| LifecycleUpdate {
+      state: BackendLifecycleState::Stopped,
+      initiating_cause: Some(LifecycleCause::UserStop),
+      effective_action: Some(ShutdownAction::Restart),
+      fatal: false,
+      server_available: false,
+      resources_settled: true,
+      message: None,
+      failure_reason: None,
+    })
+    .expect("live action/settlement change must still publish");
+  assert_eq!(updated.state, BackendLifecycleState::Failed);
+  assert!(updated.fatal);
+  assert_eq!(updated.effective_action, Some(ShutdownAction::Restart));
+  assert!(updated.resources_settled);
+  assert_eq!(
+    updated.failure_reason.as_deref(),
+    Some("Shutdown did not settle cleanly")
+  );
+
+  // Advancing generation clears the prior generation's shell failure.
+  let next_gen = pub_state.advance_generation();
+  let clean = pub_state
+    .publish_for_generation(next_gen, |_| LifecycleUpdate {
+      state: BackendLifecycleState::Running,
+      initiating_cause: None,
+      effective_action: None,
+      fatal: false,
+      server_available: true,
+      resources_settled: false,
+      message: None,
+      failure_reason: None,
+    })
+    .expect("new generation must publish clean Running state");
+  assert_eq!(clean.state, BackendLifecycleState::Running);
+  assert!(!clean.fatal);
+  assert!(clean.failure_reason.is_none());
+}
+
+#[tokio::test]
+async fn advance_generation_wakes_and_retires_generation_watchers() {
+  use std::sync::Arc;
+  use std::time::Duration;
+
+  let pub_state = Arc::new(BackendLifecycle::new());
+  let gen1 = pub_state.advance_generation();
+  let owned_sentinel = Arc::new(());
+  let weak_sentinel = Arc::downgrade(&owned_sentinel);
+
+  let mut gen_rx = pub_state.subscribe_generation();
+  let watcher = tokio::spawn(async move {
+    let _held = owned_sentinel;
+    loop {
+      if *gen_rx.borrow_and_update() != gen1 {
+        break;
+      }
+      if gen_rx.changed().await.is_err() {
+        break;
+      }
+    }
+  });
+
+  tokio::task::yield_now().await;
+  assert!(weak_sentinel.upgrade().is_some());
+
+  let gen2 = pub_state.advance_generation();
+  assert!(gen2 > gen1);
+
+  tokio::time::timeout(Duration::from_secs(2), watcher)
+    .await
+    .expect("retired watcher must terminate promptly")
+    .expect("watcher task must not panic");
+  assert!(
+    weak_sentinel.upgrade().is_none(),
+    "retired watcher must drop owned references"
+  );
+}

@@ -2,7 +2,6 @@ import { Button, Group, Modal, Stack, Text } from '@mantine/core'
 import type { BackendLifecycleSnapshot } from '@rtwiki/shared/schemas/backend-lifecycle.js'
 import { useState } from 'react'
 import { useBackendLifecycle } from '../hooks/use-backend-lifecycle.js'
-
 export interface BackendLifecycleOverlayVisibilityOptions {
   hasRestoreBanner: boolean
   hasStopScreen: boolean
@@ -24,13 +23,24 @@ export function canDismissBackendLifecycleOverlay(snapshot: BackendLifecycleSnap
 }
 
 /**
+ * Failure-priority predicate aligned with the bundled recovery shell:
+ * fatal snapshots and unsettled failures always take priority over restore
+ * banners and Stop Server screens.
+ */
+export function isHighPriorityLifecycleFailure(snapshot: BackendLifecycleSnapshot): boolean {
+  return snapshot.fatal || (snapshot.state === 'failed' && !snapshot.resourcesSettled)
+}
+
+/**
  * Pure visibility policy for the React backend lifecycle overlay.
  *
  * - Never shown for `starting` or `running`.
- * - Suppressed during restore only when `RestoreStatusBanner` is actually
- *   visible (`hasRestoreBanner === true`).
- * - Suppressed on the dedicated Stop Server success screen unless the backend
- *   escalated to `quit`/`restart` or entered `failed`.
+ * - Never suppressed for fatal or failed lifecycle states.
+ * - Suppressed during non-fatal restore lifecycle transitions only when
+ *   `RestoreStatusBanner` is actually visible (`hasRestoreBanner === true`).
+ * - Suppressed on the dedicated Stop Server success screen only when the
+ *   backend cleanly stopped via `user-stop` + `stop-server` with settled
+ *   resources and non-fatal status.
  */
 export function shouldShowBackendLifecycleOverlay(
   snapshot: BackendLifecycleSnapshot | null,
@@ -38,11 +48,21 @@ export function shouldShowBackendLifecycleOverlay(
 ): boolean {
   if (!snapshot) return false
   if (snapshot.state === 'starting' || snapshot.state === 'running') return false
-  if (snapshot.initiatingCause === 'restore' && options.hasRestoreBanner) return false
   if (
+    snapshot.initiatingCause === 'restore' &&
+    options.hasRestoreBanner &&
+    !snapshot.fatal &&
+    snapshot.state !== 'failed'
+  ) {
+    return false
+  }
+  if (
+    options.hasStopScreen &&
     snapshot.state === 'stopped' &&
     snapshot.effectiveAction === 'stop-server' &&
-    options.hasStopScreen
+    snapshot.initiatingCause === 'user-stop' &&
+    !snapshot.fatal &&
+    snapshot.resourcesSettled
   ) {
     return false
   }
@@ -149,15 +169,17 @@ export function BackendLifecycleOverlay({
   const liveSnapshot = useBackendLifecycle()
   const snapshot = snapshotOverride !== undefined ? snapshotOverride : liveSnapshot
   const [dismissedTransitionId, setDismissedTransitionId] = useState<number | null>(null)
-  const [quitting, setQuitting] = useState(false)
+  const [quittingTransitionId, setQuittingTransitionId] = useState<number | null>(null)
   const [quitError, setQuitError] = useState<string | null>(null)
+  const quitting =
+    quittingTransitionId !== null &&
+    (snapshot?.state !== 'failed' || snapshot.transitionId === quittingTransitionId)
 
   const visible = shouldShowBackendLifecycleOverlay(snapshot, {
     hasRestoreBanner,
     hasStopScreen,
     dismissedTransitionId
   })
-
   if (!visible || !snapshot) return null
 
   const dismissible = canDismissBackendLifecycleOverlay(snapshot)
@@ -169,11 +191,11 @@ export function BackendLifecycleOverlay({
   }
 
   const handleQuit = (): void => {
-    setQuitting(true)
+    setQuittingTransitionId(snapshot.transitionId)
     setQuitError(null)
     const run = onQuitOverride ?? quitDesktop
     void run().catch(() => {
-      setQuitting(false)
+      setQuittingTransitionId(null)
       setQuitError('Could not quit RTWiki. Please close the window manually.')
     })
   }

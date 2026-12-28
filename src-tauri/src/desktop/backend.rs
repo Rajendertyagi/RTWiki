@@ -1,6 +1,7 @@
 use super::backend_lifecycle::on_entry_published;
 use super::health::{base_url, health_ok};
-use super::lifecycle::{quit_app, request_fatal_exit};
+use super::lifecycle::{quit_app, request_fatal_exit_with_cause};
+use crate::core::shutdown_intent::LifecycleCause;
 use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{refresh_close_behavior_from, resolve_close_behavior, reveal_main_window};
@@ -349,7 +350,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
       if should_enter_startup_recovery(browser_mode, has_payload) {
         true
       } else {
-        request_fatal_exit(&app, message);
+        request_fatal_exit_with_cause(&app, LifecycleCause::Startup, message);
         return;
       }
     }
@@ -387,7 +388,7 @@ pub(crate) fn navigate_and_reveal(app: AppHandle, browser_mode: bool, no_open: b
             slot.take().map(|payload| payload.detail)
           })
           .unwrap_or(reason);
-        request_fatal_exit(&ui_app, detail);
+        request_fatal_exit_with_cause(&ui_app, LifecycleCause::Startup, detail);
       }
     };
     let Some(window) = ui_app.get_webview_window("main") else {

@@ -8,6 +8,7 @@ import { isNativeMode } from '../services/native-bridge.js'
 
 export const BACKEND_LIFECYCLE_EVENT = 'backend:lifecycle'
 export const BACKEND_LIFECYCLE_IPC_TIMEOUT_MS = 5_000
+export const BACKEND_LIFECYCLE_RETRY_DELAYS_MS = [500, 1_500, 4_000] as const
 
 export interface BackendLifecycleAdapter {
   isNative: () => boolean
@@ -15,6 +16,7 @@ export interface BackendLifecycleAdapter {
   listen: (event: string, handler: () => void) => Promise<() => void>
   timer: TimerAdapter
   timeoutMs: number
+  retryDelaysMs?: readonly number[]
 }
 
 const defaultTimer: TimerAdapter = {
@@ -33,7 +35,8 @@ const defaultAdapter: BackendLifecycleAdapter = {
     return await listen(event, () => handler())
   },
   timer: defaultTimer,
-  timeoutMs: BACKEND_LIFECYCLE_IPC_TIMEOUT_MS
+  timeoutMs: BACKEND_LIFECYCLE_IPC_TIMEOUT_MS,
+  retryDelaysMs: BACKEND_LIFECYCLE_RETRY_DELAYS_MS
 }
 
 let activeAdapter: BackendLifecycleAdapter = defaultAdapter
@@ -54,6 +57,9 @@ export function resetBackendLifecycleAdapterForTests(): void {
  * latest validated snapshot via bounded `get_backend_lifecycle` IPC with
  * `inFlight` + `dirty` trailing reconciliation and monotonic `transitionId`
  * ordering so out-of-order or stale IPC responses can never regress UI state.
+ * Transient listener-registration or initial IPC failures recover via bounded
+ * backoff and user-return (`focus` / `visibilitychange`) reconciliation without
+ * continuous background polling.
  */
 export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
   const [snapshot, setSnapshot] = useState<BackendLifecycleSnapshot | null>(null)
@@ -62,11 +68,38 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
     const adapter = activeAdapter
     if (!adapter.isNative()) return
 
+    const retryDelays = adapter.retryDelaysMs ?? BACKEND_LIFECYCLE_RETRY_DELAYS_MS
     let disposed = false
     let unlisten: (() => void) | null = null
+    let listenInFlight = false
     let inFlight = false
     let dirty = false
     let lastAppliedId = -1
+    let retryIndex = 0
+    let retryTimer: ReturnType<TimerAdapter['setTimeout']> | null = null
+
+    const clearRetryTimer = (): void => {
+      if (retryTimer !== null) {
+        adapter.timer.clearTimeout(retryTimer)
+        retryTimer = null
+      }
+    }
+
+    const isDegraded = (): boolean => unlisten === null || lastAppliedId < 0
+
+    const scheduleBoundedRetry = (): void => {
+      if (disposed || retryTimer !== null || !isDegraded() || retryIndex >= retryDelays.length) {
+        return
+      }
+      const delay = retryDelays[retryIndex]
+      retryIndex += 1
+      retryTimer = adapter.timer.setTimeout(() => {
+        retryTimer = null
+        if (disposed) return
+        if (!unlisten) attachListener()
+        if (lastAppliedId < 0) void reconcile()
+      }, delay)
+    }
 
     const reconcile = async (): Promise<void> => {
       if (disposed) return
@@ -87,8 +120,16 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
           lastAppliedId = parsed.transitionId
           setSnapshot(parsed)
         }
+        if (!isDegraded()) {
+          retryIndex = 0
+          clearRetryTimer()
+        } else if (lastAppliedId < 0) {
+          scheduleBoundedRetry()
+        }
       } catch {
-        // Bounded IPC timeout or transient bridge error; next event reconciles.
+        if (!disposed && lastAppliedId < 0) {
+          scheduleBoundedRetry()
+        }
       } finally {
         inFlight = false
         if (!disposed && dirty) {
@@ -98,27 +139,72 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
       }
     }
 
-    void reconcile()
+    const attachListener = (): void => {
+      if (disposed || unlisten || listenInFlight) return
+      listenInFlight = true
+      void adapter
+        .listen(BACKEND_LIFECYCLE_EVENT, () => {
+          if (!disposed) void reconcile()
+        })
+        .then((fn) => {
+          listenInFlight = false
+          if (disposed) {
+            try {
+              fn()
+            } catch {
+              // Ignore unlisten errors on disposed hook.
+            }
+            return
+          }
+          unlisten = fn
+          if (!isDegraded()) {
+            retryIndex = 0
+            clearRetryTimer()
+          }
+          // Catch any transition published between initial read and listen attach.
+          void reconcile()
+        })
+        .catch(() => {
+          listenInFlight = false
+          if (!disposed) {
+            scheduleBoundedRetry()
+          }
+        })
+    }
 
-    void adapter
-      .listen(BACKEND_LIFECYCLE_EVENT, () => {
-        if (!disposed) void reconcile()
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn()
-          return
-        }
-        unlisten = fn
-        // Catch any transition published between initial read and listen attach.
-        void reconcile()
-      })
-      .catch(() => {
-        // Ignore listener registration failure; initial read already ran.
-      })
+    const recoverOnUserReturn = (): void => {
+      if (disposed || !isDegraded()) return
+      retryIndex = 0
+      clearRetryTimer()
+      if (!unlisten) attachListener()
+      void reconcile()
+    }
+
+    const onVisibilityChange = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        recoverOnUserReturn()
+      }
+    }
+
+    void reconcile()
+    attachListener()
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', recoverOnUserReturn)
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
 
     return () => {
       disposed = true
+      clearRetryTimer()
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', recoverOnUserReturn)
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
       if (unlisten) {
         try {
           unlisten()

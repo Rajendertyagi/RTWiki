@@ -30,7 +30,8 @@
       .panel p { margin: 8px 0; white-space: pre-wrap; }
       .meta { margin-top: 12px; font-size: 12px; color: #a7abb3; }
       .meta div { margin-top: 4px; }
-      .actions { margin-top: 16px; }
+      .actions { margin-top: 16px; display: flex; gap: 8px; flex-wrap: wrap; }
+      .error-note { margin-top: 10px; font-size: 12px; color: #ff8787; display: none; }
       button {
         appearance: none;
         border: 1px solid #5b6475;
@@ -42,7 +43,8 @@
         cursor: pointer;
       }
       button:hover { background: #353a44; }
-      #loading.hidden { display: none; }
+      button:disabled { opacity: 0.6; cursor: default; }
+      #loading.hidden, #retry.hidden { display: none; }
     </style>
   </head>
   <body>
@@ -56,7 +58,9 @@
         <p id="detail"></p>
         <p id="guidance"></p>
         <div id="meta" class="meta"></div>
+        <div id="quit-error" class="error-note" role="alert"></div>
         <div class="actions">
+          <button id="retry" type="button" class="hidden">Retry status check</button>
           <button id="quit" type="button">Quit RTWiki</button>
         </div>
       </div>
@@ -69,6 +73,8 @@
         const detail = document.getElementById('detail');
         const guidance = document.getElementById('guidance');
         const meta = document.getElementById('meta');
+        const quitError = document.getElementById('quit-error');
+        const retry = document.getElementById('retry');
         const quit = document.getElementById('quit');
 
         function invoke(cmd, args) {
@@ -89,7 +95,7 @@
           meta.appendChild(row);
         }
 
-        function showPanel(titleText, detailText, guidanceText, fields) {
+        function showPanel(titleText, detailText, guidanceText, fields, options) {
           loading.classList.add('hidden');
           panel.style.display = 'block';
           title.textContent = titleText;
@@ -98,6 +104,11 @@
           meta.textContent = '';
           for (const field of fields || []) {
             addMeta(field[0], field[1]);
+          }
+          if (options?.showRetry) {
+            retry.classList.remove('hidden');
+          } else {
+            retry.classList.add('hidden');
           }
           invoke('app_ready').catch(() => {});
         }
@@ -118,7 +129,21 @@
         }
 
         quit.addEventListener('click', () => {
-          invoke('quit_application').catch(() => {});
+          quit.disabled = true;
+          quitError.style.display = 'none';
+          quitError.textContent = '';
+          invoke('quit_application')
+            .then(() => {
+              // Fire-and-forget IPC: re-enable shortly in case exit is halted by unsettled resources.
+              setTimeout(() => {
+                quit.disabled = false;
+              }, 1000);
+            })
+            .catch(() => {
+              quit.disabled = false;
+              quitError.textContent = 'Could not quit RTWiki. Please close the window manually.';
+              quitError.style.display = 'block';
+            });
         });
 
         // Initial hidden boot loads `http://tauri.localhost/` as a pure FOUC
@@ -150,29 +175,39 @@
           });
         }
 
-        function nowMs() {
-          return typeof window.performance?.now === 'function'
-            ? window.performance.now()
-            : Date.now();
-        }
-
-        function remainingMs(deadline) {
-          return Math.max(0, deadline - nowMs());
-        }
-
         function listenEvent(name, handler) {
           const tauri = window.__TAURI__;
           if (typeof tauri?.event?.listen !== 'function') {
-            return Promise.resolve(() => {});
+            return Promise.reject(new Error('Tauri event API unavailable'));
           }
           return tauri.event.listen(name, handler);
         }
 
         const IPC_TIMEOUT_MS = 5000;
+        const RETRY_DELAYS_MS = [500, 1500, 4000];
+        let lastLifecycle = null;
         let lastLifecycleId = -1;
-        let hasPriorityPanel = false;
         let reconcileInFlight = false;
         let reconcileDirty = false;
+        let listenerAttached = false;
+        let listenerInFlight = false;
+        let retryIndex = 0;
+        let retryTimer = null;
+
+        function isValidLifecycleSnapshot(snap) {
+          return (
+            Boolean(snap) &&
+            typeof snap === 'object' &&
+            typeof snap.transitionId === 'number' &&
+            typeof snap.state === 'string'
+          );
+        }
+
+        // Aligned with React BackendLifecycleOverlay: fatal snapshots and
+        // unsettled failures always take priority over startup/restore panels.
+        function isHighPriorityLifecycleFailure(snap) {
+          return Boolean(snap) && (snap.fatal === true || (snap.state === 'failed' && snap.resourcesSettled === false));
+        }
 
         function lifecycleCopy(snap) {
           if (snap.state === 'stopping') {
@@ -206,6 +241,13 @@
               'If RTWiki does not reopen shortly, quit and launch it again.'
             ];
           }
+          if (snap.fatal === true) {
+            return [
+              'RTWiki stopped with an error',
+              snap.failureReason || snap.message || 'The local RTWiki server exited with an error.',
+              'Quit RTWiki before opening it again.'
+            ];
+          }
           return [
             'RTWiki has stopped',
             snap.message || 'The RTWiki server is no longer running.',
@@ -214,11 +256,7 @@
         }
 
         function renderLifecycleSnapshot(snap) {
-          if (!snap || typeof snap !== 'object') return false;
-          if (typeof snap.transitionId !== 'number' || snap.transitionId <= lastLifecycleId) {
-            return false;
-          }
-          lastLifecycleId = snap.transitionId;
+          if (!isValidLifecycleSnapshot(snap)) return false;
           if (snap.state === 'starting' || snap.state === 'running') {
             return false;
           }
@@ -230,98 +268,138 @@
           return true;
         }
 
-        function renderDefaultStopped() {
+        function renderStartupRecovery(startup) {
+          if (!startup || typeof startup !== 'object') return false;
           showPanel(
-            'RTWiki has stopped',
-            'The RTWiki server is no longer running.',
-            'Quit RTWiki before opening it again.',
-            []
+            kindLabel(startup.kind),
+            startup.detail || 'RTWiki could not start safely.',
+            'Quit RTWiki and follow the recovery guidance before opening it again.',
+            [
+              ['Data folder', startup.dataDir],
+              ['Preserved file', startup.preservedFilename]
+            ]
+          );
+          return true;
+        }
+
+        function renderRestoreStatus(status) {
+          if (!status || typeof status !== 'object') return false;
+          if (status.kind === 'found' && status.operation) {
+            const op = status.operation;
+            const state = op.state || 'unknown';
+            if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
+              showPanel(
+                `Restore ${state.replace('_', ' ')}`,
+                op.detail ||
+                  `Restore operation ${op.operationId} finished with state: ${state}.`,
+                'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
+                [
+                  ['Operation', op.operationId],
+                  ['Stage', op.stage],
+                  ['Worker state', op.workerState]
+                ]
+              );
+              return true;
+            }
+          } else if (status.kind === 'unavailable') {
+            showPanel(
+              'Restore status unavailable',
+              status.detail || 'RTWiki could not read restore status.',
+              'Retry the status check or quit RTWiki before opening it again.',
+              [],
+              { showRetry: true }
+            );
+            return true;
+          }
+          return false;
+        }
+
+        function renderIpcUnavailable() {
+          showPanel(
+            'Unable to confirm RTWiki status',
+            'RTWiki could not read the local backend status right now.',
+            'Retry the status check or quit RTWiki before opening it again.',
+            [],
+            { showRetry: true }
           );
         }
 
-        // Each reconciliation allocates a fresh bounded IPC deadline rather than
-        // reusing the expired initial startup deadline.
+        function clearRetryTimer() {
+          if (retryTimer !== null) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+          }
+        }
+
+        function isDegraded() {
+          return !listenerAttached || lastLifecycle === null;
+        }
+
+        function scheduleBoundedRetry() {
+          if (retryTimer !== null || !isDegraded() || retryIndex >= RETRY_DELAYS_MS.length) {
+            return;
+          }
+          const delay = RETRY_DELAYS_MS[retryIndex];
+          retryIndex += 1;
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!listenerAttached) attachListener();
+            if (lastLifecycle === null) void reconcileRecoveryShell();
+          }, delay);
+        }
+
+        // Each reconciliation allocates fresh bounded per-call IPC deadlines and
+        // evaluates startup recovery, restore status, and authoritative lifecycle
+        // independently so a restore/startup IPC error never blocks lifecycle reads.
         function reconcileRecoveryShell() {
           if (reconcileInFlight) {
             reconcileDirty = true;
             return Promise.resolve();
           }
           reconcileInFlight = true;
-          const deadline = nowMs() + IPC_TIMEOUT_MS;
 
-          const initialChain = hasPriorityPanel
-            ? Promise.resolve(null)
-            : withTimeout(invoke('get_startup_recovery_status'), remainingMs(deadline))
-                .then((startup) => {
-                  if (startup && typeof startup === 'object') {
-                    hasPriorityPanel = true;
-                    showPanel(
-                      kindLabel(startup.kind),
-                      startup.detail || 'RTWiki could not start safely.',
-                      'Quit RTWiki and follow the recovery guidance before opening it again.',
-                      [
-                        ['Data folder', startup.dataDir],
-                        ['Preserved file', startup.preservedFilename]
-                      ]
-                    );
-                    return null;
-                  }
-                  return withTimeout(
-                    invoke('get_restore_status', { operationId: null }),
-                    remainingMs(deadline)
-                  );
-                })
-                .then((status) => {
-                  if (hasPriorityPanel) return null;
-                  if (status && typeof status === 'object') {
-                    if (status.kind === 'found' && status.operation) {
-                      const op = status.operation;
-                      const state = op.state || 'unknown';
-                      if (state === 'succeeded' || state === 'failed' || state === 'needs_recovery') {
-                        hasPriorityPanel = true;
-                        showPanel(
-                          `Restore ${state.replace('_', ' ')}`,
-                          op.detail ||
-                            `Restore operation ${op.operationId} finished with state: ${state}.`,
-                          'Quit RTWiki before opening it again. If recovery is required, restore a known-good backup.',
-                          [
-                            ['Operation', op.operationId],
-                            ['Stage', op.stage],
-                            ['Worker state', op.workerState]
-                          ]
-                        );
-                        return null;
-                      }
-                    } else if (status.kind === 'unavailable') {
-                      hasPriorityPanel = true;
-                      showPanel(
-                        'Restore status unavailable',
-                        status.detail || 'RTWiki stopped and restore status is unavailable.',
-                        'Quit RTWiki before opening it again.',
-                        []
-                      );
-                      return null;
-                    }
-                  }
-                  return null;
-                });
+          return Promise.allSettled([
+            withTimeout(invoke('get_startup_recovery_status'), IPC_TIMEOUT_MS),
+            withTimeout(invoke('get_restore_status', { operationId: null }), IPC_TIMEOUT_MS),
+            withTimeout(invoke('get_backend_lifecycle'), IPC_TIMEOUT_MS)
+          ])
+            .then(([startupRes, restoreRes, lifecycleRes]) => {
+              const startup = startupRes.status === 'fulfilled' ? startupRes.value : null;
+              const restore = restoreRes.status === 'fulfilled' ? restoreRes.value : null;
+              const rawLifecycle =
+                lifecycleRes.status === 'fulfilled' ? lifecycleRes.value : null;
 
-          return initialChain
-            .then(() => withTimeout(invoke('get_backend_lifecycle'), remainingMs(deadline)))
-            .then((lifecycle) => {
-              const isFatalFailure =
-                lifecycle &&
-                typeof lifecycle === 'object' &&
-                lifecycle.state === 'failed' &&
-                lifecycle.fatal === true;
-              if (hasPriorityPanel && !isFatalFailure) return;
-              if (!renderLifecycleSnapshot(lifecycle) && panel.style.display !== 'block') {
-                renderDefaultStopped();
+              if (
+                isValidLifecycleSnapshot(rawLifecycle) &&
+                rawLifecycle.transitionId > lastLifecycleId
+              ) {
+                lastLifecycleId = rawLifecycle.transitionId;
+                lastLifecycle = rawLifecycle;
               }
-            })
-            .catch(() => {
-              if (!hasPriorityPanel && panel.style.display !== 'block') {
-                renderDefaultStopped();
+
+              const effectiveLifecycle = lastLifecycle;
+              if (!isDegraded()) {
+                retryIndex = 0;
+                clearRetryTimer();
+              } else if (lifecycleRes.status === 'rejected' && lastLifecycle === null) {
+                scheduleBoundedRetry();
+              }
+
+              if (isHighPriorityLifecycleFailure(effectiveLifecycle)) {
+                renderLifecycleSnapshot(effectiveLifecycle);
+                return;
+              }
+              if (renderStartupRecovery(startup)) {
+                return;
+              }
+              if (renderRestoreStatus(restore)) {
+                return;
+              }
+              if (renderLifecycleSnapshot(effectiveLifecycle)) {
+                return;
+              }
+              if (panel.style.display !== 'block' || lifecycleRes.status === 'rejected') {
+                renderIpcUnavailable();
               }
             })
             .finally(() => {
@@ -333,11 +411,52 @@
             });
         }
 
-        void reconcileRecoveryShell();
+        function attachListener() {
+          if (listenerAttached || listenerInFlight) return;
+          listenerInFlight = true;
+          listenEvent('backend:lifecycle', () => {
+            void reconcileRecoveryShell();
+          })
+            .then(() => {
+              listenerInFlight = false;
+              listenerAttached = true;
+              if (!isDegraded()) {
+                retryIndex = 0;
+                clearRetryTimer();
+              }
+              // Post-registration reconciliation closes the event-attach race.
+              void reconcileRecoveryShell();
+            })
+            .catch(() => {
+              listenerInFlight = false;
+              scheduleBoundedRetry();
+            });
+        }
 
-        listenEvent('backend:lifecycle', () => {
+        retry.addEventListener('click', () => {
+          retryIndex = 0;
+          clearRetryTimer();
+          if (!listenerAttached) attachListener();
           void reconcileRecoveryShell();
-        }).catch(() => {});
+        });
+
+        function recoverOnUserReturn() {
+          if (!isDegraded()) return;
+          retryIndex = 0;
+          clearRetryTimer();
+          if (!listenerAttached) attachListener();
+          void reconcileRecoveryShell();
+        }
+
+        window.addEventListener('focus', recoverOnUserReturn);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            recoverOnUserReturn();
+          }
+        });
+
+        void reconcileRecoveryShell();
+        attachListener();
       })();
     </script>
   </body>

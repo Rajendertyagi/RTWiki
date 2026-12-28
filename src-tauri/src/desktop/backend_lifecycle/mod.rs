@@ -74,16 +74,43 @@ impl LifecycleUpdate {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShellFailure {
+  fallback_cause: LifecycleCause,
+  message: String,
+  fatal: bool,
+}
+
+fn apply_shell_failure(
+  update: &mut LifecycleUpdate,
+  current: &BackendLifecycleSnapshot,
+  shell_failure: &ShellFailure,
+) {
+  update.state = BackendLifecycleState::Failed;
+  update.initiating_cause = update
+    .initiating_cause
+    .or(current.initiating_cause)
+    .or(Some(shell_failure.fallback_cause));
+  update.fatal = update.fatal || shell_failure.fatal;
+  if update.message.is_none() {
+    update.message = Some(shell_failure.message.clone());
+  }
+  if update.failure_reason.is_none() {
+    update.failure_reason = Some(shell_failure.message.clone());
+  }
+}
+
 struct PublisherState {
   generation: u64,
   transition_id: u64,
-  current: BackendLifecycleSnapshot,
+  shell_failure: Option<ShellFailure>,
 }
 
 /// Process-owned single publisher for authoritative backend lifecycle snapshots.
 pub(crate) struct BackendLifecycle {
   inner: Mutex<PublisherState>,
   tx: watch::Sender<BackendLifecycleSnapshot>,
+  gen_tx: watch::Sender<u64>,
 }
 
 impl Default for BackendLifecycle {
@@ -106,14 +133,16 @@ impl BackendLifecycle {
       failure_reason: None,
       at: now_iso(),
     };
-    let (tx, _) = watch::channel(initial.clone());
+    let (tx, _) = watch::channel(initial);
+    let (gen_tx, _) = watch::channel(0u64);
     Self {
       inner: Mutex::new(PublisherState {
         generation: 0,
         transition_id: 1,
-        current: initial,
+        shell_failure: None,
       }),
       tx,
+      gen_tx,
     }
   }
 
@@ -122,45 +151,67 @@ impl BackendLifecycle {
     self.tx.borrow().clone()
   }
 
+  /// Subscribes to the generation watch channel so retired watchers terminate promptly.
+  pub(crate) fn subscribe_generation(&self) -> watch::Receiver<u64> {
+    self.gen_tx.subscribe()
+  }
+
   /// Subscribes to the latest-state watch channel (primarily for tests).
   #[cfg(test)]
   pub(crate) fn subscribe(&self) -> watch::Receiver<BackendLifecycleSnapshot> {
     self.tx.subscribe()
   }
 
-  /// Advances the active source generation, retiring any older watcher/source.
+  /// Advances the active source generation, clearing any prior-generation shell
+  /// failure and waking retired watcher tasks so they terminate and drop owned refs.
   pub(crate) fn advance_generation(&self) -> u64 {
     let mut guard = self
       .inner
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.generation = guard.generation.saturating_add(1);
-    guard.generation
+    guard.shell_failure = None;
+    let next_gen = guard.generation;
+    self.gen_tx.send_replace(next_gen);
+    next_gen
   }
 
   /// Serializes generation check, snapshot computation, `transition_id` bump,
-  /// and `watch::Sender::send_replace()` under one mutex so concurrent callers
+  /// and `watch::Sender::send_if_modified()` under one mutex so concurrent callers
   /// can never stamp stale state with a newer `transition_id`.
   pub(crate) fn publish_for_generation(
     &self,
     expected_generation: u64,
     build: impl FnOnce(&BackendLifecycleSnapshot) -> LifecycleUpdate,
   ) -> Option<BackendLifecycleSnapshot> {
-    self.publish_inner(Some(expected_generation), build)
+    self.publish_inner(Some(expected_generation), None, build)
   }
 
-  /// Publishes an update against the current generation (used for shell-level
-  /// settlement failures that outlive a specific backend watcher).
-  pub(crate) fn publish_current(
+  /// Records an authoritative shell-level failure for the current generation and
+  /// publishes it immediately. Subsequent coordinator projections in the same
+  /// generation preserve this failure instead of overwriting it.
+  pub(crate) fn publish_shell_failure(
     &self,
+    fallback_cause: LifecycleCause,
+    message: String,
+    fatal: bool,
     build: impl FnOnce(&BackendLifecycleSnapshot) -> LifecycleUpdate,
   ) -> Option<BackendLifecycleSnapshot> {
-    self.publish_inner(None, build)
+    self.publish_inner(
+      None,
+      Some(ShellFailure {
+        fallback_cause,
+        message,
+        fatal,
+      }),
+      build,
+    )
   }
 
   fn publish_inner(
     &self,
     expected_generation: Option<u64>,
+    new_shell_failure: Option<ShellFailure>,
     build: impl FnOnce(&BackendLifecycleSnapshot) -> LifecycleUpdate,
   ) -> Option<BackendLifecycleSnapshot> {
     let mut guard = self
@@ -172,26 +223,51 @@ impl BackendLifecycle {
         return None;
       }
     }
-    let update = build(&guard.current);
-    if update.same_semantics(&guard.current) {
-      return None;
+    if let Some(incoming) = new_shell_failure {
+      match guard.shell_failure.as_mut() {
+        Some(existing) => {
+          if !existing.fatal || incoming.fatal {
+            existing.message = incoming.message;
+          }
+          existing.fatal |= incoming.fatal;
+        }
+        None => {
+          guard.shell_failure = Some(incoming);
+        }
+      }
     }
-    guard.transition_id = guard.transition_id.saturating_add(1);
-    let next = BackendLifecycleSnapshot {
-      transition_id: guard.transition_id,
-      state: update.state,
-      initiating_cause: update.initiating_cause,
-      effective_action: update.effective_action,
-      fatal: update.fatal,
-      server_available: update.server_available,
-      resources_settled: update.resources_settled,
-      message: update.message,
-      failure_reason: update.failure_reason,
-      at: now_iso(),
-    };
-    guard.current = next.clone();
-    self.tx.send_replace(next.clone());
-    Some(next)
+    let shell_failure = guard.shell_failure.as_ref();
+    let mut published: Option<BackendLifecycleSnapshot> = None;
+    let mut build_opt = Some(build);
+    let next_transition_id = guard.transition_id.saturating_add(1);
+    let modified = self.tx.send_if_modified(|current| {
+      let mut update = build_opt.take().expect("send_if_modified runs once")(current);
+      if let Some(sf) = shell_failure {
+        apply_shell_failure(&mut update, current, sf);
+      }
+      if update.same_semantics(current) {
+        return false;
+      }
+      let next = BackendLifecycleSnapshot {
+        transition_id: next_transition_id,
+        state: update.state,
+        initiating_cause: update.initiating_cause,
+        effective_action: update.effective_action,
+        fatal: update.fatal,
+        server_available: update.server_available,
+        resources_settled: update.resources_settled,
+        message: update.message,
+        failure_reason: update.failure_reason,
+        at: now_iso(),
+      };
+      *current = next.clone();
+      published = Some(next);
+      true
+    });
+    if modified {
+      guard.transition_id = next_transition_id;
+    }
+    published
   }
 }
 
@@ -263,11 +339,12 @@ pub(crate) fn project_coordinator_state(
       }
     }
     ShutdownState::Finished(outcome) => {
+      let effective_action = intent.action.or(Some(outcome.action));
       if let Some(msg) = startup_failure_message {
         return LifecycleUpdate {
           state: BackendLifecycleState::Failed,
           initiating_cause: intent.initiating_cause.or(Some(LifecycleCause::Startup)),
-          effective_action: Some(outcome.action),
+          effective_action,
           fatal: true,
           server_available: false,
           resources_settled: true,
@@ -278,7 +355,7 @@ pub(crate) fn project_coordinator_state(
       LifecycleUpdate {
         state: BackendLifecycleState::Stopped,
         initiating_cause: intent.initiating_cause,
-        effective_action: Some(outcome.action),
+        effective_action,
         fatal: intent.fatal || outcome.exit_code != 0,
         server_available: false,
         resources_settled: true,

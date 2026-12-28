@@ -150,28 +150,30 @@ pub(crate) fn publish_failure(
   let Some(state) = app.try_state::<ShellState>() else {
     return;
   };
-  let snap = state.lifecycle.publish_current(|current| {
-    let intent_snap = state.shutdown_intent.snapshot();
-    let server_available = match state.backend.try_get() {
-      Some(BackendEntry::Running(backend)) => backend.is_listening(),
-      Some(BackendEntry::Borrowed { .. }) => true,
-      _ => false,
-    };
-    let resources_settled = !state.has_owned_work();
-    LifecycleUpdate {
-      state: BackendLifecycleState::Failed,
-      initiating_cause: intent_snap
-        .initiating_cause
-        .or(current.initiating_cause)
-        .or(Some(fallback_cause)),
-      effective_action: intent_snap.action.or(current.effective_action),
-      fatal: fatal || intent_snap.fatal || current.fatal,
-      server_available,
-      resources_settled,
-      message: Some(msg.clone()),
-      failure_reason: Some(msg),
-    }
-  });
+  let snap = state
+    .lifecycle
+    .publish_shell_failure(fallback_cause, msg.clone(), fatal, |current| {
+      let intent_snap = state.shutdown_intent.snapshot();
+      let server_available = match state.backend.try_get() {
+        Some(BackendEntry::Running(backend)) => backend.is_listening(),
+        Some(BackendEntry::Borrowed { .. }) => true,
+        _ => false,
+      };
+      let resources_settled = !state.has_owned_work();
+      LifecycleUpdate {
+        state: BackendLifecycleState::Failed,
+        initiating_cause: intent_snap
+          .initiating_cause
+          .or(current.initiating_cause)
+          .or(Some(fallback_cause)),
+        effective_action: intent_snap.action.or(current.effective_action),
+        fatal: fatal || intent_snap.fatal || current.fatal,
+        server_available,
+        resources_settled,
+        message: Some(msg.clone()),
+        failure_reason: Some(msg),
+      }
+    });
   emit_lifecycle(app, snap);
 }
 
@@ -184,9 +186,13 @@ fn spawn_running_watcher(
 ) {
   tauri::async_runtime::spawn(async move {
     let mut state_rx = backend.subscribe_shutdown_state();
+    let mut gen_rx = lifecycle_pub.subscribe_generation();
     let mut latched_stop = false;
 
     loop {
+      if *gen_rx.borrow_and_update() != generation {
+        break;
+      }
       let current_shutdown = state_rx.borrow_and_update().clone();
       let seen_seq = intent.sequence();
 
@@ -215,6 +221,11 @@ fn spawn_running_watcher(
       emit_lifecycle(&app, published);
 
       tokio::select! {
+        res = gen_rx.changed() => {
+          if res.is_err() || *gen_rx.borrow_and_update() != generation {
+            break;
+          }
+        }
         res = state_rx.changed() => {
           if res.is_err() {
             break;
@@ -236,8 +247,12 @@ fn spawn_coordinator_failed_startup_watcher(
 ) {
   tauri::async_runtime::spawn(async move {
     let mut state_rx = lifecycle.subscribe_state();
+    let mut gen_rx = lifecycle_pub.subscribe_generation();
 
     loop {
+      if *gen_rx.borrow_and_update() != generation {
+        break;
+      }
       let _ = state_rx.borrow_and_update();
       let seen_seq = intent.sequence();
 
@@ -253,6 +268,11 @@ fn spawn_coordinator_failed_startup_watcher(
       emit_lifecycle(&app, published);
 
       tokio::select! {
+        res = gen_rx.changed() => {
+          if res.is_err() || *gen_rx.borrow_and_update() != generation {
+            break;
+          }
+        }
         res = state_rx.changed() => {
           if res.is_err() {
             break;

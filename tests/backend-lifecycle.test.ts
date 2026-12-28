@@ -210,6 +210,112 @@ describe('backend lifecycle schema & overlay policy', () => {
       })
     ).toBe(true)
   })
+
+  it('never suppresses fatal or unsettled lifecycle failures when RestoreStatusBanner or Stop Server screen exists', () => {
+    const fatalRestoreFailure = snapshot({
+      transitionId: 4,
+      state: 'failed',
+      initiatingCause: 'restore',
+      effectiveAction: 'quit',
+      fatal: true,
+      serverAvailable: false,
+      resourcesSettled: false
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(fatalRestoreFailure, {
+        hasRestoreBanner: true,
+        hasStopScreen: false,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+
+    const unsettledRestoreFailure = snapshot({
+      transitionId: 5,
+      state: 'failed',
+      initiatingCause: 'restore',
+      effectiveAction: 'stop-server',
+      fatal: false,
+      serverAvailable: true,
+      resourcesSettled: false
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(unsettledRestoreFailure, {
+        hasRestoreBanner: true,
+        hasStopScreen: false,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+
+    const fatalRestoreStopped = snapshot({
+      transitionId: 6,
+      state: 'stopped',
+      initiatingCause: 'restore',
+      effectiveAction: 'stop-server',
+      fatal: true,
+      serverAvailable: false,
+      resourcesSettled: true
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(fatalRestoreStopped, {
+        hasRestoreBanner: true,
+        hasStopScreen: false,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+  })
+
+  it('enforces exact stop-screen suppression conditions (user-stop, non-fatal, settled)', () => {
+    const nonUserStop = snapshot({
+      transitionId: 2,
+      state: 'stopped',
+      initiatingCause: 'restore',
+      effectiveAction: 'stop-server',
+      fatal: false,
+      serverAvailable: false,
+      resourcesSettled: true
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(nonUserStop, {
+        hasRestoreBanner: false,
+        hasStopScreen: true,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+
+    const fatalUserStop = snapshot({
+      transitionId: 3,
+      state: 'stopped',
+      initiatingCause: 'user-stop',
+      effectiveAction: 'stop-server',
+      fatal: true,
+      serverAvailable: false,
+      resourcesSettled: true
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(fatalUserStop, {
+        hasRestoreBanner: false,
+        hasStopScreen: true,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+
+    const unsettledUserStop = snapshot({
+      transitionId: 4,
+      state: 'stopped',
+      initiatingCause: 'user-stop',
+      effectiveAction: 'stop-server',
+      fatal: false,
+      serverAvailable: false,
+      resourcesSettled: false
+    })
+    expect(
+      shouldShowBackendLifecycleOverlay(unsettledUserStop, {
+        hasRestoreBanner: false,
+        hasStopScreen: true,
+        dismissedTransitionId: null
+      })
+    ).toBe(true)
+  })
 })
 
 describe('restore-operation backend:lifecycle wake-up filter', () => {
@@ -436,5 +542,124 @@ describe('useBackendLifecycle hook', () => {
       await Promise.resolve()
     })
     expect(unlistenCalled).toBe(true)
+  })
+
+  it('recovers from failed listen registration via bounded backoff without continuous polling', async () => {
+    let listenAttempts = 0
+    let invokeAttempts = 0
+    const emitRef: { current: (() => void) | null } = { current: null }
+    let current = snapshot({ transitionId: 1, state: 'running' })
+
+    setBackendLifecycleAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [10, 20],
+      invoke: async () => {
+        invokeAttempts += 1
+        return current
+      },
+      listen: async (_event, handler) => {
+        listenAttempts += 1
+        if (listenAttempts === 1) {
+          throw new Error('transient event bridge failure')
+        }
+        emitRef.current = handler
+        return () => {}
+      }
+    })
+
+    const latestRef: { current: BackendLifecycleSnapshot | null } = { current: null }
+    const container = dom.window.document.createElement('div')
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        React.createElement(LifecycleHarness, {
+          onSnapshot: (next) => {
+            latestRef.current = next
+          }
+        })
+      )
+    })
+
+    expect(listenAttempts).toBe(1)
+    expect(latestRef.current?.transitionId).toBe(1)
+
+    // Bounded retry re-attaches listener and reconciles any missed transition.
+    current = snapshot({ transitionId: 2, state: 'stopping', effectiveAction: 'quit' })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 35))
+    })
+
+    expect(listenAttempts).toBe(2)
+    expect(latestRef.current?.transitionId).toBe(2)
+    expect(emitRef.current).not.toBeNull()
+
+    // Once healthy, no further background retries or polls occur.
+    const countAfterHealthy = invokeAttempts
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    expect(invokeAttempts).toBe(countAfterHealthy)
+
+    await act(async () => {
+      root.unmount()
+    })
+  })
+
+  it('stops retrying after bounded backoff exhaustion and recovers on window focus', async () => {
+    let listenAttempts = 0
+    let invokeAttempts = 0
+    let shouldFail = true
+
+    setBackendLifecycleAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [5, 5],
+      invoke: async () => {
+        invokeAttempts += 1
+        if (shouldFail) throw new Error('ipc unavailable')
+        return snapshot({ transitionId: 3, state: 'failed', fatal: true })
+      },
+      listen: async () => {
+        listenAttempts += 1
+        if (shouldFail) throw new Error('listen unavailable')
+        return () => {}
+      }
+    })
+
+    const latestRef: { current: BackendLifecycleSnapshot | null } = { current: null }
+    const container = dom.window.document.createElement('div')
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        React.createElement(LifecycleHarness, {
+          onSnapshot: (next) => {
+            latestRef.current = next
+          }
+        })
+      )
+    })
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    // Initial attempt + 2 bounded retries = 3 total attempts, then quiet (no polling).
+    expect(listenAttempts).toBe(3)
+    const quietInvokes = invokeAttempts
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    expect(invokeAttempts).toBe(quietInvokes)
+
+    // Returning to window triggers a single coalesced recovery when degraded.
+    shouldFail = false
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'))
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    expect(latestRef.current?.transitionId).toBe(3)
+    expect(latestRef.current?.state).toBe('failed')
+
+    await act(async () => {
+      root.unmount()
+    })
   })
 })
