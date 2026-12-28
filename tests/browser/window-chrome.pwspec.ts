@@ -1,17 +1,14 @@
 import { expect, type Page, test } from '@playwright/test'
+import { getInvokedTauriCommands, installTauriMock } from './utils/tauri-mock.js'
 
 /**
  * Native window-chrome layout contract (Tauri shell only).
  *
  * The desktop shell runs the same web bundle as the browser, so these tests
- * simulate native mode by injecting a minimal `__TAURI_INTERNALS__` bridge
+ * simulate native mode via the shared official `@tauri-apps/api/mocks` helper
  * before the app boots. That makes `isNativeMode()` true and exercises the
  * real `WindowChrome` render path, including the AppShell geometry it
  * depends on — the class of bug that is invisible in browser mode.
- *
- * The bridge answers the window queries the chrome makes and rejects
- * everything else; `native-bridge.ts` treats rejections as "unavailable", so
- * unrelated desktop features degrade exactly as they do without a shell.
  */
 
 const DESKTOP = { width: 1280, height: 800 }
@@ -33,34 +30,13 @@ async function box(page: Page, selector: string): Promise<Box> {
   return b
 }
 
-async function installNativeBridge(page: Page, options: { closeBehavior?: 'ok' | 'reject' } = {}) {
-  const closeBehavior = options.closeBehavior ?? 'ok'
-  await page.addInitScript((mode) => {
-    let callbackId = 0
-    const invoked: string[] = []
-    ;(window as unknown as { __invoked: string[] }).__invoked = invoked
-    ;(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: 'main' } },
-      transformCallback: (callback: unknown) => {
-        const id = ++callbackId
-        ;(window as unknown as Record<string, unknown>)[`_chrome_cb_${id}`] = callback
-        return id
-      },
-      invoke: (cmd: string) => {
-        invoked.push(cmd)
-        if (cmd === 'plugin:window|is_maximized') return Promise.resolve(false)
-        if (cmd === 'plugin:event|listen' || cmd === 'plugin:window|listen') {
-          return Promise.resolve(callbackId)
-        }
-        if (cmd === 'get_close_behavior') {
-          return mode === 'reject'
-            ? Promise.reject(new Error('desktop.json unreadable'))
-            : Promise.resolve('minimize')
-        }
-        return Promise.resolve(undefined)
-      }
-    }
-  }, closeBehavior)
+async function installNativeBridge(
+  page: Page,
+  options: { closeBehavior?: 'ok' | 'reject' } = {}
+): Promise<void> {
+  await installTauriMock(page, {
+    closeBehavior: options.closeBehavior === 'reject' ? 'reject' : 'minimize'
+  })
 }
 
 test.describe('Native window chrome', () => {
@@ -191,7 +167,7 @@ test.describe('Native window chrome', () => {
     await page.mouse.dblclick(chrome.x + 200, chrome.y + 20)
 
     await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __invoked: string[] }).__invoked))
+      .poll(() => getInvokedTauriCommands(page))
       .toContain('plugin:window|toggle_maximize')
   })
 
@@ -204,9 +180,7 @@ test.describe('Native window chrome', () => {
     await page.goto('/')
 
     await page.getByRole('button', { name: 'Close window' }).click()
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __invoked: string[] }).__invoked))
-      .toContain('plugin:window|close')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('plugin:window|close')
   })
 
   test('the band is L1 chrome with no bottom border, distinct from the body canvas', async ({
