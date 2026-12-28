@@ -11,6 +11,7 @@ import type {
   DebugEventName,
   DebugSourceField
 } from '@rtwiki/shared/schemas/debug-events'
+import { requestRaw } from '../services/http.js'
 
 /**
  * Opt-in structured client debug logging (Debug Mode).
@@ -295,7 +296,7 @@ async function flushNow(): Promise<void> {
       }))
     })
     try {
-      const response = await fetch(CLIENT_DEBUG_EVENTS_PATH, {
+      const { response } = await requestRaw(CLIENT_DEBUG_EVENTS_PATH, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body,

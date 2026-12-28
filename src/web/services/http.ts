@@ -176,10 +176,7 @@ function errorFromRaw(response: Response, rawText: string, fallbackError?: strin
   let message = fallbackError ? `${fallbackError} (${status})` : `Request failed (${status})`
   if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
     const record = parsed.value as { code?: unknown; error?: unknown; detail?: unknown }
-    if (
-      isApiErrorCode(record.code) ||
-      (typeof record.code === 'string' && record.code.length > 0)
-    ) {
+    if (isApiErrorCode(record.code)) {
       code = record.code
     }
     if (typeof record.error === 'string' && record.error.length > 0) message = record.error

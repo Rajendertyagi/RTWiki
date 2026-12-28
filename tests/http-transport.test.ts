@@ -1,16 +1,42 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import {
+  CLIENT_DEBUG_EVENTS_PATH,
+  DEBUG_LOG_MAX_CONSECUTIVE_FAILURES,
   DOCUMENT_PARSE_TIMEOUT_MS,
   IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW
 } from '@rtwiki/shared/constants'
 import { PageSchema } from '@rtwiki/shared/schemas/pages'
 import { z } from 'zod'
+import { LAYOUT } from '../src/web/config/index.js'
+import {
+  __resetDebugLogForTests,
+  debugLog,
+  isDebugLoggingEnabled,
+  setDebugLoggingEnabled
+} from '../src/web/diagnostics/debug-log.js'
 import {
   loadSpellChecker,
   resetSpellCheckerCache
 } from '../src/web/features/rich-editor/spell/spell-checker.js'
 import { requestShutdown } from '../src/web/features/shutdown/shutdown-client.js'
-import { runBackup } from '../src/web/services/backup-management-api.js'
+import {
+  defaultLayoutPreferences,
+  LAYOUT_PREFS_KEY,
+  loadLayoutPreferences,
+  resetLayoutPreferences,
+  saveLayoutPreferences
+} from '../src/web/features/workspace/layout-preferences.js'
+import {
+  defaultSchedulerPreferences,
+  loadSchedulerPreferences,
+  SCHEDULER_PREFS_KEY,
+  saveSchedulerPreferences
+} from '../src/web/features/workspace/scheduler-preferences.js'
+import {
+  parseWorkspaceSession,
+  WORKSPACE_SESSION_VERSION
+} from '../src/web/features/workspace/workspace-session.js'
+import { fetchBackups, runBackup } from '../src/web/services/backup-management-api.js'
 import {
   ApiError,
   BACKUP_TIMEOUT_MS,
@@ -42,6 +68,12 @@ import {
 } from '../src/web/services/pages-api.js'
 import { fetchRestoreStatus } from '../src/web/services/restore-client.js'
 import { applyPreset } from '../src/web/services/schedule-api.js'
+import {
+  getDesktopSettings,
+  updateCloseBehavior,
+  updateRememberCloseChoice
+} from '../src/web/services/server-settings-api.js'
+import { loadRecentPages, RECENT_PAGES_MAX } from '../src/web/util/recent-pages.js'
 
 const originalFetch = globalThis.fetch
 
@@ -763,5 +795,244 @@ describe('P2-3 audit regression coverage', () => {
     const restored = await restorePage(id)
     expect(restored.version).toBe(3)
     expect(restored.backlinkCount).toBe(2)
+  })
+  it('normalizes unknown generic error codes to request_failed while preserving known ApiErrorCodes', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'rate_limited', error: 'slow down' }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    await expect(requestJson('/api/known-code', { retry: false })).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 429,
+      code: 'rate_limited',
+      message: 'slow down'
+    })
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: 'custom_unregistered_code', error: 'generic boom' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    await expect(requestJson('/api/unknown-code', { retry: false })).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 500,
+      code: 'request_failed',
+      message: 'generic boom'
+    })
+  })
+
+  it('routes debug-log flushes through requestRaw with keepalive and tracks consecutive HTTP failures', async () => {
+    __resetDebugLogForTests()
+    const seenInits: Array<{ url: string; keepalive?: boolean }> = []
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenInits.push({ url: String(url), keepalive: init?.keepalive })
+      return new Response(JSON.stringify({ error: 'ingest unavailable' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' }
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      setDebugLoggingEnabled(true)
+      expect(isDebugLoggingEnabled()).toBe(true)
+
+      // Trigger consecutive failed flushes (each batch of 25 events flushes immediately).
+      for (let attempt = 0; attempt < DEBUG_LOG_MAX_CONSECUTIVE_FAILURES; attempt++) {
+        for (let i = 0; i < 25; i++) {
+          debugLog('navigation', 'nav_tab_opened', { pageId: `p-${attempt}-${i}` })
+        }
+        await Bun.sleep(10)
+      }
+
+      expect(seenInits.length).toBeGreaterThanOrEqual(DEBUG_LOG_MAX_CONSECUTIVE_FAILURES)
+      expect(seenInits[0]?.url).toBe(CLIENT_DEBUG_EVENTS_PATH)
+      expect(seenInits[0]?.keepalive).toBe(true)
+      expect(isDebugLoggingEnabled()).toBe(false)
+    } finally {
+      __resetDebugLogForTests()
+    }
+  })
+
+  it('returns null for malformed BackupOverview payloads and parses valid ones', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ backups: 'not-an-array', settings: {}, due: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    expect(await fetchBackups()).toBeNull()
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          backups: [
+            {
+              slot: 'bogus-slot',
+              filename: 'x.db',
+              path: '/x.db',
+              byteSize: 10,
+              modifiedAt: null
+            }
+          ],
+          settings: { slots: {} },
+          due: [],
+          filenames: {}
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch
+    expect(await fetchBackups()).toBeNull()
+  })
+
+  it('rejects malformed DesktopSettings responses on read and update endpoints', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ closeBehavior: 'invalid-mode', rememberCloseChoice: 'yes' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+
+    await expect(getDesktopSettings()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+    await expect(updateCloseBehavior('minimize')).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+    await expect(updateRememberCloseChoice(true)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+  })
+
+  it('handles malformed and out-of-bounds payloads across all five preference stores', async () => {
+    const store = new Map<string, string>()
+    const mockLocalStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key)
+    }
+    const prevWindow = globalThis.window
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: mockLocalStorage },
+      configurable: true,
+      writable: true
+    })
+
+    try {
+      // 1. editor-preferences.ts (corrupt JSON + malformed fields + word normalization)
+      store.set(
+        'rtwiki.editor.preferences.v1',
+        JSON.stringify({
+          wordWrap: 'not-bool',
+          spellCheck: 123,
+          personalWords: ['  hello   world  ', '', 42, 'x'.repeat(80), 'valid']
+        })
+      )
+      const editorMod = await import(
+        `../src/web/features/workspace/editor-preferences.js?audit=${Date.now()}`
+      )
+      expect(editorMod.loadEditorPreferences()).toEqual({
+        wordWrap: true,
+        spellCheck: true,
+        personalWords: ['hello world', 'valid']
+      })
+
+      // 2. layout-preferences.ts (corrupt JSON + out-of-range widths + invalid enums)
+      store.set(LAYOUT_PREFS_KEY, '{corrupt json')
+      expect(loadLayoutPreferences()).toEqual(defaultLayoutPreferences())
+
+      store.set(
+        LAYOUT_PREFS_KEY,
+        JSON.stringify({
+          treeWidth: 99_999,
+          rightSidebarWidth: -50,
+          treeCollapsed: 'nope',
+          themePreset: 'unknown-theme',
+          treeDensity: 'huge',
+          treeSort: 'random'
+        })
+      )
+      const layout = loadLayoutPreferences()
+      expect(layout.treeWidth).toBe(LAYOUT.treePaneMaxWidth)
+      expect(layout.rightSidebarWidth).toBe(LAYOUT.rightSidebarMinWidth)
+      expect(layout.treeCollapsed).toBe(false)
+      expect(layout.themePreset).toBe('catppuccin')
+      expect(layout.treeDensity).toBe('relaxed')
+      expect(layout.treeSort).toBe('manual')
+      saveLayoutPreferences({ ...layout, treeDensity: 'dense' })
+      expect(loadLayoutPreferences().treeDensity).toBe('dense')
+      expect(resetLayoutPreferences()).toEqual(defaultLayoutPreferences())
+
+      // 3. scheduler-preferences.ts (corrupt JSON + invalid times + valid round-trip)
+      store.set(SCHEDULER_PREFS_KEY, '{bad')
+      expect(loadSchedulerPreferences()).toEqual(defaultSchedulerPreferences())
+
+      store.set(
+        SCHEDULER_PREFS_KEY,
+        JSON.stringify({
+          inAppEnabled: 'yes',
+          browserEnabled: 1,
+          quietStart: '99:99',
+          quietEnd: 'invalid'
+        })
+      )
+      expect(loadSchedulerPreferences()).toEqual(defaultSchedulerPreferences())
+      saveSchedulerPreferences({
+        inAppEnabled: false,
+        browserEnabled: true,
+        quietStart: '22:00',
+        quietEnd: '07:30'
+      })
+      expect(loadSchedulerPreferences()).toEqual({
+        inAppEnabled: false,
+        browserEnabled: true,
+        quietStart: '22:00',
+        quietEnd: '07:30'
+      })
+
+      // 4. workspace-session.ts (corrupt JSON + foreign version + non-UUID filtering)
+      expect(parseWorkspaceSession('{bad')).toBeNull()
+      expect(parseWorkspaceSession(JSON.stringify({ version: 999 }))).toBeNull()
+      const validUuid = '66666666-6666-4666-8666-666666666666'
+      const session = parseWorkspaceSession(
+        JSON.stringify({
+          version: WORKSPACE_SESSION_VERSION,
+          openPageIds: [validUuid, 'not-a-uuid', 42],
+          activePageId: 'not-a-uuid',
+          expandedTreeIds: [null, validUuid]
+        })
+      )
+      expect(session).toEqual({
+        version: WORKSPACE_SESSION_VERSION,
+        openPageIds: [validUuid],
+        activePageId: null,
+        expandedTreeIds: [validUuid]
+      })
+
+      // 5. recent-pages.ts (corrupt JSON + non-array + mixed invalid/valid + cap)
+      store.set('rtwiki.recent-pages', '{bad')
+      expect(loadRecentPages()).toEqual([])
+      store.set('rtwiki.recent-pages', JSON.stringify({ not: 'an-array' }))
+      expect(loadRecentPages()).toEqual([])
+
+      const mixed = [
+        { id: 123, openedAt: 10 },
+        { id: 'bad-ts', openedAt: 'now' },
+        ...Array.from({ length: RECENT_PAGES_MAX + 5 }, (_, i) => ({
+          id: `page-${i}`,
+          openedAt: 1000 + i
+        }))
+      ]
+      store.set('rtwiki.recent-pages', JSON.stringify(mixed))
+      const recents = loadRecentPages()
+      expect(recents).toHaveLength(RECENT_PAGES_MAX)
+      expect(recents[0]?.id).toBe(`page-${RECENT_PAGES_MAX + 4}`)
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true
+      })
+    }
   })
 })
