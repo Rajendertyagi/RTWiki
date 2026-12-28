@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
+import * as realAutostart from '@tauri-apps/plugin-autostart'
+import * as realNotification from '@tauri-apps/plugin-notification'
+import * as realBrowserNotify from '../src/web/services/browser-notify.js'
 import { resetTauriCoreMocks, setTauriActive } from './utils/tauri-mocks.js'
 
 let isEnabledImpl: () => Promise<boolean> = async () => true
@@ -7,23 +10,30 @@ let disableImpl: () => Promise<void> = async () => {}
 let isPermissionGrantedImpl: () => Promise<boolean> = async () => true
 let requestPermissionImpl: () => Promise<'granted' | 'denied' | 'default'> = async () => 'granted'
 let sendNotificationImpl: (payload: { title: string; body?: string }) => void = () => {}
+let interceptBrowserNotify = false
 let browserNotifyCalls = 0
 let browserNotifyResult = true
 
 mock.module('@tauri-apps/plugin-autostart', () => ({
+  ...realAutostart,
   isEnabled: () => isEnabledImpl(),
   enable: () => enableImpl(),
   disable: () => disableImpl()
 }))
 
 mock.module('@tauri-apps/plugin-notification', () => ({
+  ...realNotification,
   isPermissionGranted: () => isPermissionGrantedImpl(),
   requestPermission: () => requestPermissionImpl(),
   sendNotification: (payload: { title: string; body?: string }) => sendNotificationImpl(payload)
 }))
 
 mock.module('../src/web/services/browser-notify.js', () => ({
-  showBrowserNotification: async () => {
+  ...realBrowserNotify,
+  showBrowserNotification: (title: string, body?: string) => {
+    if (!interceptBrowserNotify) {
+      return realBrowserNotify.showBrowserNotification(title, body)
+    }
     browserNotifyCalls += 1
     return browserNotifyResult
   }
@@ -45,6 +55,7 @@ beforeEach(() => {
   isPermissionGrantedImpl = async () => true
   requestPermissionImpl = async () => 'granted'
   sendNotificationImpl = () => {}
+  interceptBrowserNotify = true
   browserNotifyCalls = 0
   browserNotifyResult = true
   resetOsNotifyLatchForTests()
@@ -52,6 +63,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  interceptBrowserNotify = false
   warnSpy.mockRestore()
   resetTauriCoreMocks()
 })
