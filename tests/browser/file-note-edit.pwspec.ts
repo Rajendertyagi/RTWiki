@@ -1783,4 +1783,73 @@ test.describe('File Note Phase 2 editing', () => {
     ).toBeVisible({ timeout: 20_000 })
     await expect(page.getByTestId('file-note-workspace').locator('script')).toHaveCount(0)
   })
+
+  test('File Note retry upload preserves original expectedVersion after external version bump', async ({
+    page
+  }) => {
+    test.setTimeout(180_000)
+    const title = uniqueTitle(`${SPEC_PREFIX}RetryExpectedVersion`)
+    await createPageViaDialog(page, title, 'file')
+    await openViaFinder(page, title)
+    await expect(page.getByTestId('file-note-workspace')).toBeVisible()
+    const pageId = await pageIdByTitle(page, title)
+
+    const detailBefore = (await (await page.request.get(`/api/pages/${pageId}`)).json()) as {
+      page?: { version?: number }
+      version?: number
+    }
+    const initialVersion = detailBefore.page?.version ?? detailBefore.version ?? 1
+
+    const seenExpectedVersions: string[] = []
+    let attempt = 0
+    await page.route('**/api/import/file-note-revision', async (route) => {
+      const rawBody = route.request().postDataBuffer()?.toString('utf8') ?? ''
+      const match = rawBody.match(/name="expectedVersion"\r?\n\r?\n([^\r\n]+)/)
+      seenExpectedVersions.push(match?.[1] ?? '')
+      attempt += 1
+      if (attempt === 1) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Temporary server error' })
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    try {
+      await page.getByTestId('file-note-file-input').setInputFiles({
+        name: 'retry-note.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('retry-payload', 'utf8')
+      })
+
+      const retryButton = page.getByTestId('file-note-retry-upload')
+      await expect(retryButton).toBeVisible({ timeout: 20_000 })
+      expect(seenExpectedVersions).toEqual([String(initialVersion)])
+
+      // Bump the server version externally before retrying.
+      const form = new FormData()
+      form.append('file', new Blob(['external-update'], { type: 'text/plain' }), 'external.txt')
+      form.append('pageId', pageId)
+      form.append('expectedVersion', String(initialVersion))
+      form.append('displayName', 'external.txt')
+      form.append('detectedFormat', 'text/plain')
+      const bump = await page.request.post('/api/import/file-note-revision', { multipart: form })
+      expect(bump.status()).toBe(200)
+
+      // Retry must reuse the original expectedVersion so the backend detects the conflict.
+      const retryResponsePromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/import/file-note-revision') && res.request().method() === 'POST'
+      )
+      await retryButton.click()
+      const retryResponse = await retryResponsePromise
+      expect(seenExpectedVersions).toEqual([String(initialVersion), String(initialVersion)])
+      expect(retryResponse.status()).toBe(409)
+    } finally {
+      await page.unroute('**/api/import/file-note-revision')
+    }
+  })
 })
