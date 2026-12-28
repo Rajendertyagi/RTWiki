@@ -48,6 +48,7 @@ export function sharedDom(): JSDOM {
     // against these globals when filterNodes runs (Phase 5 host tests).
     globals.HTMLButtonElement = dom.window.HTMLButtonElement
     globals.HTMLInputElement = dom.window.HTMLInputElement
+    globals.HTMLAnchorElement = dom.window.HTMLAnchorElement
     // DOMPurify is disabled in the test environment, so a `trustedTypes` global
     // would make it hand back a TrustedHTML and change the value under test.
     globals.trustedTypes = undefined
