@@ -8,7 +8,7 @@ import type {
   SchedulePreset,
   SchedulePresetData
 } from '@rtwiki/shared/contracts/schedule'
-import { requestJson } from './http.js'
+import { BACKUP_TIMEOUT_MS, requestJson } from './http.js'
 
 const API_BASE = '/api'
 
@@ -157,6 +157,7 @@ export async function applyPreset(
   await requestJson<void>(`${API_BASE}/schedule/presets/apply`, {
     method: 'POST',
     json: { source, mode },
+    timeoutMs: mode === 'replace' ? BACKUP_TIMEOUT_MS : undefined,
     signal
   })
 }

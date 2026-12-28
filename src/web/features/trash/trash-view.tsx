@@ -28,7 +28,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import { requestJson } from '../../services/http.js'
-import { batchRestorePages } from '../../services/pages-api.js'
+import { batchRestorePages, listTrashedPages, restorePage } from '../../services/pages-api.js'
 import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
 
@@ -109,9 +109,7 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     setLoading(true)
     setError(null)
     try {
-      const data = await requestJson<{ pages: Page[] }>('/api/pages/trash', {
-        fallbackError: 'Failed to fetch trashed pages'
-      })
+      const data = await listTrashedPages()
       setTrashedPages(data.pages)
       setSelectedPageIds((prev) => {
         const present = new Set(data.pages.map((page) => page.id))
@@ -162,10 +160,7 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
 
   const handleRestore = async (id: string): Promise<void> => {
     try {
-      await requestJson<void>(`/api/pages/${encodeURIComponent(id)}/restore`, {
-        method: 'POST',
-        fallbackError: 'Failed to restore page'
-      })
+      await restorePage(id)
       setTrashedPages((prev) => prev.filter((p) => p.id !== id))
       removeFromSelection(id)
       onRestorePages?.([id])

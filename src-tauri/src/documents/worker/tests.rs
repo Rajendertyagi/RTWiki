@@ -343,17 +343,23 @@ async fn active_worker_drop_enqueues_child_io_and_permit_atomically_on_unwind() 
 
   // Drop ActiveWorker as on panic unwind: must transfer child, active helper
   // I/O thread, and capacity permit together into RetiringState without blocking.
+  let in_flight = pool
+    .admission
+    .try_admit(permit, &pool.max_in_flight)
+    .expect("admitted");
+  let worker = Worker {
+    child,
+    stdin: None,
+    stdout: None,
+    stderr: StderrDrain::default(),
+    pid,
+  };
   {
-    let worker = Worker {
-      child,
-      stdin: None,
-      stdout: None,
-      stderr: StderrDrain::default(),
-      pid,
-    };
-    let mut active = ActiveWorker::new(&pool, worker, Some(permit));
+    let mut active = ActiveWorker::new(&pool, worker, in_flight);
     active.push_io_thread(WorkerIoThread::StderrDrain(io_handle));
   }
+  assert_eq!(pool.in_flight_count(), 0);
+  assert_eq!(pool.retiring_worker_count(), 1);
 
   let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
   while pool.reaped_worker_count() == 0 {
@@ -673,18 +679,17 @@ async fn exited_idle_worker_with_unfinished_stderr_retains_capacity_permit_until
   });
 
   let permit = pool.acquire_permit().await.expect("sole permit");
-  let mut in_flight = pool
+  let in_flight = pool
     .admission
     .try_admit(permit, &pool.max_in_flight)
     .expect("admitted");
 
-  let checkout_result = pool.checkout(&mut in_flight, Instant::now() + Duration::from_millis(25));
+  let checkout_result = pool.checkout(in_flight, Instant::now() + Duration::from_millis(25));
   assert!(
     matches!(checkout_result, Err(CheckoutError::Timeout)),
     "checkout must fail boundedly instead of spawning over-capacity replacement: {:?}",
     checkout_result.err()
   );
-  drop(in_flight);
 
   // Exited child was reaped once, no replacement spawned, and the capacity
   // permit remains retained by the persistent reaper until stderr settles.
@@ -774,11 +779,11 @@ async fn expired_deadline_skips_checkout_spawn_and_retry_without_spawning_worker
   //    must return CheckoutError::Timeout without spawning.
   {
     let permit = pool.acquire_permit().await.expect("permit");
-    let mut in_flight = pool
+    let in_flight = pool
       .admission
       .try_admit(permit, &pool.max_in_flight)
       .expect("admitted");
-    let res = pool.checkout(&mut in_flight, Instant::now() - Duration::from_millis(1));
+    let res = pool.checkout(in_flight, Instant::now() - Duration::from_millis(1));
     assert!(matches!(res, Err(CheckoutError::Timeout)));
     assert_eq!(pool.spawned_worker_count(), 0);
   }
@@ -841,6 +846,160 @@ async fn expired_deadline_skips_checkout_spawn_and_retry_without_spawning_worker
     pool.retire(Duration::from_secs(2)).await,
     ParserRetireResult::Retired
   );
+  assert!(pool.is_reaper_terminated());
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn active_worker_panic_transfers_accounting_and_permit_atomically() {
+  use super::pool::{ActiveWorker, StderrDrain, Worker};
+  use super::pool_retire::{ParserRetireResult, WorkerIoThread};
+  use std::sync::atomic::Ordering;
+  use std::sync::mpsc;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.reaper_retry_interval_ms.store(5, Ordering::SeqCst);
+
+  let permit = pool.acquire_permit().await.expect("sole permit");
+  let in_flight = pool
+    .admission
+    .try_admit(permit, &pool.max_in_flight)
+    .expect("admitted");
+  let child = spawn_exiting_child();
+  let pid = child.id();
+  pool.spawned_workers.fetch_add(1, Ordering::SeqCst);
+
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let io_handle = std::thread::spawn(move || {
+    let _ = release_rx.recv();
+  });
+
+  let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let worker = Worker {
+      child,
+      stdin: None,
+      stdout: None,
+      stderr: StderrDrain::default(),
+      pid,
+    };
+    let mut active = ActiveWorker::new(&pool, worker, in_flight);
+    active.push_io_thread(WorkerIoThread::StderrDrain(io_handle));
+    assert_eq!(pool.in_flight_count(), 1);
+    panic!("simulated panic while holding ActiveWorker");
+  }));
+  assert!(panic_result.is_err());
+
+  // Accounting must transfer atomically: in_flight -> 0, retiring -> 1, permit still held.
+  assert_eq!(pool.in_flight_count(), 0);
+  assert_eq!(pool.retiring_worker_count(), 1);
+  assert!(
+    tokio::time::timeout(Duration::from_millis(20), pool.acquire_permit())
+      .await
+      .is_err(),
+    "permit must remain held after panic unwind until worker settles"
+  );
+
+  release_tx.send(()).expect("unblock IO thread");
+  assert_eq!(
+    pool.retire(Duration::from_secs(2)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_reaper_terminated());
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn spawn_failure_releases_in_flight_accounting_and_permit_cleanly() {
+  use super::pool_retire::ParserRetireResult;
+  use crate::documents::trait_api::ExtractionWants;
+  use std::time::Duration;
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(
+    PathBuf::from("rtwiki_nonexistent_parser_worker_exe_xyz"),
+    1,
+  ));
+  let res = pool
+    .parse(
+      "doc.docx",
+      DocumentFormat::Docx,
+      b"payload",
+      &ParseLimits::default(),
+      ExtractionWants::ALL,
+    )
+    .await;
+  assert!(matches!(res, Err(DocumentParseError::WorkerFailed(_))));
+  assert_eq!(pool.in_flight_count(), 0);
+  assert_eq!(pool.retiring_worker_count(), 0);
+  assert_eq!(pool.spawned_worker_count(), 0);
+
+  let permit = tokio::time::timeout(Duration::from_millis(200), pool.acquire_permit())
+    .await
+    .expect("permit must be released on spawn failure");
+  assert!(permit.is_some());
+  drop(permit);
+
+  assert_eq!(
+    pool.retire(Duration::from_secs(2)).await,
+    ParserRetireResult::Retired
+  );
+  assert!(pool.is_fully_retired());
+}
+
+#[tokio::test]
+async fn concurrent_retire_waits_across_atomic_in_flight_to_retiring_transfer() {
+  use super::pool_retire::{ParserRetireResult, RetiringWorker, WorkerIoThread};
+  use std::sync::atomic::Ordering;
+  use std::sync::mpsc;
+  use std::time::{Duration, Instant};
+
+  let pool = Arc::new(ParserWorkerPool::with_exe(PathBuf::from("unused"), 1));
+  pool.reaper_retry_interval_ms.store(5, Ordering::SeqCst);
+
+  let permit = pool.acquire_permit().await.expect("sole permit");
+  let mut in_flight = pool
+    .admission
+    .try_admit(permit, &pool.max_in_flight)
+    .expect("admitted");
+
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let io_handle = std::thread::spawn(move || {
+    let _ = release_rx.recv();
+  });
+  let retiring = RetiringWorker::new(
+    None,
+    vec![WorkerIoThread::StderrDrain(io_handle)],
+    in_flight.take_permit(),
+  );
+
+  // Start concurrent shutdown while in_flight == 1.
+  let retire_pool = Arc::clone(&pool);
+  let retire_task = tokio::spawn(async move { retire_pool.retire(Duration::from_secs(5)).await });
+  while !pool.is_closed() {
+    tokio::task::yield_now().await;
+  }
+
+  // Atomically register the unsettled worker into retiring BEFORE releasing in_flight.
+  let (reaped, reclaimed) = pool.try_retire_bounded_reclaim_permit(
+    retiring,
+    Instant::now() + Duration::from_millis(5),
+    Some(&mut in_flight),
+  );
+  assert!(!reaped);
+  assert!(reclaimed.is_none());
+  assert_eq!(pool.in_flight_count(), 0);
+  assert_eq!(pool.retiring_worker_count(), 1);
+
+  // Shutdown must NOT conclude prematurely while the transferred worker is unsettled.
+  tokio::time::sleep(Duration::from_millis(30)).await;
+  assert!(
+    !retire_task.is_finished(),
+    "retire() must wait until transferred retiring worker settles"
+  );
+
+  release_tx.send(()).expect("unblock IO thread");
+  let retire_result = retire_task.await.expect("retire task joined");
+  assert_eq!(retire_result, ParserRetireResult::Retired);
   assert!(pool.is_reaper_terminated());
   assert!(pool.is_fully_retired());
 }

@@ -2,6 +2,7 @@
 //! pool-owned RAII guard (`F4`).
 
 use super::pool::ParserWorkerPool;
+use super::pool_retire::InFlight;
 use super::wire::{error_from_wire, read_response_frame, WorkerResponse};
 use crate::documents::trait_api::{DocumentParseError, ExtractedDocument};
 use std::io::Write as _;
@@ -156,20 +157,16 @@ pub(super) struct ActiveWorker<'a> {
   pool: &'a ParserWorkerPool,
   worker: Option<Worker>,
   io_threads: Vec<WorkerIoThread>,
-  permit: Option<OwnedSemaphorePermit>,
+  in_flight: Option<InFlight>,
 }
 
 impl<'a> ActiveWorker<'a> {
-  pub(super) fn new(
-    pool: &'a ParserWorkerPool,
-    worker: Worker,
-    permit: Option<OwnedSemaphorePermit>,
-  ) -> Self {
+  pub(super) fn new(pool: &'a ParserWorkerPool, worker: Worker, in_flight: InFlight) -> Self {
     Self {
       pool,
       worker: Some(worker),
       io_threads: Vec::new(),
-      permit,
+      in_flight: Some(in_flight),
     }
   }
 
@@ -212,38 +209,45 @@ impl<'a> ActiveWorker<'a> {
     Ok(())
   }
 
-  pub(super) fn disarm(mut self) -> (Worker, Option<OwnedSemaphorePermit>) {
+  pub(super) fn disarm(mut self) -> (Worker, InFlight) {
     debug_assert!(
       self.io_threads.is_empty(),
       "disarming ActiveWorker with active helper I/O threads"
     );
     (
       self.worker.take().expect("active worker present"),
-      self.permit.take(),
+      self.in_flight.take().expect("in-flight guard present"),
     )
   }
 
-  pub(super) fn into_retiring(mut self, kill_immediately: bool) -> RetiringWorker {
+  pub(super) fn into_retiring(mut self, kill_immediately: bool) -> (RetiringWorker, InFlight) {
     let io_threads = std::mem::take(&mut self.io_threads);
-    let permit = self.permit.take();
-    self
+    let mut in_flight = self.in_flight.take().expect("in-flight guard present");
+    let permit = in_flight.take_permit();
+    let retiring = self
       .worker
       .take()
       .expect("active worker present")
-      .into_retiring(io_threads, permit, kill_immediately)
+      .into_retiring(io_threads, permit, kill_immediately);
+    (retiring, in_flight)
   }
 }
 
 impl Drop for ActiveWorker<'_> {
   fn drop(&mut self) {
     let io_threads = std::mem::take(&mut self.io_threads);
-    let permit = self.permit.take();
+    let mut in_flight = self.in_flight.take();
+    let permit = in_flight.as_mut().and_then(InFlight::take_permit);
     if let Some(worker) = self.worker.take() {
       let retiring = worker.into_retiring(io_threads, permit, true);
-      self.pool.enqueue_retiring(vec![retiring]);
+      self
+        .pool
+        .enqueue_retiring_with_in_flight(vec![retiring], in_flight.as_mut());
     } else if !io_threads.is_empty() {
       let retiring = RetiringWorker::new(None, io_threads, permit);
-      self.pool.enqueue_retiring(vec![retiring]);
+      self
+        .pool
+        .enqueue_retiring_with_in_flight(vec![retiring], in_flight.as_mut());
     }
   }
 }

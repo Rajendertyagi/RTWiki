@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { DOCUMENT_PARSE_TIMEOUT_MS } from '@rtwiki/shared/constants'
+import {
+  DOCUMENT_PARSE_TIMEOUT_MS,
+  IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW
+} from '@rtwiki/shared/constants'
 import { PageSchema } from '@rtwiki/shared/schemas/pages'
 import { z } from 'zod'
 import {
@@ -12,7 +15,9 @@ import {
   ApiError,
   BACKUP_TIMEOUT_MS,
   composeAbortSignal,
+  IMPORT_PREPARE_CONCURRENCY,
   IMPORT_TIMEOUT_MS,
+  importTimeoutMs,
   MAX_ERROR_BODY_BYTES,
   postBeaconJson,
   readJsonLossless,
@@ -22,17 +27,21 @@ import {
   type TimerAdapter,
   UPLOAD_TIMEOUT_MS
 } from '../src/web/services/http.js'
+import { confirmImport, importFile, previewImport } from '../src/web/services/import-api.js'
 import {
   convertPage,
   createPage,
   duplicatePage,
   listPages,
+  listTrashedPages,
   movePage,
   observeServerPage,
   PageVersionConflictError,
+  restorePage,
   updatePage
 } from '../src/web/services/pages-api.js'
 import { fetchRestoreStatus } from '../src/web/services/restore-client.js'
+import { applyPreset } from '../src/web/services/schedule-api.js'
 
 const originalFetch = globalThis.fetch
 
@@ -376,9 +385,15 @@ describe('P2-3 audit regression coverage', () => {
     expect(result.pages[0]?.backlinkCount).toBe(4)
   })
 
-  it('derives upload, import, and backup deadlines above the 30s backend parser budget', () => {
+  it('derives upload, multi-file import, and backup deadlines from backend workloads', () => {
     expect(UPLOAD_TIMEOUT_MS).toBeGreaterThan(DOCUMENT_PARSE_TIMEOUT_MS)
-    expect(IMPORT_TIMEOUT_MS).toBeGreaterThan(UPLOAD_TIMEOUT_MS)
+    expect(importTimeoutMs(1)).toBeGreaterThan(DOCUMENT_PARSE_TIMEOUT_MS)
+    expect(importTimeoutMs(10)).toBeGreaterThan(importTimeoutMs(1))
+    expect(importTimeoutMs(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW)).toBeGreaterThanOrEqual(
+      Math.ceil(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW / IMPORT_PREPARE_CONCURRENCY) *
+        DOCUMENT_PARSE_TIMEOUT_MS
+    )
+    expect(IMPORT_TIMEOUT_MS).toBe(importTimeoutMs(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW))
     expect(BACKUP_TIMEOUT_MS).toBeGreaterThanOrEqual(120_000)
   })
 
@@ -553,5 +568,200 @@ describe('P2-3 audit regression coverage', () => {
     }))
     expect(checker).not.toBeNull()
     expect(seenUrls).toEqual(['/dict/en.aff', '/dict/en.dic'])
+  })
+  it('bounds oversized binary (asBytes) error responses via ReadableStream', async () => {
+    let chunksPulled = 0
+    let cancelled = false
+    const chunk = new Uint8Array(4096).fill(0x62) // 'b'
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1
+        if (chunksPulled > 100) {
+          controller.close()
+          return
+        }
+        controller.enqueue(chunk)
+      },
+      cancel() {
+        cancelled = true
+      }
+    })
+
+    globalThis.fetch = (async () =>
+      new Response(stream, { status: 502 })) as unknown as typeof fetch
+
+    const res = await requestRaw('/api/attachments/bad/download', { asBytes: true })
+    expect(res.response.ok).toBe(false)
+    expect(res.response.status).toBe(502)
+    expect(res.text.length).toBe(MAX_ERROR_BODY_BYTES)
+    expect(cancelled).toBe(true)
+    expect(chunksPulled).toBeLessThanOrEqual(5)
+  })
+
+  it('scales previewImport deadline with file count and uses backup deadline for confirmImport and replace preset', async () => {
+    const recordedDelays: number[] = []
+    const origSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      if (typeof ms === 'number' && ms >= 10_000) recordedDelays.push(ms)
+      return origSetTimeout(fn, 60_000)
+    }) as unknown as typeof globalThis.setTimeout
+
+    try {
+      const files = Array.from({ length: 10 }, (_, i) => new File(['hello'], `doc-${i}.md`))
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            previewId: '55555555-5555-4555-8555-555555555555',
+            pages: [
+              {
+                title: 'doc-0',
+                pageType: 'markdown',
+                byteSize: 5,
+                originalName: 'doc-0.md',
+                mimeType: 'text/markdown',
+                warnings: []
+              }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )) as unknown as typeof fetch
+      await previewImport(files)
+      expect(recordedDelays.at(-1)).toBe(importTimeoutMs(10))
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ pages: [], warnings: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })) as unknown as typeof fetch
+      await confirmImport('prev-1')
+      expect(recordedDelays.at(-1)).toBe(BACKUP_TIMEOUT_MS)
+
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            tasks: [],
+            events: [],
+            preset: 'standard',
+            mode: 'replace',
+            created: 0
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )) as unknown as typeof fetch
+      await applyPreset({ type: 'builtin', key: 'standard' }, 'replace')
+      expect(recordedDelays.at(-1)).toBe(BACKUP_TIMEOUT_MS)
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+    }
+  })
+
+  it('preserves cancellation and zero retries on replace preset and import mutations', async () => {
+    let calls = 0
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls += 1
+      if (init?.signal?.aborted) {
+        throw new DOMException('aborted', 'AbortError')
+      }
+      return new Response(JSON.stringify({ error: 'busy' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' }
+      })
+    }) as unknown as typeof fetch
+
+    await expect(
+      applyPreset({ type: 'builtin', key: 'standard' }, 'replace')
+    ).rejects.toBeInstanceOf(ApiError)
+    expect(calls).toBe(1)
+
+    const ac = new AbortController()
+    ac.abort()
+    await expect(
+      applyPreset({ type: 'builtin', key: 'standard' }, 'replace', ac.signal)
+    ).rejects.toMatchObject({
+      name: 'AbortError'
+    })
+  })
+
+  it('validates import responses with canonical PageSchema while preserving partial post-commit fallback', async () => {
+    const validId = '33333333-3333-4333-8333-333333333333'
+    const file = new File(['# hi'], 'note.md', { type: 'text/markdown' })
+
+    // 1. Intentional partial post-commit fallback ({ id } only) is accepted.
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          page: { id: validId },
+          attachment: { id: 'att-1', mimeType: 'text/markdown', byteSize: 4 },
+          provenance: {
+            pageId: validId,
+            attachmentId: 'att-1',
+            sourceKind: 'markdown',
+            originalName: 'note.md'
+          },
+          warnings: [{ code: 'readback_missed', message: 'post-commit readback fallback' }]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch
+    const partial = await importFile(file, { intent: 'convert' })
+    expect(partial.page).toEqual({ id: validId })
+
+    // 2. Malformed full Page (version: 0) is rejected.
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          page: samplePage({ id: validId, version: 0 }),
+          attachment: { id: 'att-1', mimeType: 'text/markdown', byteSize: 4 },
+          provenance: null,
+          warnings: []
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch
+    await expect(importFile(file, { intent: 'convert' })).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+
+    // 3. confirmImport rejects invalid Page entries.
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ pages: [samplePage({ id: validId, version: 0 })], warnings: [] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch
+    await expect(confirmImport('prev-1')).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+  })
+
+  it('validates trash list and restore responses with canonical Page schemas', async () => {
+    const id = '44444444-4444-4444-8444-444444444444'
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ pages: [samplePage({ id, version: 0 })], total: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    await expect(listTrashedPages()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ page: samplePage({ id, version: 0 }) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    await expect(restorePage(id)).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ page: samplePage({ id, version: 3, backlinkCount: 2 }) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as typeof fetch
+    const restored = await restorePage(id)
+    expect(restored.version).toBe(3)
+    expect(restored.backlinkCount).toBe(2)
   })
 })

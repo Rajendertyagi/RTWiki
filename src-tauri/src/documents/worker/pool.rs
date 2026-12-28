@@ -258,7 +258,7 @@ impl ParserWorkerPool {
   #[allow(clippy::too_many_arguments)]
   pub(super) fn run_blocking(
     &self,
-    mut in_flight: InFlight,
+    in_flight: InFlight,
     started: Instant,
     deadline_at: Instant,
     parser_id: &str,
@@ -288,11 +288,13 @@ impl ParserWorkerPool {
     // and the write (its idle timeout); a fresh worker gets the same request
     // only after the previous worker is confirmed settled, its permit reclaimed,
     // and the absolute deadline is still unexpired (`F4`).
+    let mut in_flight = Some(in_flight);
     for attempt in 1..=2 {
       if Instant::now() >= deadline_at {
         return WorkerReport::timeout(started);
       }
-      let mut active = match self.checkout(&mut in_flight, deadline_at) {
+      let flight = in_flight.take().expect("in-flight guard present");
+      let mut active = match self.checkout(flight, deadline_at) {
         Ok(active) => active,
         Err(CheckoutError::Timeout) => return WorkerReport::timeout(started),
         Err(CheckoutError::Failed(message)) => return WorkerReport::failed(message, started),
@@ -314,9 +316,8 @@ impl ParserWorkerPool {
               stderr_text.trim_end()
             );
           }
-          let (worker, permit) = active.disarm();
-          in_flight.restore_permit(permit);
-          self.checkin(worker, &mut in_flight);
+          let (worker, flight) = active.disarm();
+          self.checkin(worker, flight);
           return WorkerReport {
             result,
             pid,
@@ -326,14 +327,13 @@ impl ParserWorkerPool {
           };
         }
         ServeOutcome::Timeout => {
-          // Hard deadline: kill/poll within exit grace; retain unsettled worker in reaper (`F4`).
-          let retiring = active.into_retiring(true);
+          let (retiring, mut flight) = active.into_retiring(true);
           let (reaped, reclaimed) = self.try_retire_bounded_reclaim_permit(
             retiring,
             Instant::now() + EXIT_GRACE,
-            Some(&mut in_flight),
+            Some(&mut flight),
           );
-          in_flight.restore_permit(reclaimed);
+          flight.restore_permit(reclaimed);
           return WorkerReport {
             result: Err(DocumentParseError::WorkerTimeout),
             pid,
@@ -343,12 +343,13 @@ impl ParserWorkerPool {
           };
         }
         ServeOutcome::Broken { message } => {
-          let retiring = active.into_retiring(true);
+          let (retiring, mut flight) = active.into_retiring(true);
           let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
           let (reaped, reclaimed) =
-            self.try_retire_bounded_reclaim_permit(retiring, retire_deadline, Some(&mut in_flight));
-          in_flight.restore_permit(reclaimed);
+            self.try_retire_bounded_reclaim_permit(retiring, retire_deadline, Some(&mut flight));
+          flight.restore_permit(reclaimed);
           if attempt < 2 && reaped && Instant::now() < deadline_at && !self.is_closed() {
+            in_flight = Some(flight);
             continue;
           }
           let timed_out = Instant::now() >= deadline_at;
@@ -374,7 +375,7 @@ impl ParserWorkerPool {
   /// capacity permit into the returned [`ActiveWorker`] (`F4`).
   pub(super) fn checkout(
     &self,
-    in_flight: &mut InFlight,
+    mut in_flight: InFlight,
     deadline_at: Instant,
   ) -> Result<ActiveWorker<'_>, CheckoutError> {
     loop {
@@ -386,12 +387,10 @@ impl ParserWorkerPool {
         if Instant::now() >= deadline_at {
           return Err(CheckoutError::Timeout);
         }
-        return self
-          .spawn_worker(in_flight.take_permit())
-          .map_err(CheckoutError::Failed);
+        return self.spawn_worker(in_flight).map_err(CheckoutError::Failed);
       };
       match worker.child.try_wait() {
-        Ok(None) => return Ok(ActiveWorker::new(self, worker, in_flight.take_permit())),
+        Ok(None) => return Ok(ActiveWorker::new(self, worker, in_flight)),
         Ok(Some(_)) => {
           self.record_reaped();
           drop(worker.stdin.take());
@@ -407,7 +406,7 @@ impl ParserWorkerPool {
               );
               self.retire_idle_for_checkout(
                 retiring,
-                in_flight,
+                &mut in_flight,
                 deadline_at,
                 "idle parser worker stderr drain failed to settle",
               )?;
@@ -418,7 +417,7 @@ impl ParserWorkerPool {
           let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
           self.retire_idle_for_checkout(
             retiring,
-            in_flight,
+            &mut in_flight,
             deadline_at,
             "idle parser worker failed to retire",
           )?;
@@ -450,7 +449,7 @@ impl ParserWorkerPool {
   }
 
   /// Returns a worker to the idle list, unless the pool is closed or full.
-  fn checkin(&self, worker: Worker, in_flight: &mut InFlight) {
+  fn checkin(&self, worker: Worker, mut in_flight: InFlight) {
     {
       let mut idle = self.lock_idle();
       if !self.is_closed() && idle.len() < self.permits {
@@ -459,14 +458,13 @@ impl ParserWorkerPool {
       }
     }
     let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
-    in_flight.release_accounting();
-    self.enqueue_retiring(vec![retiring]);
+    self.enqueue_retiring_with_in_flight(vec![retiring], Some(&mut in_flight));
   }
 
   /// Spawns one worker process and establishes [`ActiveWorker`] RAII ownership
-  /// immediately after child creationâ€”before Job Object assignment or spawning
+  /// immediately after child creation—before Job Object assignment or spawning
   /// the stderr drain thread (`F4`).
-  fn spawn_worker(&self, permit: Option<OwnedSemaphorePermit>) -> Result<ActiveWorker<'_>, String> {
+  fn spawn_worker(&self, in_flight: InFlight) -> Result<ActiveWorker<'_>, String> {
     let mut command = Command::new(&self.exe);
     command
       .arg(WORKER_FLAG)
@@ -499,7 +497,7 @@ impl ParserWorkerPool {
         stderr: StderrDrain::default(),
         pid,
       },
-      permit,
+      in_flight,
     );
     self.assign_to_job(pid);
     if let Some(stderr) = raw_stderr {

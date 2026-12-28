@@ -1,4 +1,7 @@
-import { DOCUMENT_PARSE_TIMEOUT_MS } from '@rtwiki/shared/constants'
+import {
+  DOCUMENT_PARSE_TIMEOUT_MS,
+  IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW
+} from '@rtwiki/shared/constants'
 import { isApiErrorCode } from '@rtwiki/shared/contracts/errors'
 
 export interface TimerAdapter {
@@ -13,11 +16,13 @@ const defaultTimerAdapter: TimerAdapter = {
 
 export const READ_TIMEOUT_MS = 10_000
 export const MUTATION_TIMEOUT_MS = 15_000
-/** Covers the backend's 30 s document-parser allowance plus upload & DB commit overhead. */
+export const IMPORT_PREPARE_CONCURRENCY = 2
 export const UPLOAD_TIMEOUT_MS = DOCUMENT_PARSE_TIMEOUT_MS + 15_000
-/** Covers multi-file import/preview parsing plus transaction commit overhead. */
-export const IMPORT_TIMEOUT_MS = DOCUMENT_PARSE_TIMEOUT_MS * 2 + 15_000
-/** Covers SQLite VACUUM INTO backup writes and full-candidate integrity inspections. */
+export function importTimeoutMs(fileCount = 1): number {
+  const bounded = Math.min(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW, Math.max(1, Math.trunc(fileCount)))
+  return Math.ceil(bounded / IMPORT_PREPARE_CONCURRENCY) * DOCUMENT_PARSE_TIMEOUT_MS + 15_000
+}
+export const IMPORT_TIMEOUT_MS = importTimeoutMs(IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW)
 export const BACKUP_TIMEOUT_MS = 120_000
 export const GET_RETRY_ATTEMPTS = 2
 export const GET_RETRY_DEADLINE_MS = 12_000
@@ -69,10 +74,7 @@ export interface RawHttpResult {
   response: Response
   text: string
   bytes?: Uint8Array
-  /**
-   * Present when HTTP headers were confirmed (`response` received) but reading
-   * the response body timed out or failed. `response.status` is always preserved.
-   */
+  /** Set when headers were confirmed but body reading failed (`response.status` is preserved). */
   bodyError?: unknown
 }
 export interface RawRequestOptions extends RequestOptions {
@@ -96,11 +98,7 @@ function isAbortError(error: unknown): boolean {
   )
 }
 
-/**
- * Composes an optional caller `AbortSignal` with an internal timeout signal
- * using standard `AbortSignal.any()` when available, with a tiny listener
- * fallback for older runtimes. Never aborts the caller's signal on timeout.
- */
+/** Composes caller and timeout AbortSignals without aborting the caller signal on timeout. */
 export function composeAbortSignal(
   callerSignal: AbortSignal | null | undefined,
   timeoutSignal: AbortSignal
@@ -383,7 +381,7 @@ export async function requestRaw(
     try {
       let text = ''
       let bytes: Uint8Array | undefined
-      if (!response.ok && !asBytes) {
+      if (!response.ok) {
         text = await readBoundedText(response, MAX_ERROR_BODY_BYTES, signal)
       } else {
         const consumed = await consumeBodyWithTimeout(response, asBytes, signal)

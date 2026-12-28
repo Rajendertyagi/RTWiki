@@ -1,15 +1,4 @@
-//! Parser-pool admission, pre-`spawn_blocking` ownership guards, and
-//! persistent event-driven worker retirement (`GC-H2`, `F4`).
-//!
-//! - One persistent, event-driven reaper thread is spawned via
-//!   `std::thread::Builder::spawn()` during pool initialization **before**
-//!   parser admission opens. Initialization failure propagates to startup cleanup.
-//! - Unsettled workers (`child`, typed `WorkerIoThread` handles, and capacity
-//!   `_permit`) are owned by [`RetiringState`] and woken via `Condvar`.
-//! - No competing fallback polling mechanisms exist.
-//! - [`ParserWorkerPool::retire`] and [`ParserWorkerPool::shutdown`] enforce
-//!   single absolute deadlines and require confirmed reaper thread termination
-//!   before reporting full retirement.
+//! Parser-pool admission, ownership guards, and persistent event-driven retirement (`GC-H2`, `F4`).
 
 use super::pool::ParserWorkerPool;
 use super::pool_io::poll_retiring_step;
@@ -23,15 +12,9 @@ use tokio::sync::{watch, Notify, OwnedSemaphorePermit};
 /// process or helper I/O thread has not yet settled (`F4`).
 pub(super) const REAPER_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Authoritative outcome of a bounded parser-pool retirement attempt (`GC-H2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParserRetireResult {
-  /// Admission is closed, zero parses are in flight, zero idle or retiring
-  /// workers remain, every spawned worker process has been reaped
-  /// (`spawned == reaped`), and the persistent reaper thread has terminated.
   Retired,
-  /// One or more in-flight parses, worker processes, helper I/O threads, or
-  /// the persistent reaper thread have not yet settled before the deadline.
   Pending,
 }
 
@@ -322,20 +305,17 @@ impl ParserWorkerPool {
     true
   }
 
-  /// True when all workers and in-flight parses have settled (reaper may now
-  /// be shut down and joined).
   fn workers_settled_for_shutdown(&self) -> bool {
-    self.is_closed()
-      && self.in_flight_count() == 0
+    let retiring = lock_state(&self.retiring.0);
+    let settled_retiring = retiring.workers.is_empty() && retiring.active_reaps == 0;
+    let closed_and_empty = self.is_closed() && self.in_flight_count() == 0;
+    drop(retiring);
+    settled_retiring
+      && closed_and_empty
       && self.idle_worker_count() == 0
-      && self.retiring_worker_count() == 0
       && self.spawned_worker_count() == self.reaped_worker_count()
   }
 
-  /// Authoritative retirement predicate (`GC-H2`, `F4`): true only when
-  /// admission is closed, zero parses are in flight, zero idle or retiring
-  /// workers remain, every spawned worker process has been reaped, and the
-  /// persistent reaper thread has terminated.
   pub fn is_fully_retired(&self) -> bool {
     self.workers_settled_for_shutdown() && self.is_reaper_terminated()
   }
@@ -362,10 +342,7 @@ impl ParserWorkerPool {
         Err(still_pending) => {
           let remaining = deadline_at.saturating_duration_since(Instant::now());
           if remaining.is_zero() {
-            if let Some(guard) = in_flight.take() {
-              guard.release_accounting();
-            }
-            self.enqueue_retiring(vec![still_pending]);
+            self.enqueue_retiring_with_in_flight(vec![still_pending], in_flight.take());
             return (false, None);
           }
           std::thread::sleep(remaining.min(Duration::from_millis(5)));
@@ -375,19 +352,36 @@ impl ParserWorkerPool {
     }
   }
 
-  /// Moves unsettled workers into the pool's shared retirement queue and wakes
-  /// the persistent event-driven reaper via `Condvar` (`F4`).
-  pub(super) fn enqueue_retiring(&self, workers: Vec<RetiringWorker>) {
-    if workers.is_empty() {
+  /// Atomically registers `workers` in [`RetiringState`] and releases `in_flight`
+  /// accounting under `self.retiring`'s mutex so neither shutdown nor the reaper
+  /// can observe a gap between active accounting and retirement ownership (`F4`).
+  pub(super) fn enqueue_retiring_with_in_flight(
+    &self,
+    workers: Vec<RetiringWorker>,
+    mut in_flight: Option<&mut InFlight>,
+  ) {
+    if workers.is_empty() && in_flight.is_none() {
       return;
     }
     let (lock, condvar) = &*self.retiring;
     {
       let mut state = lock_state(lock);
-      state.workers.extend(workers);
-      condvar.notify_one();
+      let had_workers = !workers.is_empty();
+      if had_workers {
+        state.workers.extend(workers);
+      }
+      if let Some(guard) = in_flight.take() {
+        guard.release_accounting();
+      }
+      if had_workers {
+        condvar.notify_one();
+      }
     }
     self.retire_notify.notify_waiters();
+  }
+
+  pub(super) fn enqueue_retiring(&self, workers: Vec<RetiringWorker>) {
+    self.enqueue_retiring_with_in_flight(workers, None);
   }
 
   /// Moves all currently idle workers into [`RetiringState`] without blocking.

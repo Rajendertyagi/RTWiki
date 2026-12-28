@@ -344,6 +344,24 @@ export async function batchDeletePages(ids: string[], signal?: AbortSignal): Pro
   }
   return trashedIds
 }
+export async function listTrashedPages(signal?: AbortSignal): Promise<PagesResult> {
+  return requestJson(`${API_BASE}/pages/trash`, {
+    signal,
+    schema: PagesResultSchema,
+    fallbackError: 'Failed to fetch trashed pages'
+  })
+}
+
+export async function restorePage(id: string, signal?: AbortSignal): Promise<Page> {
+  const data = await requestJson(`${API_BASE}/pages/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    signal,
+    schema: PageEnvelopeSchema,
+    fallbackError: 'Failed to restore page'
+  })
+  observePage(data.page)
+  return data.page
+}
 
 /**
  * Restores many trashed pages through `POST /api/pages/batch-restore`,
