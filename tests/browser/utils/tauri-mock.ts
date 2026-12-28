@@ -16,18 +16,8 @@ export interface TauriMockOptions {
   closeBehavior?: 'minimize' | 'quit' | 'ask' | 'reject'
 }
 
-interface InjectedTauriMocks {
-  mockIPC: (
-    cb: (cmd: string, payload?: Record<string, unknown>) => unknown,
-    options?: { shouldMockEvents?: boolean }
-  ) => void
-  mockWindows: (current: string, ...additionalWindows: string[]) => void
-  clearMocks: () => void
-}
-
 interface TauriMockWindow {
   isTauri?: boolean
-  __rtwikiTauriMocks?: InjectedTauriMocks
   __rtwikiInvoked?: string[]
   __TAURI_INTERNALS__?: {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
@@ -36,11 +26,10 @@ interface TauriMockWindow {
 
 const require = createRequire(import.meta.url)
 const tauriMocksCjs = readFileSync(require.resolve('@tauri-apps/api/mocks'), 'utf8')
-const tauriMocksInitScript = `;(function (exports) {\n${tauriMocksCjs}\n})((window.__rtwikiTauriMocks = {}));`
 
 /**
- * Installs the official Tauri IPC + window mocks on `page` before any page
- * scripts execute.
+ * Installs the official Tauri IPC + window mocks on `page` in a single
+ * `page.addInitScript()` call before any page scripts execute.
  */
 export async function installTauriMock(page: Page, options: TauriMockOptions = {}): Promise<void> {
   const config = {
@@ -48,38 +37,38 @@ export async function installTauriMock(page: Page, options: TauriMockOptions = {
     closeBehavior: options.closeBehavior ?? 'minimize'
   }
 
-  await page.addInitScript({ content: tauriMocksInitScript })
-  await page.addInitScript((cfg) => {
-    const win = window as unknown as TauriMockWindow
-    const mocks = win.__rtwikiTauriMocks
-    if (!mocks) {
-      throw new Error('Official @tauri-apps/api/mocks runtime failed to initialize')
-    }
+  const content = `;(function (cfg) {
+  const mocks = {};
+  (function (exports) {
+${tauriMocksCjs}
+  })(mocks);
 
-    const invoked: string[] = []
-    win.__rtwikiInvoked = invoked
+  const invoked = [];
+  window.__rtwikiInvoked = invoked;
 
-    mocks.mockWindows(cfg.windowLabel)
-    mocks.mockIPC(
-      (cmd) => {
-        invoked.push(cmd)
-        if (cmd === 'plugin:window|is_maximized') return false
-        if (cmd === 'get_close_behavior') {
-          if (cfg.closeBehavior === 'reject') {
-            throw new Error('desktop.json unreadable')
-          }
-          return cfg.closeBehavior
+  mocks.mockWindows(cfg.windowLabel);
+  mocks.mockIPC(
+    function (cmd) {
+      invoked.push(cmd);
+      if (cmd === 'plugin:window|is_maximized') return false;
+      if (cmd === 'get_close_behavior') {
+        if (cfg.closeBehavior === 'reject') {
+          throw new Error('desktop.json unreadable');
         }
-        return undefined
-      },
-      { shouldMockEvents: true }
-    )
+        return cfg.closeBehavior;
+      }
+      return undefined;
+    },
+    { shouldMockEvents: true }
+  );
 
-    // Tauri's native webview bootstrap sets `window.isTauri = true`; the mock
-    // package sets `__TAURI_INTERNALS__` and `__TAURI_EVENT_PLUGIN_INTERNALS__`
-    // without toggling `isTauri`, so set it explicitly to mirror native mode.
-    win.isTauri = true
-  }, config)
+  // Tauri's native webview bootstrap sets window.isTauri = true; the mock
+  // package sets __TAURI_INTERNALS__ and __TAURI_EVENT_PLUGIN_INTERNALS__
+  // without toggling isTauri, so set it explicitly to mirror native mode.
+  window.isTauri = true;
+})(${JSON.stringify(config)});`
+
+  await page.addInitScript({ content })
 }
 
 /** Returns the list of non-event IPC commands invoked on `page`. */
