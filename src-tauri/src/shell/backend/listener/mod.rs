@@ -80,11 +80,26 @@ struct ListenerState {
 }
 
 impl ListenerState {
-  /// Preserve-first error recording: never cleared by a later clean stop (`GC-M1`).
-  fn record_error(&mut self, err: String) {
-    if self.last_error.is_none() {
-      self.last_error = Some(err);
+  /// Settles `slot` in place within `budget`, recording any serve error/panic
+  /// with preserve-first semantics (`GC-M1`) and clearing `slot` once settled.
+  async fn settle_slot(
+    slot: &mut Option<ListenerSlot>,
+    last_error: &mut Option<String>,
+    budget: Duration,
+  ) -> bool {
+    let Some(active) = slot.as_mut() else {
+      return true;
+    };
+    let (settled, err) = active.settle(budget).await;
+    if let Some(err) = err {
+      if last_error.is_none() {
+        *last_error = Some(err);
+      }
     }
+    if settled {
+      *slot = None;
+    }
+    settled
   }
 }
 
@@ -171,41 +186,33 @@ impl ListenerControl {
     timeout: Duration,
   ) -> bool {
     let mut state = self.state.lock().await;
-    // One retiring listener at a time.
-    if let Some(retiring) = state.retiring.as_mut() {
-      let (settled, err) = retiring.settle(timeout).await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if !settled {
-        log::warn!("The previous HTTP listener is still draining; keeping the current one");
-        return false;
-      }
-      state.retiring = None;
+    let ListenerState {
+      ref mut retiring,
+      ref mut last_error,
+      ..
+    } = *state;
+    if !ListenerState::settle_slot(retiring, last_error, timeout).await {
+      log::warn!("The previous HTTP listener is still draining; keeping the current one");
+      return false;
     }
     let new_slot = Self::spawn(prepared.listener, router);
     let port = new_slot.port;
-    // Publish the replacement BEFORE any further await: from here on a
-    // cancellation leaves it serving.
+    state.epoch = state.epoch.wrapping_add(1);
     let old = state.current.replace(new_slot);
     self.port.store(port, Ordering::SeqCst);
     if let Some(old) = old {
       old.cancel.cancel();
-      // Persistent ownership before the cancellable wait.
       state.retiring = Some(old);
     }
-    if let Some(retiring) = state.retiring.as_mut() {
-      let (settled, err) = retiring.settle(timeout).await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if settled {
-        state.retiring = None;
-      } else {
-        log::warn!(
-          "The previous HTTP listener did not drain within {timeout:?}; it accepts no new connections and is kept for a later stop"
-        );
-      }
+    let ListenerState {
+      ref mut retiring,
+      ref mut last_error,
+      ..
+    } = *state;
+    if !ListenerState::settle_slot(retiring, last_error, timeout).await {
+      log::warn!(
+        "The previous HTTP listener did not drain within {timeout:?}; it accepts no new connections and is kept for a later stop"
+      );
     }
     true
   }
@@ -258,18 +265,10 @@ impl ListenerControl {
   /// Cancels and settles `state.probing` in place. On timeout the slot stays
   /// owned in `state.probing` so a later stop or install can settle it.
   async fn cancel_and_settle_probing(state: &mut ListenerState, budget: Duration) -> bool {
-    let Some(probing) = state.probing.as_mut() else {
-      return true;
-    };
-    probing.cancel.cancel();
-    let (settled, err) = probing.settle(budget).await;
-    if let Some(err) = err {
-      state.record_error(err);
+    if let Some(probing) = state.probing.as_mut() {
+      probing.cancel.cancel();
     }
-    if settled {
-      state.probing = None;
-    }
-    settled
+    ListenerState::settle_slot(&mut state.probing, &mut state.last_error, budget).await
   }
 
   /// Starts `prepared` in `state.probing`, drops `self.state` before running
@@ -283,19 +282,14 @@ impl ListenerControl {
     drain_timeout: Duration,
     probe_timeout: Duration,
     shutdown_intent: &ShutdownIntent,
+    on_publish: impl FnOnce(u16),
   ) -> Result<(), InstallError> {
-    let (expected_epoch, probe_port, probe_cancel, seen_seq) = {
+    let (expected_epoch, probe_port, probe_cancel, candidate_guard, seen_seq) = {
       let mut state = self.state.lock().await;
-      if let Some(retiring) = state.retiring.as_mut() {
-        let (settled, err) = retiring.settle(drain_timeout).await;
-        if let Some(err) = err {
-          state.record_error(err);
-        }
-        if !settled {
-          log::warn!("The previous HTTP listener is still draining; keeping the current one");
-          return Err(InstallError::RetiringBusy);
-        }
-        state.retiring = None;
+      let s = &mut *state;
+      if !ListenerState::settle_slot(&mut s.retiring, &mut s.last_error, drain_timeout).await {
+        log::warn!("The previous HTTP listener is still draining; keeping the current one");
+        return Err(InstallError::RetiringBusy);
       }
       if state.probing.is_some()
         && !Self::cancel_and_settle_probing(&mut state, drain_timeout).await
@@ -312,11 +306,12 @@ impl ListenerControl {
       let new_slot = Self::spawn(prepared.listener, router);
       let port = new_slot.port;
       let cancel = new_slot.cancel.clone();
+      let candidate_guard = cancel.clone().drop_guard();
       let epoch = state.epoch;
       let seq = shutdown_intent.sequence();
       // Persistent ownership (token + JoinHandle) before dropping the lock.
       state.probing = Some(new_slot);
-      (epoch, port, cancel, seq)
+      (epoch, port, cancel, candidate_guard, seq)
     };
 
     // Out-of-lock async probe raced against direct stop cancellation and shutdown.
@@ -348,33 +343,37 @@ impl ListenerControl {
     }
 
     let still_owned = state.epoch == expected_epoch
-      && state.current.is_some()
-      && state.probing.as_ref().map(|slot| slot.port) == Some(probe_port);
+      && !probe_cancel.is_cancelled()
+      && state
+        .current
+        .as_ref()
+        .is_some_and(|slot| !slot.cancel.is_cancelled())
+      && state
+        .probing
+        .as_ref()
+        .is_some_and(|slot| slot.port == probe_port && !slot.cancel.is_cancelled());
     if !still_owned {
       let _ = Self::cancel_and_settle_probing(&mut state, drain_timeout).await;
       return Err(InstallError::OwnershipChanged);
     }
 
     let new_slot = state.probing.take().ok_or(InstallError::OwnershipChanged)?;
+    // Disarm the candidate drop guard only upon successful publication.
+    candidate_guard.disarm();
     state.epoch = state.epoch.wrapping_add(1);
     let old = state.current.replace(new_slot);
     self.port.store(probe_port, Ordering::SeqCst);
+    // Publish all caller-owned port state synchronously before any cancellable drain wait.
+    on_publish(probe_port);
     if let Some(old) = old {
       old.cancel.cancel();
       state.retiring = Some(old);
     }
-    if let Some(retiring) = state.retiring.as_mut() {
-      let (settled, err) = retiring.settle(drain_timeout).await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if settled {
-        state.retiring = None;
-      } else {
-        log::warn!(
-          "The previous HTTP listener did not drain within {drain_timeout:?}; it accepts no new connections and is kept for a later stop"
-        );
-      }
+    let s = &mut *state;
+    if !ListenerState::settle_slot(&mut s.retiring, &mut s.last_error, drain_timeout).await {
+      log::warn!(
+        "The previous HTTP listener did not drain within {drain_timeout:?}; it accepts no new connections and is kept for a later stop"
+      );
     }
     Ok(())
   }
@@ -391,6 +390,7 @@ impl ListenerControl {
     }
     let slot = Self::spawn(prepared.listener, router);
     let port = slot.port;
+    state.epoch = state.epoch.wrapping_add(1);
     state.current = Some(slot);
     self.port.store(port, Ordering::SeqCst);
     Ok(port)
@@ -405,8 +405,8 @@ impl ListenerControl {
   pub(super) async fn stop(&self, timeout: Duration) -> ListenerStopResult {
     let mut state = self.state.lock().await;
     let deadline = Instant::now() + timeout;
+    state.epoch = state.epoch.wrapping_add(1);
     self.port.store(0, Ordering::SeqCst);
-    // Cancel in place; ownership never leaves the state.
     if let Some(slot) = state.current.as_mut() {
       slot.cancel.cancel();
     }
@@ -417,66 +417,38 @@ impl ListenerControl {
       slot.cancel.cancel();
     }
 
-    // Settle any in-flight candidate probe before retiring/current.
-    if let Some(probing) = state.probing.as_mut() {
-      let (settled, err) = probing
-        .settle(deadline.saturating_duration_since(Instant::now()))
-        .await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if !settled {
-        log::warn!(
-          "A candidate HTTP listener is still draining; all listeners stay owned for a later stop"
-        );
-        return ListenerStopResult {
-          settled: false,
-          error: state.last_error.clone(),
-        };
-      }
-      state.probing = None;
+    let remaining = |d: Instant| d.saturating_duration_since(Instant::now());
+    let s = &mut *state;
+    if !ListenerState::settle_slot(&mut s.probing, &mut s.last_error, remaining(deadline)).await {
+      log::warn!(
+        "A candidate HTTP listener is still draining; all listeners stay owned for a later stop"
+      );
+      return ListenerStopResult {
+        settled: false,
+        error: s.last_error.clone(),
+      };
     }
-
-    // Settle a predecessor first: at most one listener is ever retiring.
-    if let Some(retiring) = state.retiring.as_mut() {
-      let (settled, err) = retiring
-        .settle(deadline.saturating_duration_since(Instant::now()))
-        .await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if !settled {
-        log::warn!(
-          "A previous HTTP listener is still draining; the current one was cancelled and both stay owned for a later stop"
-        );
-        return ListenerStopResult {
-          settled: false,
-          error: state.last_error.clone(),
-        };
-      }
-      state.retiring = None;
+    if !ListenerState::settle_slot(&mut s.retiring, &mut s.last_error, remaining(deadline)).await {
+      log::warn!(
+        "A previous HTTP listener is still draining; the current one was cancelled and both stay owned for a later stop"
+      );
+      return ListenerStopResult {
+        settled: false,
+        error: s.last_error.clone(),
+      };
     }
-    if let Some(current) = state.current.as_mut() {
-      let (settled, err) = current
-        .settle(deadline.saturating_duration_since(Instant::now()))
-        .await;
-      if let Some(err) = err {
-        state.record_error(err);
-      }
-      if !settled {
-        log::warn!(
-          "HTTP listener did not drain within {timeout:?}; continuing (it accepts no new connections)"
-        );
-        return ListenerStopResult {
-          settled: false,
-          error: state.last_error.clone(),
-        };
-      }
-      state.current = None;
+    if !ListenerState::settle_slot(&mut s.current, &mut s.last_error, remaining(deadline)).await {
+      log::warn!(
+        "HTTP listener did not drain within {timeout:?}; continuing (it accepts no new connections)"
+      );
+      return ListenerStopResult {
+        settled: false,
+        error: s.last_error.clone(),
+      };
     }
     ListenerStopResult {
       settled: true,
-      error: state.last_error.clone(),
+      error: s.last_error.clone(),
     }
   }
 

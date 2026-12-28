@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { UI_TEXT } from '../src/web/config/index.js'
+import { resetTauriCoreMocks, setTauriActive, setTauriInvoke } from './utils/tauri-mocks.js'
 
 /**
  * Restart design: the embedded shell owns the Rust backend and restarts it
@@ -13,24 +14,20 @@ import { UI_TEXT } from '../src/web/config/index.js'
  *  - desktop restart calls `invoke('restart_server', { port })` once with zero `/health` fetch
  */
 
-let tauriActive = false
 let invokeCalls: Array<{ cmd: string; args: unknown }> = []
 let fetchCalls: string[] = []
 const realFetch = globalThis.fetch
 
-mock.module('@tauri-apps/api/core', () => ({
-  isTauri: () => tauriActive,
-  invoke: async (cmd: string, args?: unknown) => {
-    invokeCalls.push({ cmd, args })
-  }
-}))
-
 const { restartServerOnPort } = await import('../src/web/services/server-settings-api.js')
 
 beforeEach(() => {
-  tauriActive = false
+  resetTauriCoreMocks()
   invokeCalls = []
   fetchCalls = []
+  setTauriInvoke(async <T = unknown>(cmd: string, args?: unknown) => {
+    invokeCalls.push({ cmd, args })
+    return undefined as T
+  })
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     fetchCalls.push(String(input))
     throw new Error('restartServerOnPort must not issue /health fetches')
@@ -39,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch
+  resetTauriCoreMocks()
 })
 
 describe('browser-mode restart message', () => {
@@ -56,14 +54,14 @@ describe('browser-mode restart message', () => {
 
 describe('restartServerOnPort IPC contract', () => {
   it('is a no-op outside the desktop shell', async () => {
-    tauriActive = false
+    setTauriActive(false)
     await restartServerOnPort(4567)
     expect(invokeCalls).toEqual([])
     expect(fetchCalls).toEqual([])
   })
 
   it('invokes restart_server once with zero /health fetch', async () => {
-    tauriActive = true
+    setTauriActive(true)
     await restartServerOnPort(4567)
     expect(invokeCalls).toEqual([{ cmd: 'restart_server', args: { port: 4567 } }])
     expect(fetchCalls).toEqual([])

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
+import { resetTauriCoreMocks, setTauriActive } from './utils/tauri-mocks.js'
 
-let tauriActive = false
 let isEnabledImpl: () => Promise<boolean> = async () => true
 let enableImpl: () => Promise<void> = async () => {}
 let disableImpl: () => Promise<void> = async () => {}
@@ -9,10 +9,6 @@ let requestPermissionImpl: () => Promise<'granted' | 'denied' | 'default'> = asy
 let sendNotificationImpl: (payload: { title: string; body?: string }) => void = () => {}
 let browserNotifyCalls = 0
 let browserNotifyResult = true
-
-mock.module('@tauri-apps/api/core', () => ({
-  isTauri: () => tauriActive
-}))
 
 mock.module('@tauri-apps/plugin-autostart', () => ({
   isEnabled: () => isEnabledImpl(),
@@ -42,7 +38,7 @@ const { resetOsNotifyLatchForTests, showOsNotification } = await import(
 let warnSpy: ReturnType<typeof jest.spyOn>
 
 beforeEach(() => {
-  tauriActive = false
+  resetTauriCoreMocks()
   isEnabledImpl = async () => true
   enableImpl = async () => {}
   disableImpl = async () => {}
@@ -57,12 +53,13 @@ beforeEach(() => {
 
 afterEach(() => {
   warnSpy.mockRestore()
+  resetTauriCoreMocks()
 })
 
 describe('native-bridge', () => {
   test('isNativeMode uses official isTauri() guard', () => {
     expect(isNativeMode()).toBe(false)
-    tauriActive = true
+    setTauriActive(true)
     expect(isNativeMode()).toBe(true)
   })
 
@@ -81,7 +78,7 @@ describe('native-bridge', () => {
   })
 
   test('autostart surfaces plugin failures instead of swallowing them', async () => {
-    tauriActive = true
+    setTauriActive(true)
     isEnabledImpl = async () => {
       throw new Error('registry denied')
     }
@@ -103,7 +100,7 @@ describe('native-bridge', () => {
   })
 
   test('autostart succeeds inside Tauri', async () => {
-    tauriActive = true
+    setTauriActive(true)
     const state = await getAutostartState()
     expect(state).toEqual({ available: true, enabled: true })
 
@@ -115,7 +112,7 @@ describe('native-bridge', () => {
   })
 
   test('sendNativeNotification returns status requested on success', async () => {
-    tauriActive = true
+    setTauriActive(true)
     const payloads: Array<{ title: string; body?: string }> = []
     sendNotificationImpl = (payload) => {
       payloads.push(payload)
@@ -131,7 +128,7 @@ describe('native-bridge', () => {
     expect(unsupported.ok).toBe(false)
     if (!unsupported.ok) expect(unsupported.reason).toBe('unsupported')
 
-    tauriActive = true
+    setTauriActive(true)
     isPermissionGrantedImpl = async () => false
     requestPermissionImpl = async () => 'denied'
     const denied = await sendNativeNotification('Title')
@@ -153,7 +150,7 @@ describe('native-bridge', () => {
 
 describe('os-notify', () => {
   test('falls back to browser notifications only when native is unsupported', async () => {
-    tauriActive = false
+    setTauriActive(false)
     const shown = await showOsNotification('Reminder', 'Body')
     expect(shown).toBe(true)
     expect(browserNotifyCalls).toBe(1)
@@ -161,7 +158,7 @@ describe('os-notify', () => {
   })
 
   test('does not fall back on denied/failed and reports once until recovery', async () => {
-    tauriActive = true
+    setTauriActive(true)
     isPermissionGrantedImpl = async () => false
     requestPermissionImpl = async () => 'denied'
 

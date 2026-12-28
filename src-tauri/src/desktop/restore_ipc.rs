@@ -255,40 +255,53 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
   }
   match entry {
     BackendEntry::Running(backend) => {
-      let bound = backend
-        .restart_on_port(port, LISTENER_DRAIN_TIMEOUT)
+      let publish_app = app.clone();
+      let handoff_app = app.clone();
+      let shutdown_intent = backend.shutdown_intent();
+      backend
+        .restart_on_port_with_handoff(
+          port,
+          LISTENER_DRAIN_TIMEOUT,
+          move |bound| {
+            if let Some(state) = publish_app.try_state::<ShellState>() {
+              if let Ok(mut guard) = state.port.lock() {
+                *guard = bound;
+              }
+              if let Ok(mut payload) = state.startup_recovery_payload.lock() {
+                *payload = None;
+              }
+              if let Ok(mut latched) = state.last_terminal_restore.lock() {
+                *latched = None;
+              }
+            }
+          },
+          move |bound| async move {
+            // Navigate the WebView while still holding the backend's restart
+            // mutex so no concurrent restart or shutdown can interleave. If
+            // navigation fails (and shutdown was not requested), surface the
+            // native recovery dialog rather than returning Ok on a dead window.
+            if let Some(window) = main_window(&handoff_app) {
+              let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
+                crate::shell::backend::BackendError::Message(format!(
+                  "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
+                ))
+              })?;
+              if let Err(err) =
+                super::navigation::navigate_with_retry(&window, &url, 3, &shutdown_intent).await
+              {
+                if !shutdown_intent.is_requested() {
+                  super::navigation::show_navigation_failed_dialog(&handoff_app, bound, &err);
+                }
+                return Err(crate::shell::backend::BackendError::Message(format!(
+                  "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
+                )));
+              }
+            }
+            Ok(())
+          },
+        )
         .await
-        .map_err(|err| err.to_string())?;
-      if let Some(state) = app.try_state::<ShellState>() {
-        if let Ok(mut guard) = state.port.lock() {
-          *guard = bound;
-        }
-        if let Ok(mut payload) = state.startup_recovery_payload.lock() {
-          *payload = None;
-        }
-        if let Ok(mut latched) = state.last_terminal_restore.lock() {
-          *latched = None;
-        }
-      }
-      // Navigate the WebView to the new origin now that the shell's health probe
-      // succeeded and the listener swap is published. If navigation still fails,
-      // the old port is already drained, so surface a native recovery dialog
-      // with "Open in browser" and "Quit RTWiki" rather than returning Ok on a
-      // dead window.
-      if let Some(window) = main_window(&app) {
-        let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
-          format!(
-            "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
-          )
-        })?;
-        if let Err(err) = super::navigation::navigate_with_retry(&window, &url, 3) {
-          super::navigation::show_navigation_failed_dialog(&app, bound, &err);
-          return Err(format!(
-            "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
-          ));
-        }
-      }
-      Ok(())
+        .map_err(|err| err.to_string())
     }
     BackendEntry::Borrowed { .. } => {
       Err("This server was started elsewhere and cannot be restarted here".to_string())

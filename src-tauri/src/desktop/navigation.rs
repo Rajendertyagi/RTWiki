@@ -40,16 +40,21 @@ impl Drop for RedirectGuard {
   }
 }
 
-/// Navigates `window` to `url` with bounded retries (covers transient WebView2
-/// navigation errors immediately after a listener swap).
-pub(crate) fn navigate_with_retry(
+/// Navigates `window` to `url` with bounded async retries (covers transient
+/// WebView2 navigation errors immediately after a listener swap). Aborts
+/// immediately if `shutdown_intent` becomes requested between attempts.
+pub(crate) async fn navigate_with_retry(
   window: &tauri::WebviewWindow,
   url: &Url,
   attempts: usize,
+  shutdown_intent: &crate::core::shutdown_intent::ShutdownIntent,
 ) -> Result<(), String> {
   let max_attempts = attempts.max(1);
   let mut last_error = String::new();
   for attempt in 1..=max_attempts {
+    if shutdown_intent.is_requested() {
+      return Err("The RTWiki backend has stopped; reopen RTWiki.".to_string());
+    }
     match window.navigate(url.clone()) {
       Ok(()) => return Ok(()),
       Err(err) => {
@@ -58,7 +63,7 @@ pub(crate) fn navigate_with_retry(
           "Window navigation to {url} failed on attempt {attempt}/{max_attempts}: {last_error}"
         );
         if attempt < max_attempts {
-          std::thread::sleep(std::time::Duration::from_millis(50));
+          tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
       }
     }

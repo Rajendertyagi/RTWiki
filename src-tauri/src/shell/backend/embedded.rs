@@ -115,13 +115,22 @@ impl EmbeddedBackend {
 
   /// Rebind the listener to `port` without ever stopping the working server
   /// first (`GC-H4`): checks `shutdown_intent.is_requested()` immediately,
-  /// takes the shared `restart` mutex with `try_lock`, and re-checks shutdown
-  /// after acquiring it.
-  pub async fn restart_on_port(
+  /// takes the shared `restart` mutex with `try_lock`, publishes all port state
+  /// atomically before any cancellable old-listener drain wait, and keeps the
+  /// restart mutex held through the post-publish `on_handoff` step (e.g.
+  /// desktop WebView navigation).
+  pub async fn restart_on_port_with_handoff<P, H, Fut, T>(
     &self,
     port: u16,
     drain_timeout: Duration,
-  ) -> Result<u16, BackendError> {
+    on_publish: P,
+    on_handoff: H,
+  ) -> Result<T, BackendError>
+  where
+    P: FnOnce(u16),
+    H: FnOnce(u16) -> Fut,
+    Fut: std::future::Future<Output = Result<T, BackendError>>,
+  {
     if self.state.shutdown_intent.is_requested() {
       return Err(BackendError::Message(
         "The RTWiki backend has stopped; reopen RTWiki.".to_string(),
@@ -143,7 +152,13 @@ impl EmbeddedBackend {
     let old_port = self.current_port();
     if port == old_port && self.listener.is_ready().await {
       log::info!("RTWiki backend already listening on port {port}; nothing to restart");
-      return Ok(old_port);
+      on_publish(old_port);
+      if self.state.shutdown_intent.is_requested() {
+        return Err(BackendError::Message(
+          "The RTWiki backend has stopped; reopen RTWiki.".to_string(),
+        ));
+      }
+      return on_handoff(old_port).await;
     }
     let prepared = match self.listener.bind(port).await {
       Ok(prepared) => prepared,
@@ -161,6 +176,7 @@ impl EmbeddedBackend {
       }
     };
     let bound = prepared.port();
+    let state_ref = &self.state;
     if let Err(err) = self
       .listener
       .install_probed(
@@ -169,6 +185,10 @@ impl EmbeddedBackend {
         drain_timeout,
         HEALTH_PROBE_TIMEOUT,
         &self.state.shutdown_intent,
+        move |published_port| {
+          state_ref.set_current_port(published_port);
+          on_publish(published_port);
+        },
       )
       .await
     {
@@ -198,9 +218,29 @@ impl EmbeddedBackend {
         },
       });
     }
-    self.state.set_current_port(bound);
     log::info!("RTWiki backend listening on http://{}:{bound}", self.host());
-    Ok(bound)
+    if self.state.shutdown_intent.is_requested() {
+      return Err(BackendError::Message(
+        "The RTWiki backend has stopped; reopen RTWiki.".to_string(),
+      ));
+    }
+    on_handoff(bound).await
+  }
+
+  /// Rebind the listener to `port` without a desktop handoff step.
+  pub async fn restart_on_port(
+    &self,
+    port: u16,
+    drain_timeout: Duration,
+  ) -> Result<u16, BackendError> {
+    self
+      .restart_on_port_with_handoff(
+        port,
+        drain_timeout,
+        |_| {},
+        |bound| async move { Ok(bound) },
+      )
+      .await
   }
 }
 

@@ -280,6 +280,7 @@ async fn install_probed_publishes_healthy_replacement_and_retires_old() {
       Duration::from_secs(5),
       Duration::from_secs(1),
       &intent,
+      |_| {},
     )
     .await
     .expect("healthy replacement installs");
@@ -313,6 +314,7 @@ async fn install_probed_failed_health_probe_leaves_old_listener_live() {
       Duration::from_secs(5),
       Duration::from_secs(1),
       &intent,
+      |_| {},
     )
     .await
     .expect_err("503 candidate must be refused");
@@ -361,6 +363,7 @@ async fn install_probed_shutdown_during_probe_cancels_candidate_and_preserves_ol
           Duration::from_secs(5),
           Duration::from_secs(10),
           &intent,
+          |_| {},
         )
         .await
     })
@@ -417,6 +420,7 @@ async fn install_probed_stop_during_probe_settles_probing_slot() {
           Duration::from_secs(5),
           Duration::from_secs(10),
           &intent,
+          |_| {},
         )
         .await
     })
@@ -488,6 +492,7 @@ async fn install_probed_timeout_with_unsettled_candidate_retains_handle_until_st
       Duration::from_millis(30),
       Duration::from_millis(50),
       &intent,
+      |_| {},
     )
     .await
     .expect_err("probe timeout must fail");
@@ -543,6 +548,7 @@ async fn install_probed_cancelled_future_keeps_probing_slot_owned() {
           Duration::from_secs(5),
           Duration::from_secs(10),
           &intent,
+          |_| {},
         )
         .await
     })
@@ -558,11 +564,169 @@ async fn install_probed_cancelled_future_keeps_probing_slot_owned() {
     .expect_err("install task should be aborted");
   assert!(join_err.is_cancelled());
 
-  // Aborting the caller future must leave the probing candidate owned, not leaked.
+  // Aborting the caller future cancels the candidate via CancellationToken::drop_guard()
+  // while keeping its unsettled handle owned until the in-flight handler exits.
   assert_eq!(control.current_port(), Some(first));
   assert_eq!(control.owned_handles().await, 2);
+  {
+    let state = control.state.lock().await;
+    assert!(
+      state
+        .probing
+        .as_ref()
+        .is_some_and(|slot| slot.cancel.is_cancelled()),
+      "drop_guard must cancel the abandoned candidate listener"
+    );
+  }
 
   let _ = probe_release_tx.send(true);
+  // Once released, the cancelled candidate stops accepting connections on its own.
+  let candidate_port = {
+    let state = control.state.lock().await;
+    state
+      .probing
+      .as_ref()
+      .map(|slot| slot.port)
+      .expect("probing port")
+  };
+  wait_until("cancelled candidate to close socket", || {
+    std::net::TcpStream::connect(("127.0.0.1", candidate_port)).is_err()
+  })
+  .await;
   assert!(control.stop(Duration::from_secs(5)).await.settled);
   assert_eq!(control.owned_handles().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_publishes_all_port_state_before_cancellable_drain() {
+  use std::sync::atomic::{AtomicU16, Ordering};
+
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = ShutdownIntent::new();
+  let (router, mut entered, release) = gated_router();
+  let first = control.start(0, router.clone()).await.expect("first");
+  let client = tokio::spawn(async move { http_get(first, "/slow").await });
+  entered.recv().await.expect("slow handler entered");
+
+  let prepared = control.bind(0).await.expect("bind replacement");
+  let second = prepared.port();
+  let published_port = Arc::new(AtomicU16::new(first));
+
+  let installing = {
+    let control = Arc::clone(&control);
+    let published_port = Arc::clone(&published_port);
+    tokio::spawn(async move {
+      control
+        .install_probed(
+          prepared,
+          router,
+          Duration::from_secs(30),
+          Duration::from_secs(2),
+          &intent,
+          |port| {
+            published_port.store(port, Ordering::SeqCst);
+          },
+        )
+        .await
+    })
+  };
+
+  wait_until("on_publish callback to run before drain completes", || {
+    published_port.load(Ordering::SeqCst) == second
+  })
+  .await;
+
+  // Cancel the install future while the old listener is still draining.
+  installing.abort();
+  assert!(installing
+    .await
+    .expect_err("install future aborted mid-drain")
+    .is_cancelled());
+
+  // Both ListenerControl and the caller's published port state stay consistent.
+  assert_eq!(control.current_port(), Some(second));
+  assert_eq!(published_port.load(Ordering::SeqCst), second);
+  assert!(http_get(second, "/health")
+    .await
+    .starts_with("HTTP/1.1 200"));
+
+  release.send(true).expect("release slow handler");
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+  let response = client.await.expect("client task");
+  assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_probed_rejects_cancelled_candidate_after_timed_out_stop() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  let control = Arc::new(ListenerControl::new("127.0.0.1"));
+  let intent = Arc::new(ShutdownIntent::new());
+  let (router, mut slow_entered, slow_release) = gated_router();
+  let first = control.start(0, router).await.expect("first");
+  let client = tokio::spawn(async move { http_get(first, "/slow").await });
+  slow_entered
+    .recv()
+    .await
+    .expect("slow handler on first listener");
+
+  let (probe_entered_tx, mut probe_entered_rx) = mpsc::channel(2);
+  let (probe_release_tx, probe_release_rx) = watch::channel(false);
+  let slow_health = Router::new().route(
+    "/health",
+    get(move || {
+      let entered = probe_entered_tx.clone();
+      let mut release = probe_release_rx.clone();
+      async move {
+        let _ = entered.send(()).await;
+        let _ = release.wait_for(|open| *open).await;
+        "ok"
+      }
+    }),
+  );
+  let prepared = control.bind(0).await.expect("bind candidate");
+  let published = Arc::new(AtomicBool::new(false));
+
+  let installing = {
+    let control = Arc::clone(&control);
+    let intent = Arc::clone(&intent);
+    let published = Arc::clone(&published);
+    tokio::spawn(async move {
+      control
+        .install_probed(
+          prepared,
+          slow_health,
+          Duration::from_secs(5),
+          Duration::from_secs(10),
+          &intent,
+          |_| {
+            published.store(true, Ordering::SeqCst);
+          },
+        )
+        .await
+    })
+  };
+
+  probe_entered_rx
+    .recv()
+    .await
+    .expect("probe reached /health");
+
+  // stop() times out because `first` has an active /slow request, leaving both
+  // `current` and `probing` present in `state`, but cancelled and with a bumped epoch.
+  assert!(!control.stop(Duration::from_millis(30)).await.settled);
+
+  // Even when the probe now returns 200 OK, publication must be rejected.
+  let _ = probe_release_tx.send(true);
+  let err = installing
+    .await
+    .expect("install task")
+    .expect_err("timed-out stop must prevent publishing cancelled candidate");
+  assert_eq!(err, InstallError::OwnershipChanged);
+  assert!(!published.load(Ordering::SeqCst));
+
+  slow_release.send(true).expect("release first listener");
+  assert!(control.stop(Duration::from_secs(5)).await.settled);
+  assert_eq!(control.owned_handles().await, 0);
+  let _ = client.await;
 }

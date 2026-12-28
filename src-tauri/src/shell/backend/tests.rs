@@ -542,3 +542,129 @@ async fn embedded_restart_refuses_immediately_when_locked_and_shutdown_waits_for
 
   let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedded_restart_holds_lock_through_handoff_and_skips_handoff_on_shutdown() {
+  use super::{start_backend, BackendError, BackendOptions, BackendStart};
+  use crate::core::config::RuntimePaths;
+  use crate::core::shutdown_intent::ShutdownAction;
+  use crate::shell::lifecycle::ShutdownWait;
+  use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+  use std::sync::Arc;
+  use tokio::sync::{mpsc, watch};
+
+  let base = std::env::temp_dir().join(format!(
+    "rtwiki-embedded-restart-handoff-{}",
+    uuid::Uuid::new_v4()
+  ));
+  let paths = RuntimePaths::from_base(&base, true);
+  let web_dir = base.join("web");
+  std::fs::create_dir_all(&web_dir).expect("create web_dir");
+  std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>")
+    .expect("write dummy index.html");
+  let options = BackendOptions {
+    host: "127.0.0.1".to_string(),
+    port: 0,
+    resolve_port_from_db: false,
+    schedule_check_interval: Some(Duration::from_secs(3600)),
+    schedule_kickoff: Some(Duration::from_secs(3600)),
+    ..BackendOptions::default()
+  };
+
+  let backend = match start_backend(&paths, options).await {
+    Ok(BackendStart::Running(backend)) => backend,
+    Ok(BackendStart::ExistingInstance { .. }) => panic!("unexpected existing instance"),
+    Err(failure) => panic!("start_backend failed: {}", failure.error),
+  };
+
+  let published_port = Arc::new(AtomicU16::new(0));
+  let (entered_tx, mut entered_rx) = mpsc::channel(1);
+  let (release_tx, release_rx) = watch::channel(false);
+
+  let restart_task = {
+    let backend = Arc::clone(&backend);
+    let published_port = Arc::clone(&published_port);
+    tokio::spawn(async move {
+      backend
+        .restart_on_port_with_handoff(
+          0,
+          Duration::from_secs(2),
+          |port| {
+            published_port.store(port, Ordering::SeqCst);
+          },
+          |bound| {
+            let mut release = release_rx.clone();
+            async move {
+              let _ = entered_tx.send(bound).await;
+              let _ = release.wait_for(|open| *open).await;
+              Ok(bound)
+            }
+          },
+        )
+        .await
+    })
+  };
+
+  let handed_off_port = entered_rx
+    .recv()
+    .await
+    .expect("restart reached handoff closure");
+  assert_eq!(published_port.load(Ordering::SeqCst), handed_off_port);
+  assert_eq!(backend.state.current_port(), handed_off_port);
+
+  // While handoff is running, the shared restart mutex must still be held.
+  let concurrent = backend
+    .restart_on_port(0, Duration::from_secs(1))
+    .await
+    .expect_err("concurrent restart must refuse during handoff");
+  assert!(
+    matches!(concurrent, BackendError::RestartRefused { ref reason, .. } if reason.contains("already in progress")),
+    "unexpected concurrent error: {concurrent:?}"
+  );
+
+  release_tx.send(true).expect("release handoff");
+  let returned = restart_task
+    .await
+    .expect("restart task joined")
+    .expect("restart with handoff succeeded");
+  assert_eq!(returned, handed_off_port);
+
+  // If shutdown is requested before handoff runs (e.g. during drain), handoff is skipped.
+  let handoff_called = Arc::new(AtomicBool::new(false));
+  let handoff_called_inner = Arc::clone(&handoff_called);
+  let intent_for_publish = backend.shutdown_intent();
+  let refused = backend
+    .restart_on_port_with_handoff(
+      0,
+      Duration::from_secs(2),
+      move |_| {
+        intent_for_publish.request(ShutdownAction::Quit);
+      },
+      move |_| {
+        let handoff_called = Arc::clone(&handoff_called_inner);
+        async move {
+          handoff_called.store(true, Ordering::SeqCst);
+          Ok(())
+        }
+      },
+    )
+    .await
+    .expect_err("shutdown before handoff must skip handoff");
+  assert!(
+    matches!(refused, BackendError::Message(ref msg) if msg.contains("has stopped")),
+    "expected shutdown message, got {refused:?}"
+  );
+  assert!(
+    !handoff_called.load(Ordering::SeqCst),
+    "desktop handoff must not run after shutdown is requested"
+  );
+
+  let finished = backend
+    .shutdown_with_action(ShutdownAction::Quit, Duration::from_secs(10))
+    .await;
+  assert!(
+    matches!(finished, ShutdownWait::Finished(_)),
+    "shutdown must finish cleanly: {finished:?}"
+  );
+  let _ = std::fs::remove_dir_all(&base);
+}
