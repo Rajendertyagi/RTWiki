@@ -330,3 +330,72 @@ fn startup_recovery_mode_requires_desktop_and_payload() {
   assert!(!should_enter_startup_recovery(false, false));
   assert!(!should_enter_startup_recovery(true, false));
 }
+
+#[tokio::test]
+async fn restart_handoff_missing_window_returns_error_and_triggers_recovery() {
+  use crate::core::shutdown_intent::{ShutdownAction, ShutdownIntent};
+  use std::sync::{Arc, Mutex};
+
+  let intent = ShutdownIntent::new();
+  let recovery_calls: Arc<Mutex<Vec<(u16, String)>>> = Arc::new(Mutex::new(Vec::new()));
+  let recovery_sink = Arc::clone(&recovery_calls);
+
+  let err = super::handoff_restarted_window::<(), _, _, _>(
+    4567,
+    None,
+    &intent,
+    |_, _| async { Ok(()) },
+    move |port, detail| {
+      recovery_sink
+        .lock()
+        .unwrap()
+        .push((port, detail.to_string()));
+    },
+  )
+  .await
+  .expect_err("missing window must return an honest error");
+
+  let message = err.to_string();
+  assert!(
+    message.contains("4567"),
+    "error should mention port: {message}"
+  );
+  assert!(
+    message.contains("main window is unavailable"),
+    "error should explain missing window: {message}"
+  );
+  {
+    let calls = recovery_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, 4567);
+    assert_eq!(calls[0].1, "main window is unavailable");
+  }
+
+  // When shutdown is underway, missing window returns shutdown error without showing recovery dialog.
+  intent.request(ShutdownAction::Quit);
+  let shutdown_calls: Arc<Mutex<Vec<(u16, String)>>> = Arc::new(Mutex::new(Vec::new()));
+  let shutdown_sink = Arc::clone(&shutdown_calls);
+  let shutdown_err = super::handoff_restarted_window::<(), _, _, _>(
+    4567,
+    None,
+    &intent,
+    |_, _| async { Ok(()) },
+    move |port, detail| {
+      shutdown_sink
+        .lock()
+        .unwrap()
+        .push((port, detail.to_string()));
+    },
+  )
+  .await
+  .expect_err("missing window during shutdown must return shutdown error");
+
+  assert!(
+    shutdown_err.to_string().contains("has stopped"),
+    "unexpected shutdown error: {shutdown_err}"
+  );
+  assert!(
+    shutdown_calls.lock().unwrap().is_empty(),
+    "recovery dialog must not trigger during shutdown"
+  );
+}

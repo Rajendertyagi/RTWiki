@@ -278,26 +278,22 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
           move |bound| async move {
             // Navigate the WebView while still holding the backend's restart
             // mutex so no concurrent restart or shutdown can interleave. If
-            // navigation fails (and shutdown was not requested), surface the
-            // native recovery dialog rather than returning Ok on a dead window.
-            if let Some(window) = main_window(&handoff_app) {
-              let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
-                crate::shell::backend::BackendError::Message(format!(
-                  "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
-                ))
-              })?;
-              if let Err(err) =
-                super::navigation::navigate_with_retry(&window, &url, 3, &shutdown_intent).await
-              {
-                if !shutdown_intent.is_requested() {
-                  super::navigation::show_navigation_failed_dialog(&handoff_app, bound, &err);
-                }
-                return Err(crate::shell::backend::BackendError::Message(format!(
-                  "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
-                )));
-              }
-            }
-            Ok(())
+            // the window is missing or navigation fails (and shutdown is not
+            // underway), surface the native recovery dialog and return an
+            // honest error rather than Ok.
+            let nav_shutdown = Arc::clone(&shutdown_intent);
+            handoff_restarted_window(
+              bound,
+              main_window(&handoff_app),
+              &shutdown_intent,
+              |window, url| async move {
+                super::navigation::navigate_with_retry(&window, &url, 3, &nav_shutdown).await
+              },
+              |port, err| {
+                super::navigation::show_navigation_failed_dialog(&handoff_app, port, err);
+              },
+            )
+            .await
           },
         )
         .await
@@ -313,6 +309,46 @@ pub(crate) async fn restart_server(app: AppHandle, port: u16) -> Result<(), Stri
     }
     BackendEntry::Stopped => Err("The RTWiki server is not running".to_string()),
   }
+}
+
+async fn handoff_restarted_window<W, N, Fut, R>(
+  bound: u16,
+  window: Option<W>,
+  shutdown_intent: &crate::core::shutdown_intent::ShutdownIntent,
+  navigate: N,
+  on_recovery: R,
+) -> Result<(), crate::shell::backend::BackendError>
+where
+  N: FnOnce(W, tauri::Url) -> Fut,
+  Fut: std::future::Future<Output = Result<(), String>>,
+  R: FnOnce(u16, &str),
+{
+  let url: tauri::Url = loopback_url(bound).parse().map_err(|err| {
+    crate::shell::backend::BackendError::Message(format!(
+      "RTWiki is now listening on port {bound}, but its URL is invalid ({err}). Reopen RTWiki."
+    ))
+  })?;
+  let Some(window) = window else {
+    if shutdown_intent.is_requested() {
+      return Err(crate::shell::backend::BackendError::Message(
+        "The RTWiki backend has stopped; reopen RTWiki.".to_string(),
+      ));
+    }
+    let err = "main window is unavailable";
+    on_recovery(bound, err);
+    return Err(crate::shell::backend::BackendError::Message(format!(
+      "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
+    )));
+  };
+  if let Err(err) = navigate(window, url).await {
+    if !shutdown_intent.is_requested() {
+      on_recovery(bound, &err);
+    }
+    return Err(crate::shell::backend::BackendError::Message(format!(
+      "RTWiki is now listening on port {bound}, but the window could not be reloaded ({err})."
+    )));
+  }
+  Ok(())
 }
 
 #[cfg(test)]
