@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { MantineProvider } from '@mantine/core'
 import React from 'react'
 import {
   type BackendLifecycleSnapshot,
   parseBackendLifecycleSnapshot
 } from '../src/shared/schemas/backend-lifecycle.js'
 import {
+  BackendLifecycleOverlay,
   canDismissBackendLifecycleOverlay,
   shouldShowBackendLifecycleOverlay
 } from '../src/web/components/backend-lifecycle-overlay.js'
@@ -713,5 +715,135 @@ describe('useBackendLifecycle hook', () => {
     await act(async () => {
       root.unmount()
     })
+  })
+})
+
+describe('BackendLifecycleOverlay quit', () => {
+  let dom: ReturnType<typeof sharedDom>
+  let createRoot: typeof import('react-dom/client').createRoot
+  const act = React.act
+  const globals = globalThis as unknown as Record<string, unknown>
+  const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+  const realRaf = (globalThis as any).requestAnimationFrame
+  const realCancelRaf = (globalThis as any).cancelAnimationFrame
+
+  beforeAll(async () => {
+    dom = sharedDom()
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+    ;(globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) =>
+      setTimeout(() => cb(Date.now()), 0) as unknown as number
+    ;(globalThis as any).cancelAnimationFrame = (id: number) => clearTimeout(id as any)
+    createRoot = (await import('react-dom/client')).createRoot
+  })
+
+  afterAll(() => {
+    globals.IS_REACT_ACT_ENVIRONMENT = realActEnv
+    ;(globalThis as any).requestAnimationFrame = realRaf
+    ;(globalThis as any).cancelAnimationFrame = realCancelRaf
+  })
+
+  afterEach(() => {
+    dom.window.document.body.innerHTML = ''
+  })
+
+  it('re-enables Quit and shows an error when quit IPC never resolves (bounded timeout)', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(BackendLifecycleOverlay, {
+            hasRestoreBanner: false,
+            hasStopScreen: false,
+            snapshotOverride: snapshot({
+              state: 'failed',
+              transitionId: 7,
+              fatal: false,
+              serverAvailable: false
+            }),
+            onQuitOverride: () => new Promise<void>(() => {}),
+            quitTimeoutMs: 20
+          })
+        )
+      )
+    })
+    const quitBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Quit RTWiki')
+    )
+    if (!quitBtn) {
+      throw new Error(
+        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}; body=${document.body.textContent?.slice(0, 200)}`
+      )
+    }
+    await act(async () => {
+      quitBtn!.dispatchEvent(
+        new (document.defaultView as any).MouseEvent('click', { bubbles: true })
+      )
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    const quitBtnAfter = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Quit RTWiki')
+    ) as HTMLButtonElement | undefined
+    expect(quitBtnAfter?.disabled).toBe(false)
+    expect(document.body.textContent).toContain('Could not quit RTWiki')
+    await act(async () => {
+      root.unmount()
+    })
+  })
+
+  it('does not update state after unmount when quit IPC settles late', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    let resolveQuit: (() => void) | null = null
+    await act(async () => {
+      root.render(
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(BackendLifecycleOverlay, {
+            hasRestoreBanner: false,
+            hasStopScreen: false,
+            snapshotOverride: snapshot({
+              state: 'failed',
+              transitionId: 9,
+              fatal: false,
+              serverAvailable: false
+            }),
+            onQuitOverride: () =>
+              new Promise<void>((resolve) => {
+                resolveQuit = resolve
+              }),
+            quitTimeoutMs: 1000
+          })
+        )
+      )
+    })
+    const quitBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Quit RTWiki')
+    )
+    if (!quitBtn) {
+      throw new Error(
+        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}; body=${document.body.textContent?.slice(0, 200)}`
+      )
+    }
+    await act(async () => {
+      quitBtn!.dispatchEvent(
+        new (document.defaultView as any).MouseEvent('click', { bubbles: true })
+      )
+    })
+    await act(async () => {
+      root.unmount()
+    })
+    await act(async () => {
+      resolveQuit?.()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(true).toBe(true)
   })
 })

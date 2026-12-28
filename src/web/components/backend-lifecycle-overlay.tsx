@@ -1,7 +1,11 @@
 import { Button, Group, Modal, Stack, Text } from '@mantine/core'
 import type { BackendLifecycleSnapshot } from '@rtwiki/shared/schemas/backend-lifecycle.js'
 import { useEffect, useRef, useState } from 'react'
-import { useBackendLifecycle } from '../hooks/use-backend-lifecycle.js'
+import {
+  BACKEND_LIFECYCLE_IPC_TIMEOUT_MS,
+  useBackendLifecycle
+} from '../hooks/use-backend-lifecycle.js'
+import { withTimeout } from '../services/backup-api.js'
 export interface BackendLifecycleOverlayVisibilityOptions {
   hasRestoreBanner: boolean
   hasStopScreen: boolean
@@ -157,13 +161,16 @@ export interface BackendLifecycleOverlayProps {
   snapshotOverride?: BackendLifecycleSnapshot | null
   /** Optional quit handler override for tests. */
   onQuitOverride?: () => Promise<void>
+  /** Optional quit IPC timeout override for tests. */
+  quitTimeoutMs?: number
 }
 
 export function BackendLifecycleOverlay({
   hasRestoreBanner,
   hasStopScreen,
   snapshotOverride,
-  onQuitOverride
+  onQuitOverride,
+  quitTimeoutMs = BACKEND_LIFECYCLE_IPC_TIMEOUT_MS
 }: BackendLifecycleOverlayProps): JSX.Element | null {
   const liveSnapshot = useBackendLifecycle()
   const snapshot = snapshotOverride !== undefined ? snapshotOverride : liveSnapshot
@@ -171,12 +178,14 @@ export function BackendLifecycleOverlay({
   const [quittingTransitionId, setQuittingTransitionId] = useState<number | null>(null)
   const [quitError, setQuitError] = useState<string | null>(null)
   const quitResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mountedRef = useRef(true)
   const quitting =
     quittingTransitionId !== null &&
     (snapshot?.state !== 'failed' || snapshot.transitionId === quittingTransitionId)
 
   useEffect(() => {
     return () => {
+      mountedRef.current = false
       if (quitResetTimerRef.current !== null) {
         clearTimeout(quitResetTimerRef.current)
         quitResetTimerRef.current = null
@@ -207,15 +216,19 @@ export function BackendLifecycleOverlay({
     setQuittingTransitionId(snapshot.transitionId)
     setQuitError(null)
     const run = onQuitOverride ?? quitDesktop
-    void run()
+    // Bounded IPC: a never-resolving invoke must not leave Quit disabled.
+    // Timeout never authorizes forced termination; it only restores UI control.
+    void withTimeout(run(), quitTimeoutMs)
       .then(() => {
+        if (!mountedRef.current) return
         // Fire-and-forget IPC: re-enable Quit if the app stays open without a new transition.
         quitResetTimerRef.current = setTimeout(() => {
           quitResetTimerRef.current = null
-          setQuittingTransitionId(null)
+          if (mountedRef.current) setQuittingTransitionId(null)
         }, 1_000)
       })
       .catch(() => {
+        if (!mountedRef.current) return
         setQuittingTransitionId(null)
         setQuitError('Could not quit RTWiki. Please close the window manually.')
       })

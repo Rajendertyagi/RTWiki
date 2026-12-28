@@ -132,7 +132,9 @@
           quit.disabled = true;
           quitError.style.display = 'none';
           quitError.textContent = '';
-          invoke('quit_application')
+          // Bounded IPC: a never-resolving invoke must not leave Quit disabled.
+          // Timeout never authorizes forced termination; it only restores UI control.
+          withTimeout(invoke('quit_application'), IPC_TIMEOUT_MS)
             .then(() => {
               // Fire-and-forget IPC: re-enable shortly in case exit is halted by unsettled resources.
               setTimeout(() => {
