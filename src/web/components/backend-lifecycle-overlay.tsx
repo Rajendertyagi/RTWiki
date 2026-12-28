@@ -184,6 +184,7 @@ export function BackendLifecycleOverlay({
     (snapshot?.state !== 'failed' || snapshot.transitionId === quittingTransitionId)
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
       mountedRef.current = false
       if (quitResetTimerRef.current !== null) {

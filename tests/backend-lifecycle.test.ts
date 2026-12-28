@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+﻿import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { MantineProvider } from '@mantine/core'
 import React from 'react'
 import {
@@ -724,22 +724,23 @@ describe('BackendLifecycleOverlay quit', () => {
   const act = React.act
   const globals = globalThis as unknown as Record<string, unknown>
   const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
-  const realRaf = (globalThis as any).requestAnimationFrame
-  const realCancelRaf = (globalThis as any).cancelAnimationFrame
+  const realRaf = globalThis.requestAnimationFrame
+  const realCancelRaf = globalThis.cancelAnimationFrame
 
   beforeAll(async () => {
     dom = sharedDom()
     globals.IS_REACT_ACT_ENVIRONMENT = true
-    ;(globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) =>
-      setTimeout(() => cb(Date.now()), 0) as unknown as number
-    ;(globalThis as any).cancelAnimationFrame = (id: number) => clearTimeout(id as any)
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) =>
+      setTimeout(() => cb(Date.now()), 0) as unknown as number) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) =>
+      clearTimeout(id as unknown as ReturnType<typeof setTimeout>)) as typeof cancelAnimationFrame
     createRoot = (await import('react-dom/client')).createRoot
   })
 
   afterAll(() => {
     globals.IS_REACT_ACT_ENVIRONMENT = realActEnv
-    ;(globalThis as any).requestAnimationFrame = realRaf
-    ;(globalThis as any).cancelAnimationFrame = realCancelRaf
+    globalThis.requestAnimationFrame = realRaf
+    globalThis.cancelAnimationFrame = realCancelRaf
   })
 
   afterEach(() => {
@@ -775,13 +776,13 @@ describe('BackendLifecycleOverlay quit', () => {
     )
     if (!quitBtn) {
       throw new Error(
-        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}; body=${document.body.textContent?.slice(0, 200)}`
+        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}`
       )
     }
+    const view = document.defaultView
+    if (!view) throw new Error('window missing')
     await act(async () => {
-      quitBtn!.dispatchEvent(
-        new (document.defaultView as any).MouseEvent('click', { bubbles: true })
-      )
+      quitBtn.dispatchEvent(new view.MouseEvent('click', { bubbles: true }))
     })
     await act(async () => {
       await new Promise((r) => setTimeout(r, 60))
@@ -801,26 +802,91 @@ describe('BackendLifecycleOverlay quit', () => {
     document.body.appendChild(container)
     const root = createRoot(container)
     let resolveQuit: (() => void) | null = null
+    const errors: unknown[] = []
+    const realConsoleError = console.error
+    console.error = (...args: unknown[]) => {
+      errors.push(args[0])
+    }
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            MantineProvider,
+            null,
+            React.createElement(BackendLifecycleOverlay, {
+              hasRestoreBanner: false,
+              hasStopScreen: false,
+              snapshotOverride: snapshot({
+                state: 'failed',
+                transitionId: 9,
+                fatal: false,
+                serverAvailable: false
+              }),
+              onQuitOverride: () =>
+                new Promise<void>((resolve) => {
+                  resolveQuit = resolve
+                }),
+              quitTimeoutMs: 1000
+            })
+          )
+        )
+      })
+      const quitBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Quit RTWiki')
+      )
+      if (!quitBtn) {
+        throw new Error(
+          `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}`
+        )
+      }
+      const view = document.defaultView
+      if (!view) throw new Error('window missing')
+      await act(async () => {
+        quitBtn.dispatchEvent(new view.MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => {
+        root.unmount()
+      })
+      await act(async () => {
+        resolveQuit?.()
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      expect(container.innerHTML).toBe('')
+      expect(
+        errors.some(
+          (e) => String(e).includes('unmounted component') || String(e).includes('not mounted')
+        )
+      ).toBe(false)
+    } finally {
+      console.error = realConsoleError
+    }
+  })
+
+  it('recovers Quit after StrictMode effect remount when IPC never resolves', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
     await act(async () => {
       root.render(
         React.createElement(
-          MantineProvider,
+          React.StrictMode,
           null,
-          React.createElement(BackendLifecycleOverlay, {
-            hasRestoreBanner: false,
-            hasStopScreen: false,
-            snapshotOverride: snapshot({
-              state: 'failed',
-              transitionId: 9,
-              fatal: false,
-              serverAvailable: false
-            }),
-            onQuitOverride: () =>
-              new Promise<void>((resolve) => {
-                resolveQuit = resolve
+          React.createElement(
+            MantineProvider,
+            null,
+            React.createElement(BackendLifecycleOverlay, {
+              hasRestoreBanner: false,
+              hasStopScreen: false,
+              snapshotOverride: snapshot({
+                state: 'failed',
+                transitionId: 11,
+                fatal: false,
+                serverAvailable: false
               }),
-            quitTimeoutMs: 1000
-          })
+              onQuitOverride: () => new Promise<void>(() => {}),
+              quitTimeoutMs: 20
+            })
+          )
         )
       )
     })
@@ -829,21 +895,24 @@ describe('BackendLifecycleOverlay quit', () => {
     )
     if (!quitBtn) {
       throw new Error(
-        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}; body=${document.body.textContent?.slice(0, 200)}`
+        `quit button not found; buttons=${JSON.stringify(Array.from(document.body.querySelectorAll('button')).map((b) => b.textContent))}`
       )
     }
+    const view = document.defaultView
+    if (!view) throw new Error('window missing')
     await act(async () => {
-      quitBtn!.dispatchEvent(
-        new (document.defaultView as any).MouseEvent('click', { bubbles: true })
-      )
+      quitBtn.dispatchEvent(new view.MouseEvent('click', { bubbles: true }))
     })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    const quitBtnAfter = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Quit RTWiki')
+    ) as HTMLButtonElement | undefined
+    expect(quitBtnAfter?.disabled).toBe(false)
+    expect(document.body.textContent).toContain('Could not quit RTWiki')
     await act(async () => {
       root.unmount()
     })
-    await act(async () => {
-      resolveQuit?.()
-      await new Promise((r) => setTimeout(r, 20))
-    })
-    expect(true).toBe(true)
   })
 })

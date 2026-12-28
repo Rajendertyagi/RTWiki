@@ -1,12 +1,12 @@
 use super::backend_lifecycle::on_entry_published;
 use super::health::{base_url, health_ok};
 use super::lifecycle::{quit_app, request_fatal_exit_with_cause};
-use crate::core::shutdown_intent::LifecycleCause;
 use super::recovery::resolve_restore_recovery;
 use super::state::{backend_entry, shell_port, BackendEntry, BackendSlot, ShellState};
 use super::window::{refresh_close_behavior_from, resolve_close_behavior, reveal_main_window};
 use crate::core::config::DEFAULT_HOST;
 use crate::core::config::DEFAULT_PORT;
+use crate::core::shutdown_intent::LifecycleCause;
 use crate::core::state::DesktopSettingsObserver;
 use crate::features::settings::repo::DesktopSettings;
 use crate::geom::{self, GeometryFlush, WindowState};
