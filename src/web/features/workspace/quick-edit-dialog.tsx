@@ -34,40 +34,32 @@ const FULL_SCREEN_BREAKPOINT_PX = 768
  * - Internal-link navigation pushes onto a stack inside the dialog instead of
  *   switching the main tab; the back button pops it.
  */
+export interface QuickEditHandle {
+  flush: () => Promise<boolean>
+  isDirty: () => boolean
+}
+
 export interface QuickEditDialogProps {
-  /**
-   * The initial navigation stack (page ids), bottom first. A tree entry is
-   * `[pageId]`; a Ctrl+click on a link is `[sourcePageId, targetPageId]` so
-   * Back returns to where the reader came from.
-   */
   initialStack: readonly string[]
   pages: Page[]
   linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
   onClose: () => void
-  onSaveContent: (id: string, content: string) => Promise<boolean>
-  onPageReplaced: (page: Page) => void
-  onRenamePage: (id: string, title: string) => Promise<boolean>
-  onSaveIdentity: (id: string, icon: NoteIcon | null, color: NoteColor | null) => Promise<boolean>
-  /** Opens the delete confirmation for a page (by id). */
+  onSaveContent: (id: string, content: string, expectedVersion: number) => Promise<Page>
+  onPageReplaced: (page: Page, source?: 'main' | 'quick-edit') => void
+  onRenamePage: (id: string, title: string, expectedVersion?: number) => Promise<Page | null>
+  onSaveIdentity: (
+    id: string,
+    icon: NoteIcon | null,
+    color: NoteColor | null,
+    expectedVersion?: number
+  ) => Promise<Page | null>
+  onDuplicateCreated?: (page: Page) => void
+  onRegisterHandle?: (handle: QuickEditHandle | null) => void
   onDeleteRequest: (id: string) => void
-  /** Duplicates a page (by id) without touching the main workspace's selection. */
   onDuplicate: (id: string) => void
-  /** Re-reads the page list after a history restore. */
   refreshPages: () => void
-  /** Creates a page through the controller so the tree refreshes. */
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
-  /** The page currently open in the main tab, for same-page reconciliation. */
   mainPageId: string | null
-  /**
-   * Called on a successful exit when the popup showed the main tab's page, so
-   * App remounts the main editor from saved content instead of keeping a
-   * stale draft. App bumps its workspace epoch.
-   */
-  onMainPageChanged: () => void
-  /**
-   * Navigates the main tab to `id` (await, success-gated). App implements this
-   * as `handleSelectPage`; it never clears the popup's stack itself.
-   */
   onOpenInTab: (id: string) => Promise<boolean>
 }
 
@@ -80,50 +72,50 @@ export function QuickEditDialog({
   onPageReplaced,
   onRenamePage,
   onSaveIdentity,
+  onDuplicateCreated,
+  onRegisterHandle,
   onDeleteRequest,
   onDuplicate,
   refreshPages,
   onCreatePage,
   mainPageId,
-  onMainPageChanged,
   onOpenInTab
 }: QuickEditDialogProps): JSX.Element | null {
-  // The navigation stack: every internal link followed inside the popup
-  // pushes here, so Back returns to the previous note without touching tabs.
   const [stack, setStack] = useState<string[]>([...initialStack])
   const currentId = stack[stack.length - 1]
-  // Derived live from the page list, never a snapshot: a rename or save from
-  // either surface stays visible here.
-  const currentPage = pages.find((candidate) => candidate.id === currentId) ?? null
+  const livePage = pages.find((candidate) => candidate.id === currentId) ?? null
 
-  // Dialog-local state. None of this lifts to App (isolation rule above).
   const [saveState, setSaveState] = useState<StatusSaveState>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [formatError, setFormatError] = useState<string | null>(null)
   const [maximizeError, setMaximizeError] = useState<string | null>(null)
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+  const isDirtyRef = useRef(false)
+  const lastSnapshotRef = useRef<Page | null>(null)
+  const opBusyRef = useRef(false)
+  const opGenRef = useRef(0)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
-  // Once the popup has shown the page the main tab holds, that page's main
-  // draft may be stale relative to what the popup saved. Sticky: navigating
-  // away in the popup does not undo the fact.
-  const touchedMainRef = useRef(false)
+  if (livePage !== null) {
+    lastSnapshotRef.current = livePage
+  }
+  // Keep the last snapshot mounted even if filtered search hides it from `pages`.
+  const currentPage =
+    livePage ?? (lastSnapshotRef.current?.id === currentId ? lastSnapshotRef.current : null)
+
+  // Invalidate in-flight guarded operations on page change or unmount.
   useEffect(() => {
-    if (mainPageId !== null && stack.includes(mainPageId)) touchedMainRef.current = true
-  }, [stack, mainPageId])
+    void currentId
+    opGenRef.current += 1
+    return () => {
+      opGenRef.current += 1
+    }
+  }, [currentId])
 
-  const reconcile = useCallback((): void => {
-    if (touchedMainRef.current) onMainPageChanged()
-  }, [onMainPageChanged])
-
-  // If the page shown here disappears (deleted while open, including through
-  // the delete confirmation this dialog can open), close the dialog. Runs
-  // after the page list updates; harmless while closing normally.
   useEffect(() => {
     if (!currentPage) onClose()
   }, [currentPage, onClose])
 
-  /** Flushes the dialog editor; false keeps the dialog open with the error. */
   const flush = useCallback(async (): Promise<boolean> => {
     if (!flushRef.current) return true
     const ok = await flushRef.current()
@@ -131,40 +123,45 @@ export function QuickEditDialog({
     if (ok) {
       setSaveError(null)
     } else {
-      // The header must not keep claiming "Saved" beside a red alert.
       setSaveState('error')
       setSaveError(UI_TEXT.unsavedChangesWarning)
     }
     return ok
   }, [])
 
+  useEffect(() => {
+    onRegisterHandle?.({
+      flush,
+      isDirty: () => isDirtyRef.current
+    })
+    return () => onRegisterHandle?.(null)
+  }, [flush, onRegisterHandle])
+
+  const runGuarded = useCallback((task: (gen: number) => Promise<void>): void => {
+    if (opBusyRef.current) return
+    opBusyRef.current = true
+    const gen = opGenRef.current
+    void task(gen).finally(() => {
+      opBusyRef.current = false
+    })
+  }, [])
+
   const close = useCallback((): void => {
-    void flush().then((ok) => {
-      if (!ok) return
-      reconcile()
+    runGuarded(async (gen) => {
+      const ok = await flush()
+      if (!ok || opGenRef.current !== gen) return
       onClose()
     })
-  }, [flush, reconcile, onClose])
+  }, [runGuarded, flush, onClose])
 
-  // Navigating the stack unmounts the current workspace (PageWorkspace is
-  // keyed by page), so pending edits must flush first or a quick edit could
-  // be lost. A failed flush keeps the current page and shows the error.
-  // One navigation at a time: two rapid actions across an async flush could
-  // otherwise pop past the bottom of the stack.
-  const navigatingRef = useRef(false)
   const navigate = useCallback(
     (apply: () => void): void => {
-      if (navigatingRef.current) return
-      navigatingRef.current = true
-      void flush()
-        .then((ok) => {
-          if (ok) apply()
-        })
-        .finally(() => {
-          navigatingRef.current = false
-        })
+      runGuarded(async (gen) => {
+        const ok = await flush()
+        if (ok && opGenRef.current === gen) apply()
+      })
     },
-    [flush]
+    [runGuarded, flush]
   )
 
   const goBack = useCallback((): void => {
@@ -187,55 +184,48 @@ export function QuickEditDialog({
     [navigate]
   )
 
-  // No-arg wrappers bound to the dialog's page: flush first, then App's by-id
-  // handlers. EditorHeader calls these without arguments.
   const handleDelete = useCallback((): void => {
-    void flush().then((ok) => {
-      if (ok) onDeleteRequest(currentId)
+    runGuarded(async (gen) => {
+      const ok = await flush()
+      if (ok && opGenRef.current === gen) onDeleteRequest(currentId)
     })
-  }, [flush, onDeleteRequest, currentId])
+  }, [runGuarded, flush, onDeleteRequest, currentId])
 
   const handleDuplicate = useCallback((): void => {
-    void flush().then((ok) => {
-      if (ok) onDuplicate(currentId)
+    runGuarded(async (gen) => {
+      const ok = await flush()
+      if (ok && opGenRef.current === gen) onDuplicate(currentId)
     })
-  }, [flush, onDuplicate, currentId])
+  }, [runGuarded, flush, onDuplicate, currentId])
 
-  /*
-   * Maximize: flush the popup, then hand the page to the main tab.
-   *
-   * The dialog owns this exit completely: App's `onOpenInTab` only navigates
-   * and reports success. Same-page maximize is refused (navigating would
-   * leave the main tab's stale draft over the popup's save); the reconcile on
-   * close handles that page instead.
-   */
   const handleMaximize = useCallback((): void => {
     setMaximizeError(null)
-    void flush().then(async (ok) => {
-      if (!ok) return
+    runGuarded(async (gen) => {
+      const ok = await flush()
+      if (!ok || opGenRef.current !== gen) return
       if (currentId === mainPageId) {
         setMaximizeError(UI_TEXT.quickEditAlreadyOpenMessage)
         return
       }
       const navigated = await onOpenInTab(currentId)
+      if (opGenRef.current !== gen) return
       if (!navigated) {
         setMaximizeError(UI_TEXT.unsavedChangesWarning)
         return
       }
-      reconcile()
       onClose()
     })
-  }, [flush, currentId, mainPageId, onOpenInTab, reconcile, onClose])
+  }, [runGuarded, flush, currentId, mainPageId, onOpenInTab, onClose])
 
   const handleSaveStateChange = useCallback(
     (state: { isDirty: boolean; saveState: StatusSaveState; error?: string | null }): void => {
+      isDirtyRef.current = state.isDirty
       setSaveState(state.saveState)
       if (state.error) setSaveError(state.error)
     },
     []
   )
 
-  // Format errors only; caret stats belong to the main status bar.
   const handleEditorStatusChange = useCallback((status: EditorStatus): void => {
     setFormatError(status.formatError)
   }, [])
@@ -314,6 +304,7 @@ export function QuickEditDialog({
       ) : null}
       <PageWorkspace
         key={currentPage.id}
+        editorId="quick-edit"
         page={currentPage}
         linkablePages={linkablePages}
         onOpenPageLink={openLinked}
@@ -322,6 +313,7 @@ export function QuickEditDialog({
         onPageReplaced={onPageReplaced}
         onRenamePage={onRenamePage}
         onSaveIdentity={onSaveIdentity}
+        onDuplicateCreated={onDuplicateCreated}
         onDuplicate={handleDuplicate}
         onDelete={handleDelete}
         onBack={goBack}

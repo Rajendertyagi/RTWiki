@@ -14,22 +14,21 @@ import {
   PagesResultSchema
 } from '@rtwiki/shared/schemas/pages'
 import { ApiError, requestJson } from './http.js'
+import {
+  __resetConflictRegistryForTests,
+  clearTransportConflict,
+  getConflictedVersion,
+  isPageConflicted,
+  latchTransportConflict
+} from './pages-conflict-registry.js'
 
 const API_BASE = '/api'
 
 export type { ConvertPageResult, MoveReconciliation, PagesResult }
+export { getConflictedVersion, isPageConflicted }
 
-/**
- * The page version this client last observed, per page, and the pages whose
- * write the server has already refused as stale.
- *
- * Both are module state, not a cache the caller has to remember to keep
- * correct: every `Page` this module returns flows through `observePage`, and no
- * other code path can write one. Two tabs get two independent registries, which
- * is exactly what makes the conflict detectable.
- */
+/** Per-page last observed versions; conflict latches are derived from the conflict registry. */
 const observedVersions = new Map<string, number>()
-const conflictedPages = new Map<string, number>()
 
 /**
  * A write was rejected because the stored page version had moved on. Distinct
@@ -53,26 +52,59 @@ export class PageVersionConflictError extends Error {
 
 const CONFLICT_FALLBACK_MESSAGE = 'This page was changed elsewhere, so your changes were not saved.'
 
-/**
- * Records the version a page was last seen at. A page that has already been
- * refused is never re-baselined: a background list refresh would otherwise
- * quietly teach this client the other tab's version and the next autosave would
- * overwrite it — the very last-write-wins behaviour this guard exists to stop.
- * Only a page reload, which re-reads the content too, starts over.
- */
+/** Records the highest observed version unless the page is conflict-latched. */
 function observePage(page: Page): void {
-  if (conflictedPages.has(page.id)) return
-  observedVersions.set(page.id, page.version)
+  if (isPageConflicted(page.id)) return
+  observeConfirmedPage(page)
 }
 
 /**
- * Re-baselines the client's observed version from a page the server returned
- * on a write that did NOT go through `updatePage` (a File Note revision, for
- * example). Without this, the next rename/autosave would offer the pre-write
- * version and be refused as stale even though this client made the change.
+ * Monotonically records a confirmed server version even while another editor
+ * holds a conflict on the same page, without clearing any editor conflict.
  */
+export function observeConfirmedPage(page: Page): void {
+  const prev = observedVersions.get(page.id)
+  if (prev === undefined || page.version > prev) {
+    observedVersions.set(page.id, page.version)
+  }
+}
+
+/** Re-baselines observed version from a non-updatePage server write. */
 export function observeServerPage(page: Page): void {
   observePage(page)
+}
+
+/** Latches a page as conflicted from an external version-checked write (e.g. File Note 409). */
+export function latchPageConflict(id: string, offeredVersion: number): void {
+  latchTransportConflict(id, offeredVersion)
+}
+
+/**
+ * Updates `observedVersions` from a confirmed server page and clears any
+ * transport-only latch without clearing editor-scoped conflicts.
+ */
+export function clearPageConflict(id: string, confirmedPage?: Page): void {
+  if (confirmedPage !== undefined) {
+    observeConfirmedPage(confirmedPage)
+  }
+  clearTransportConflict(id)
+}
+
+/** @internal Test helper to reset module version/conflict state between test cases. */
+export function __resetPageVersionsForTests(): void {
+  observedVersions.clear()
+  __resetConflictRegistryForTests()
+}
+
+/** Fetches the latest authoritative page snapshot from the server. */
+export async function getPage(id: string, signal?: AbortSignal): Promise<Page> {
+  const data = await requestJson<{ page: Page }>(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
+    signal,
+    schema: PageEnvelopeSchema,
+    fallbackError: 'Failed to load page'
+  })
+  observePage(data.page)
+  return data.page
 }
 
 function isVersionConflict(err: unknown): err is ApiError {
@@ -91,19 +123,7 @@ function errorMessage(err: ApiError, requestFallback: string, conflictFallback: 
  */
 export const PAGE_LIST_BATCH_LIMIT = 50
 
-/**
- * Retrieves the complete living-page collection through successive bounded
- * windows of the existing paginated list endpoint.
- *
- * Safety properties:
- * - Batches are accumulated locally and published only on full success, so a
- *   failed later batch can never replace state with a partial collection.
- * - A seen-ID set drops duplicates if rows shift across window boundaries.
- * - The offset advances by the number of rows actually received, which stays
- *   correct even when rows are created or deleted mid-pagination.
- * - The loop bound is derived from the server-reported total (plus one batch
- *   of slack for concurrent inserts), so pagination always terminates.
- */
+/** Retrieves the complete living-page collection across paginated batches. */
 export async function listAllPages(signal?: AbortSignal): Promise<PagesResult> {
   const collected: Page[] = []
   const seenIds = new Set<string>()
@@ -199,35 +219,13 @@ export async function movePage(
   return reconciliation
 }
 
-/**
- * Persists an edit, guarded by the page version this client last read.
- *
- * The server applies the write only if that version is still current and
- * answers 409 otherwise. A 409 is handled here rather than passed on as a
- * generic failure, because the two need opposite responses:
- *
- * - The page is latched. No further write for it is attempted — not even with
- *   the newer version, which would be last-write-wins with extra steps — so a
- *   caller that retries in a loop cannot overwrite anything.
- * - The conflict is thrown as a `PageVersionConflictError` carrying the page id
- *   and the server's own wording, so the caller can tell the user what
- *   happened. Nothing about the caller's content is touched here: the pending
- *   text stays exactly where it is (in the editor, and in the autosave
- *   controller's pending snapshot) for the user to copy before reloading.
- * - Recovery is a page reload, which re-reads the content as well as the
- *   version. The latch is deliberately not cleared by a list refresh, because
- *   that would silently re-adopt the other tab's version.
- *
- * With no version observed for the page there is no baseline to write against,
- * and a read-then-write would be exactly the blind overwrite this guards
- * against, so the write is refused before any request is made.
- */
+/** Persists an edit guarded by the expected version; latches and throws on 409. */
 export async function updatePage(
   id: string,
   request: UpdatePageRequest,
   signal?: AbortSignal
 ): Promise<Page> {
-  const conflictedVersion = conflictedPages.get(id)
+  const conflictedVersion = getConflictedVersion(id)
   if (conflictedVersion !== undefined) {
     throw new PageVersionConflictError(id, conflictedVersion, CONFLICT_FALLBACK_MESSAGE)
   }
@@ -251,7 +249,7 @@ export async function updatePage(
     return data.page
   } catch (err) {
     if (isVersionConflict(err)) {
-      conflictedPages.set(id, version)
+      latchTransportConflict(id, version)
       throw new PageVersionConflictError(
         id,
         version,
@@ -273,6 +271,11 @@ export async function convertPage(
   expectedVersion: number,
   signal?: AbortSignal
 ): Promise<ConvertPageResult> {
+  const conflictedVersion = getConflictedVersion(id)
+  if (conflictedVersion !== undefined) {
+    throw new PageVersionConflictError(id, conflictedVersion, CONFLICT_FALLBACK_MESSAGE)
+  }
+
   try {
     const data = await requestJson<ConvertPageResult>(
       `${API_BASE}/pages/${encodeURIComponent(id)}/convert`,
@@ -288,7 +291,77 @@ export async function convertPage(
     return data
   } catch (err) {
     if (isVersionConflict(err)) {
-      conflictedPages.set(id, expectedVersion)
+      latchTransportConflict(id, expectedVersion)
+      throw new PageVersionConflictError(
+        id,
+        expectedVersion,
+        errorMessage(err, 'Failed to convert page', CONFLICT_FALLBACK_MESSAGE)
+      )
+    }
+    throw err
+  }
+}
+
+/**
+ * Explicit version-checked resolution PATCH for a latched page. Keeps the latch
+ * intact if the request fails (including a second 409) and updates
+ * `observedVersions` BEFORE clearing `conflictedPages` on confirmed success.
+ */
+export async function resolveConflictedUpdate(
+  id: string,
+  request: UpdatePageRequest & { version: number },
+  signal?: AbortSignal
+): Promise<Page> {
+  try {
+    const data = await requestJson<{ page: Page }>(`${API_BASE}/pages/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      json: request,
+      signal,
+      schema: PageEnvelopeSchema,
+      fallbackError: 'Failed to update page'
+    })
+    observeConfirmedPage(data.page)
+    return data.page
+  } catch (err) {
+    if (isVersionConflict(err)) {
+      latchTransportConflict(id, request.version)
+      throw new PageVersionConflictError(
+        id,
+        request.version,
+        errorMessage(err, 'Failed to update page', CONFLICT_FALLBACK_MESSAGE)
+      )
+    }
+    throw err
+  }
+}
+
+/**
+ * Explicit version-checked resolution convert for a latched page. Keeps the
+ * latch intact on failure and updates `observedVersions` BEFORE clearing
+ * `conflictedPages` on confirmed success.
+ */
+export async function resolveConflictedConvert(
+  id: string,
+  targetType: string,
+  expectedVersion: number,
+  signal?: AbortSignal
+): Promise<ConvertPageResult> {
+  try {
+    const data = await requestJson<ConvertPageResult>(
+      `${API_BASE}/pages/${encodeURIComponent(id)}/convert`,
+      {
+        method: 'POST',
+        json: { targetType, expectedVersion },
+        signal,
+        schema: ConvertPageResultSchema,
+        fallbackError: 'Failed to convert page'
+      }
+    )
+    observeConfirmedPage(data.page)
+    return data
+  } catch (err) {
+    if (isVersionConflict(err)) {
+      latchTransportConflict(id, expectedVersion)
       throw new PageVersionConflictError(
         id,
         expectedVersion,
@@ -321,15 +394,7 @@ export async function deletePage(id: string, signal?: AbortSignal): Promise<void
   })
 }
 
-/**
- * Soft-deletes many pages through `POST /api/pages/batch-delete`, chunked at
- * the shared `MAX_BATCH_DELETE_PAGES` cap the server schema enforces.
- * Chunks run sequentially so a failure stops the batch instead of racing
- * further transactions; the merged `trashedIds` of every completed chunk is
- * returned (ids the server skipped — unknown or already trashed — are
- * simply absent; an explicitly requested descendant of another id in the
- * batch IS trashed, deepest-first server-side).
- */
+/** Soft-deletes pages via chunked POST /api/pages/batch-delete calls. */
 export async function batchDeletePages(ids: string[], signal?: AbortSignal): Promise<string[]> {
   const trashedIds: string[] = []
   for (let start = 0; start < ids.length; start += MAX_BATCH_DELETE_PAGES) {
@@ -363,15 +428,7 @@ export async function restorePage(id: string, signal?: AbortSignal): Promise<Pag
   return data.page
 }
 
-/**
- * Restores many trashed pages through `POST /api/pages/batch-restore`,
- * chunked at the shared `MAX_BATCH_RESTORE_PAGES` cap the server schema
- * enforces. Chunks run sequentially so a failure stops the batch instead of
- * racing further transactions; the merged `restoredIds` of every completed
- * chunk is returned (ids the server skipped — unknown or not trashed — are
- * simply absent; a restored parent lands before its restored children
- * server-side, shallowest-first).
- */
+/** Restores trashed pages via chunked POST /api/pages/batch-restore calls. */
 export async function batchRestorePages(ids: string[], signal?: AbortSignal): Promise<string[]> {
   const restoredIds: string[] = []
   for (let start = 0; start < ids.length; start += MAX_BATCH_RESTORE_PAGES) {
@@ -387,13 +444,7 @@ export async function batchRestorePages(ids: string[], signal?: AbortSignal): Pr
   return restoredIds
 }
 
-/**
- * Moves many pages through `POST /api/pages/batch-move`, chunked at the
- * shared `MAX_BATCH_MOVE_PAGES` cap the server schema enforces. Chunks run
- * sequentially so a failure stops the batch instead of racing further
- * transactions; the merged `movedIds` of every completed chunk is returned.
- * Each chunk is atomic server-side (all-or-nothing within the chunk).
- */
+/** Moves pages via chunked atomic POST /api/pages/batch-move calls. */
 export async function batchMovePages(
   moves: Array<{ id: string; newParentId: string | null; newPosition: number }>,
   signal?: AbortSignal

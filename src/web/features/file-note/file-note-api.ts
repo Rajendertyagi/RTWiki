@@ -3,8 +3,15 @@ import { attachmentIdFromUrl } from '@rtwiki/shared/schemas/file-content'
 import { PageSchema } from '@rtwiki/shared/schemas/pages'
 import { UI_TEXT } from '../../config/index.js'
 import { requestRaw, UPLOAD_TIMEOUT_MS } from '../../services/http.js'
-import { observeServerPage } from '../../services/pages-api.js'
-
+import {
+  clearPageConflict,
+  getConflictedVersion,
+  getPage,
+  latchPageConflict,
+  observeConfirmedPage,
+  observeServerPage,
+  PageVersionConflictError
+} from '../../services/pages-api.js'
 /**
  * Read helpers for the one attachment store. Every one of these addresses the
  * opaque id from a File Note's canonical reference; none of them invents a
@@ -115,8 +122,20 @@ export async function replaceFileNoteRevision(
   pageId: string,
   expectedVersion: number,
   displayName: string,
-  detectedFormat: string
+  detectedFormat: string,
+  options?: { resolveConflict?: boolean }
 ): Promise<FileNoteRevisionResult> {
+  if (!options?.resolveConflict) {
+    const conflictedVersion = getConflictedVersion(pageId)
+    if (conflictedVersion !== undefined) {
+      throw new PageVersionConflictError(
+        pageId,
+        conflictedVersion,
+        UI_TEXT.fileNoteRevisionConflict
+      )
+    }
+  }
+
   const body = new FormData()
   body.append('file', file, file.name)
   body.append('pageId', pageId)
@@ -136,12 +155,16 @@ export async function replaceFileNoteRevision(
     response = raw.response
     text = raw.text
     bodyError = raw.bodyError
-  } catch {
-    throw new Error(UI_TEXT.fileNoteUploadFailed)
+  } catch (err) {
+    throw new FileNoteAmbiguousUploadError(
+      UI_TEXT.fileNoteUploadFailed,
+      err instanceof Error ? err : undefined
+    )
   }
 
   if (response.status === 409) {
-    throw new Error(UI_TEXT.fileNoteRevisionConflict)
+    latchPageConflict(pageId, expectedVersion)
+    throw new PageVersionConflictError(pageId, expectedVersion, UI_TEXT.fileNoteRevisionConflict)
   }
   let payload: unknown = null
   try {
@@ -158,11 +181,93 @@ export async function replaceFileNoteRevision(
     throw new Error(message)
   }
 
-  if (bodyError !== undefined) throw new Error(UI_TEXT.fileNoteRevisionFailed)
+  if (bodyError !== undefined) {
+    throw new FileNoteAmbiguousUploadError(UI_TEXT.fileNoteRevisionFailed)
+  }
   const result = readRevisionResult(payload)
-  if (result === null) throw new Error(UI_TEXT.fileNoteRevisionFailed)
-  // The server already committed this page; re-baseline the client's version so
-  // a following rename/autosave does not offer the pre-revision version.
-  observeServerPage(result.page)
+  if (result === null) {
+    throw new FileNoteAmbiguousUploadError(UI_TEXT.fileNoteRevisionFailed)
+  }
+  // The server already committed this page; monotonically advance observed
+  // version without clearing other editors' conflict records.
+  if (options?.resolveConflict) {
+    observeConfirmedPage(result.page)
+  } else {
+    observeServerPage(result.page)
+  }
   return result
+}
+
+/**
+ * Thrown when a File Note upload's outcome is unknown (timeout, network drop,
+ * or unreadable 2xx body). Callers must reconcile via `reconcileAmbiguousFileNoteRevision`
+ * instead of assuming the server rolled back or auto-retrying.
+ */
+export class FileNoteAmbiguousUploadError extends Error {
+  constructor(
+    message: string,
+    readonly causeError?: Error
+  ) {
+    super(message)
+    this.name = 'FileNoteAmbiguousUploadError'
+  }
+}
+
+export type FileNoteReconciliationOutcome =
+  | { kind: 'committed'; page: Page }
+  | { kind: 'conflict'; page: Page }
+  | { kind: 'unchanged'; page: Page }
+  | { kind: 'missing' }
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
+ * Reconciles an ambiguous File Note revision upload by reading the authoritative
+ * server page and verifying stored attachment bytes against the pending File.
+ */
+export async function reconcileAmbiguousFileNoteRevision(
+  pageId: string,
+  expectedVersion: number,
+  pendingFile: File,
+  signal?: AbortSignal
+): Promise<FileNoteReconciliationOutcome> {
+  let latest: Page
+  try {
+    latest = await getPage(pageId, signal)
+  } catch (err) {
+    if (err instanceof Error && 'status' in err && (err as { status?: number }).status === 404) {
+      return { kind: 'missing' }
+    }
+    throw err
+  }
+
+  if (latest.version === expectedVersion) {
+    return { kind: 'unchanged', page: latest }
+  }
+
+  // Version moved on: check whether our pending bytes were actually committed.
+  try {
+    const parsed = JSON.parse(latest.content) as { attachmentUrl?: unknown }
+    if (typeof parsed.attachmentUrl === 'string' && parsed.attachmentUrl.length > 0) {
+      const [storedBytes, localBuffer] = await Promise.all([
+        fetchAttachmentBytes(parsed.attachmentUrl, signal),
+        pendingFile.arrayBuffer()
+      ])
+      if (bytesEqual(storedBytes, new Uint8Array(localBuffer))) {
+        clearPageConflict(pageId, latest)
+        return { kind: 'committed', page: latest }
+      }
+    }
+  } catch {
+    // Fall through to conflict if attachment bytes cannot be verified as ours.
+  }
+
+  latchPageConflict(pageId, expectedVersion)
+  return { kind: 'conflict', page: latest }
 }

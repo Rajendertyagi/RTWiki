@@ -6,15 +6,17 @@ import type { AutosaveStatus } from './autosave-controller.js'
 import '@blocknote/core/fonts/inter.css'
 import './blocknote-layered.css'
 import { Alert, Button, Stack, Text } from '@mantine/core'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
 import { IconAlertCircle } from '@tabler/icons-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
 import { updatePage } from '../../services/pages-api.js'
 import { getTheme, RTWIKI_SCROLL } from '../../theme/registry.js'
 import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useEditorPreferences } from '../workspace/editor-preferences.js'
 import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
@@ -49,27 +51,18 @@ import { useSpellcheck } from './spell/use-spellcheck.js'
 import { useAutosave } from './use-autosave.js'
 import type { LinkablePage } from './wiki-link.js'
 
-/**
- * Temporary responsive collapse (Slice 2, Option B): at or below this
- * viewport width the right sidebar hides so the named minimums always fit.
- * Derived from LAYOUT — never a fixed breakpoint. The tree-pane minimum is
- * the full navbar width (the AppShell navbar contains the rail plus the
- * tree, so treePaneMinWidth already includes the rail and it must not be
- * added again). Session-only: never persisted; the saved explicit choice is
- * restored automatically when space returns. (Currently 919px.)
- */
 interface RichEditorProps {
   pageId: string
   storedContent: string
   pageTitle: string
   createdDate?: string
   updatedDate?: string
-  /** Per-page identity for the shared badge in the right sidebar. */
   icon?: NoteIcon | null
   color?: NoteColor | null
-  /** Persists content; when provided it also syncs the pages list. */
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
-  /** Returns to the pages dashboard from recovery UIs. */
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onBack?: () => void
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
@@ -77,19 +70,10 @@ interface RichEditorProps {
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Hands the live editor instance to the parent once initialized. */
   onEditorReady?: (editor: AnyRichEditor | null) => void
-  /** Renders without the built-in toolbar; the parent hosts it externally. */
   toolbarExternal?: boolean
-  /** All living pages, for internal-link insertion and broken-link styling. */
   linkablePages?: LinkablePage[]
-  /** Opens a page through the controller/tab flow (flushes pending edits). */
   onOpenPage?: (pageId: string) => void
-  /**
-   * Opens a page in the Quick Edit popup instead (Ctrl/Cmd+click or
-   * Ctrl/Cmd+right-click on an internal link). Falls back to `onOpenPage`
-   * when absent.
-   */
   onQuickEditPage?: (pageId: string) => void
 }
 
@@ -100,6 +84,9 @@ export function RichEditor({
   updatedDate,
   icon,
   color,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onBack,
   onFlushRef,
@@ -118,26 +105,59 @@ export function RichEditor({
   const handleSave = async (pid: string, content: string): Promise<void> => {
     if (onSaveContent) {
       const ok = await onSaveContent(pid, content)
-      if (!ok) throw new Error('Failed to save')
+      if (ok === false) throw new Error('Failed to save')
       return
     }
     await updatePage(pid, { content })
   }
 
-  const { status, error, isDirty, notifyEdit, retry, flush } = useAutosave({
+  const {
+    status,
+    error,
+    isDirty,
+    notifyEdit,
+    retry,
+    flush,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  } = useAutosave({
     pageId,
     onSave: handleSave
   })
 
-  // Sync state changes back to parent
+  const notifyEditWithGen = useCallback(
+    (content: string): void => {
+      onLocalEdit?.()
+      notifyEdit(content)
+    },
+    [notifyEdit, onLocalEdit]
+  )
+
+  useEffect(() => {
+    onAutosaveHandle?.({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    })
+    return () => onAutosaveHandle?.(null)
+  }, [
+    onAutosaveHandle,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  ])
+
   useEffect(() => {
     if (onSaveStateChange) {
       onSaveStateChange({
         isDirty,
-        // Mapped, not cast. This used to cast `AutosaveStatus` straight to the
-        // display type, so `'dirty'` reached the status bar as a value it does
-        // not recognise and fell through to "Saved" - a Rich Note claimed to be
-        // saved while the edit was still only in memory.
         saveState: mapAutosaveStatus(status),
         error: status === 'error' ? error : null
       })
@@ -261,7 +281,8 @@ export function RichEditor({
           key={`${pageId}-${resetSeq}`}
           pageId={pageId}
           initialDocument={initialDocument}
-          notifyEdit={notifyEdit}
+          notifyEdit={notifyEditWithGen}
+          readOnly={readOnly}
           status={status}
           error={error}
           retry={retry}
@@ -284,6 +305,7 @@ interface InnerProps {
   pageId: string
   initialDocument: ReturnType<typeof createDefaultDocument>
   notifyEdit: (content: string) => void
+  readOnly?: boolean
   status: AutosaveStatus
   error: string | null
   retry: () => Promise<boolean>
@@ -291,9 +313,7 @@ interface InnerProps {
   updatedDate?: string
   icon?: NoteIcon | null
   color?: NoteColor | null
-  /** Hands the live editor instance to the parent once initialized. */
   onEditorReady?: (editor: AnyRichEditor | null) => void
-  /** Renders without the built-in toolbar; the parent hosts it externally. */
   toolbarExternal?: boolean
   linkablePages?: LinkablePage[]
   onOpenPage?: (pageId: string) => void
@@ -305,6 +325,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     pageId,
     initialDocument,
     notifyEdit,
+    readOnly = false,
     status,
     error,
     createdDate,
@@ -317,7 +338,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     onOpenPage,
     onQuickEditPage
   } = props
-  // Stable across renders: it is read by a ProseMirror plugin that lives in the
+  // Stable across renders: read by a ProseMirror plugin for the life of the page.
   // editor state for the life of the page, so it must keep the same identity.
   const spellcheckHolderRef = useRef(createSpellcheckHolder())
   const spellcheckExtension = useMemo(
@@ -325,25 +346,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     []
   )
 
-  /*
-   * Syntax highlighting for the editor's code blocks.
-   *
-   * BlockNote ships the integration but leaves it **off**: its own types say
-   * "Highlighting is opt-in: the user adds this extension to the editor's
-   * `extensions` (configured with a `createHighlighter`) to enable it. When it's
-   * absent, content renders as plain text." So without this line a code block in a
-   * Rich Note is unstyled text, and the audit found no highlighter anywhere in
-   * RTWiki.
-   *
-   * The callback resolves RTWiki's **shared** Shiki instance
-   * (`src/web/features/code/shiki-service.ts`), the same one the Markdown preview
-   * uses, so both surfaces honour one alias table and one theme pair from
-   * `code-registry.ts`. This is an adapter, not a second highlighting system.
-   *
-   * `useMemo` with an empty dependency list is load-bearing: `useCreateBlockNote`
-   * is created once for the page's lifetime, and passing a new extension array on
-   * every render would rebuild the editor's extension state on every keystroke.
-   */
+  // Shared Shiki syntax highlighter (empty deps keeps BlockNote extensions stable).
   const syntaxHighlightingExtension = useMemo(() => createSyntaxHighlightingExtension(), [])
 
   const editor = useCreateBlockNote(
@@ -409,10 +412,10 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   const [outline, setOutline] = useState<DocumentOutlineEntry[]>(() =>
     extractOutline(initialDocument)
   )
-  // Hand the live editor instance to the parent so an externally hosted
-  // toolbar can bind to it; cleared on unmount/editor replacement.
-  // The parent passes a stable setState function, so this re-runs only
-  // when the editor instance itself is replaced.
+  useEffect(() => {
+    editor.isEditable = !readOnly
+  }, [editor, readOnly])
+
   useEffect(() => {
     onEditorReady?.(editor)
     return () => onEditorReady?.(null)

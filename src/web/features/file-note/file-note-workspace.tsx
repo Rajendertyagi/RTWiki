@@ -38,7 +38,8 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
-import { convertPage } from '../../services/pages-api.js'
+import { convertPage, PageVersionConflictError } from '../../services/pages-api.js'
+import type { PendingFileNotePayload } from '../../services/pages-conflict.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { highlightToTokens } from '../code/shiki-service.js'
 import { PreviewFrame } from '../html/preview-frame.js'
@@ -49,8 +50,10 @@ import type { StatusSaveState } from '../workspace/save-state.js'
 import { DocumentViewer, type DocumentViewerHandle } from './document-viewer.js'
 import {
   blobToFile,
+  FileNoteAmbiguousUploadError,
   fetchAttachmentBytes,
   fetchAttachmentText,
+  reconcileAmbiguousFileNoteRevision,
   replaceFileNoteRevision
 } from './file-note-api.js'
 import { fileNoteEngineTheme } from './file-note-engine-theme.js'
@@ -63,47 +66,29 @@ import {
   resolvePreviewStrategy
 } from './preview-strategy.js'
 
-/**
- * Dedicated full-page workspace for the File Note type.
- *
- * The stored document is `{version:1, attachmentUrl, displayName?, detectedFormat}`.
- * It holds one canonical attachment reference and never a copy of the bytes.
- * The workspace fetches those bytes from the one attachment store and hands
- * them to the appropriate renderer; Download, Open externally, Upload new
- * revision and (Phase 2, DOCX/XLSX/PPTX only) in-app editing are the only
- * mutations. A revision is one atomic server request:
- * the new bytes and the version-checked page reference commit together, so a
- * stored attachment can never be orphaned by a failed page save.
- *
- * Nothing here executes file content in the host origin. PDF/Office go to the
- * sandboxed-by-design viewer; Markdown goes through RTWiki's Micromark +
- * DOMPurify; code/JSON through the one Shiki service; raw HTML through RTWiki's
- * opaque-origin preview iframe. Legacy Office and unknown formats get a clear
- * refusal plus Download rather than a misleading preview.
- */
+/** Dedicated full-page workspace for the File Note type (atomic revision & sandboxed preview). */
 export interface FileNoteWorkspaceProps {
   pageId: string
-  /** The version this workspace read, used as the revision's compare-and-swap baseline. */
   version: number
   storedContent: string
   createdDate?: string
   updatedDate?: string
-  /** Merges the server-returned page into controller state after a revision. */
+  readOnly?: boolean
   onPageReplaced?: (page: Page) => void
+  onReportConflict?: (
+    offeredVersion: number,
+    pendingFileNote: PendingFileNotePayload | undefined,
+    message: string,
+    actionKind?: 'file-note-revision' | 'convert',
+    pendingConvertTarget?: string
+  ) => void
   onFlushRef?: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Reports format + size for the global status-bar badge; null clears it. */
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
-  /**
-   * Publishes the shared-row node (ebar slot + Save + •••, ADR-053) into the
-   * shared toolbar row above the title row (ADR-052), following the HTML
-   * page's onToolbarReady precedent. Null withdraws it (unmount), so a stale
-   * bar can never act on a detached workspace.
-   */
   onToolbarReady?: (node: ReactNode | null) => void
 }
 
@@ -137,7 +122,9 @@ export default function FileNoteWorkspace({
   storedContent,
   createdDate: _createdDate,
   updatedDate: _updatedDate,
+  readOnly = false,
   onPageReplaced,
+  onReportConflict,
   onFlushRef,
   onSaveStateChange,
   onFileNoteStatusChange,
@@ -180,62 +167,52 @@ export default function FileNoteWorkspace({
   const [engineSaving, setEngineSaving] = useState(false)
   const [saveBusy, setSaveBusy] = useState(false)
   const [flushPromptOpen, setFlushPromptOpen] = useState(false)
+  const [pendingRetry, setPendingRetry] = useState<PendingFileNotePayload | null>(null)
+  const pendingRetryRef = useRef<PendingFileNotePayload | null>(null)
+  const setPendingRetryPayload = useCallback((payload: PendingFileNotePayload | null): void => {
+    pendingRetryRef.current = payload
+    setPendingRetry(payload)
+  }, [])
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const viewerHandleRef = useRef<DocumentViewerHandle | null>(null)
   const dirtyRef = useRef(false)
   const editingRef = useRef(false)
   const saveResolverRef = useRef<((ok: boolean) => void) | null>(null)
-  // A failed save (e.g. 409) must keep the workspace dirty even if the engine
-  // clears its own dirty flag after a save attempt, so edits are never lost.
   const saveFailedRef = useRef(false)
-  // In-flight save guard: the Save button is disabled while saving, but the
-  // Ctrl+S path is not — a second save must never start over a running one.
   const savingRef = useRef(false)
-  // Convert-to-HTML single-flight guard, mutually exclusive with save/upload
-  // via savingRef: a second convert (or one during a save/upload) is ignored.
   const convertingRef = useRef(false)
-  // Latest known server version: prop-synced below and updated synchronously
-  // on every successful revision (save/upload/convert) so the convert guard
-  // can tell whether a flush-triggered save moved the version. The sync
-  // effect only fires when the prop changes, and success paths set the ref
-  // to result.page.version before the parent re-renders with that same
-  // version as the prop — so the effect re-sets the identical value and
-  // cannot clobber a newer ref with a stale one.
   const currentVersionRef = useRef(version)
+  const versionPageIdRef = useRef(pageId)
   useEffect(() => {
-    currentVersionRef.current = version
-  }, [version])
+    if (versionPageIdRef.current !== pageId) {
+      versionPageIdRef.current = pageId
+      currentVersionRef.current = version
+      return
+    }
+    if (
+      !dirtyRef.current &&
+      pendingRetryRef.current === null &&
+      version > currentVersionRef.current
+    ) {
+      currentVersionRef.current = version
+    }
+  }, [pageId, version])
   const flushResolverRef = useRef<((choice: 'save' | 'discard' | 'cancel') => void) | null>(null)
-  // Single-flight flush: concurrent navigation sources (e.g. a popstate
-  // flush plus a finder navigation) must share one dialog/promise instead
-  // of overwriting flushResolverRef and orphaning the first awaiter.
   const flushPromiseRef = useRef<Promise<boolean | 'cancelled'> | null>(null)
   const colorScheme = useComputedColorScheme('light')
   const viewerTheme: 'light' | 'dark' = colorScheme === 'dark' ? 'dark' : 'light'
   const saving = engineSaving || saveBusy
-  // ADR-053: the shared-row slot the engine's `.de-ebar-host` node relocates
-  // into (rendered inside the published toolbar node below, passed down to
-  // the viewer descendant by ref). Wrapped in a `useThemeRoot(..., {host:true})`
-  // root like the viewer's ZoomBar/SheetTabs hosts, so the relocated bar
-  // carries the same RTWiki-mapped `--de-*` tokens it had inside `.de-root`
-  // and its popups show beyond the slot box.
   const ebarSlotRef = useRef<HTMLDivElement | null>(null)
   const ebarEngineTheme = useMemo(() => fileNoteEngineTheme(viewerTheme), [viewerTheme])
   const { className: ebarSlotClassName } = useThemeRoot(ebarEngineTheme, undefined, {
     host: true
   })
-  // The engine's useThemeRoot returns a fresh style object every render;
-  // in the published toolbar node's deps that would re-publish on every
-  // render and loop (React #185). Memoize the equivalent themeStyle output
-  // on the theme inputs instead.
   const ebarSlotStyle = useMemo(
     () => themeStyle(ebarEngineTheme, viewerTheme === 'dark'),
     [ebarEngineTheme, viewerTheme]
   )
-  // The workspace owns the save flight (ADR-045/053): the relocated bar in
-  // the shared row goes inert with the viewer for the whole flight.
-  const inputBlocked = saveInFlight || revisionBusy
+  const inputBlocked = saveInFlight || revisionBusy || readOnly
 
   // One load per canonical reference. Aborting on change/unmount means a slow
   // document cannot overwrite the preview of a newer revision or a closed tab.
@@ -380,33 +357,100 @@ export default function FileNoteWorkspace({
     [onSaveStateChange]
   )
 
-  /**
-   * Engine save-back: wrap the Blob as a File and commit through the one
-   * atomic revision endpoint (version lock, revision history and search
-   * re-indexing ride the same transaction). A 409 surfaces the conflict
-   * message and rejects, so the engine stays dirty and no edit is lost.
-   */
+  const handleRevisionFailure = useCallback(
+    async (
+      err: unknown,
+      pending: PendingFileNotePayload,
+      keepDirty: boolean
+    ): Promise<'committed' | 'failed'> => {
+      if (err instanceof FileNoteAmbiguousUploadError) {
+        try {
+          const expectedVer = pending.expectedVersion ?? currentVersionRef.current
+          const outcome = await reconcileAmbiguousFileNoteRevision(
+            pageId,
+            expectedVer,
+            pending.file
+          )
+          if (outcome.kind === 'committed') {
+            currentVersionRef.current = outcome.page.version
+            onPageReplaced?.(outcome.page)
+            saveFailedRef.current = false
+            dirtyRef.current = false
+            setDirty(false)
+            setPendingRetryPayload(null)
+            setActionError(null)
+            onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
+            return 'committed'
+          }
+          if (outcome.kind === 'conflict' || outcome.kind === 'missing') {
+            const msg =
+              outcome.kind === 'missing' ? 'This page no longer exists on the server.' : err.message
+            setPendingRetryPayload(null)
+            onReportConflict?.(expectedVer, pending, msg, 'file-note-revision')
+            saveFailedRef.current = true
+            dirtyRef.current = true
+            setDirty(true)
+            setActionError(msg)
+            onSaveStateChange?.({ isDirty: true, saveState: 'error', error: msg })
+            return 'failed'
+          }
+          setPendingRetryPayload(pending)
+        } catch {
+          setPendingRetryPayload(pending)
+        }
+      } else if (err instanceof PageVersionConflictError) {
+        setPendingRetryPayload(null)
+        onReportConflict?.(err.offeredVersion, pending, err.message, 'file-note-revision')
+      } else {
+        setPendingRetryPayload(pending)
+      }
+      const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
+      saveFailedRef.current = true
+      if (keepDirty) {
+        dirtyRef.current = true
+        setDirty(true)
+      }
+      setActionError(message)
+      onSaveStateChange?.({ isDirty: keepDirty, saveState: 'error', error: message })
+      return 'failed'
+    },
+    [pageId, onPageReplaced, onReportConflict, onSaveStateChange, setPendingRetryPayload]
+  )
+
   const handleEngineSave = useCallback(
     async (blob: Blob, name: string): Promise<void> => {
       setSaveBusy(true)
       setActionError(null)
+      const displayName = name || content?.displayName || 'document'
+      const file = blobToFile(blob, displayName)
+      const expectedVersion = currentVersionRef.current
+      const pending: PendingFileNotePayload = {
+        file,
+        displayName,
+        detectedFormat: file.type,
+        expectedVersion
+      }
       try {
-        const displayName = name || content?.displayName || 'document'
-        const file = blobToFile(blob, displayName)
-        const result = await replaceFileNoteRevision(file, pageId, version, displayName, file.type)
-        onPageReplaced?.(result.page)
+        const result = await replaceFileNoteRevision(
+          file,
+          pageId,
+          expectedVersion,
+          displayName,
+          file.type
+        )
         currentVersionRef.current = result.page.version
+        onPageReplaced?.(result.page)
         saveFailedRef.current = false
+        setPendingRetryPayload(null)
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
         saveResolverRef.current?.(true)
       } catch (err) {
-        const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
-        saveFailedRef.current = true
-        dirtyRef.current = true
-        setDirty(true)
+        const status = await handleRevisionFailure(err, pending, true)
+        if (status === 'committed') {
+          saveResolverRef.current?.(true)
+          return
+        }
         setEngineSaving(false)
-        setActionError(message)
-        onSaveStateChange?.({ isDirty: true, saveState: 'error', error: message })
         saveResolverRef.current?.(false)
         throw err
       } finally {
@@ -414,21 +458,16 @@ export default function FileNoteWorkspace({
         saveResolverRef.current = null
       }
     },
-    [pageId, version, content?.displayName, onPageReplaced, onSaveStateChange]
+    [
+      pageId,
+      content?.displayName,
+      onPageReplaced,
+      onSaveStateChange,
+      handleRevisionFailure,
+      setPendingRetryPayload
+    ]
   )
 
-  /**
-   * Saves through the host controller; resolves only when the endpoint answers.
-   *
-   * Track H: office documents are always editable, so the snapshot is taken
-   * from the live document — no exit-edit-mode-before-save dance and no
-   * restore on failure (a failed save simply stays editable and dirty). For
-   * the whole flight `saveInFlight` makes the viewer inert, so keystrokes
-   * cannot land in the engine and then be lost when the saved bytes reload.
-   * After a successful save the attachment URL changes, the viewer reloads
-   * the saved bytes, and edit mode is re-entered automatically from the
-   * `editable` initial state (caret position is not preserved — accepted).
-   */
   const saveViaController = useCallback(async (): Promise<boolean> => {
     const handle = viewerHandleRef.current
     if (!handle) return false
@@ -472,13 +511,16 @@ export default function FileNoteWorkspace({
     resolve?.(choice)
   }, [])
 
-  /**
-   * Navigation guard: clean resolves immediately; dirty prompts
-   * Save/Discard/Cancel. Cancel resolves 'cancelled' so App stops navigation
-   * without showing the pending-flush error banner (genuine failures still do).
-   */
   const flush = useCallback((): Promise<boolean | 'cancelled'> => {
     if (flushPromiseRef.current) return flushPromiseRef.current
+    if (
+      savingRef.current ||
+      convertingRef.current ||
+      readOnly ||
+      pendingRetryRef.current !== null
+    ) {
+      return Promise.resolve(false)
+    }
     if (!dirtyRef.current) return Promise.resolve(true)
     const promise = (async (): Promise<boolean | 'cancelled'> => {
       const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
@@ -489,6 +531,7 @@ export default function FileNoteWorkspace({
       if (choice === 'discard') {
         dirtyRef.current = false
         saveFailedRef.current = false
+        setPendingRetryPayload(null)
         setDirty(false)
         return true
       }
@@ -500,19 +543,14 @@ export default function FileNoteWorkspace({
     }
     void promise.then(clear, clear)
     return promise
-  }, [saveViaController])
+  }, [readOnly, saveViaController, setPendingRetryPayload])
 
   useEffect(() => {
     onFlushRef?.(flush)
     return () => onFlushRef?.(null)
   }, [flush, onFlushRef])
 
-  // Unmount while a flush prompt is pending: resolve it as cancel so
-  // awaiters (e.g. App's popstate flush) never hang on a gone workspace.
-  // Raw resolver, not resolveFlush: that would setState on an unmounted
-  // component. Mount-only effect: resolving in the registration cleanup
-  // above would also fire on re-registration churn (new onFlushRef identity
-  // per App render) and cancel a live dialog.
+  // Resolve any pending flush prompt as cancel on unmount.
   useEffect(() => {
     return () => {
       flushResolverRef.current?.('cancel')
@@ -520,131 +558,101 @@ export default function FileNoteWorkspace({
     }
   }, [])
 
-  // Ctrl+S saves when dirty (explicit save only — no binary autosave).
-  // Capture phase + stopPropagation while a save could start: the engine's
-  // own Ctrl+S handler must not start a competing save that bypasses
-  // saveViaController's in-flight guard and inert overlay. Office documents
-  // are always editable (Track H), so dirty alone gates the save.
+  // Capture-phase Ctrl+S routes through saveViaController when dirty.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return
-      if (!dirtyRef.current) return
+      if (!dirtyRef.current || readOnly) return
       event.preventDefault()
       event.stopPropagation()
       void saveViaController()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [saveViaController])
+  }, [saveViaController, readOnly])
+
+  const uploadFileRevision = useCallback(
+    async (file: File, displayName: string, detectedFormat: string): Promise<void> => {
+      if (savingRef.current || readOnly) return
+      savingRef.current = true
+      const wasDirty = dirtyRef.current
+      const expectedVersion = currentVersionRef.current
+      const pending: PendingFileNotePayload = {
+        file,
+        displayName,
+        detectedFormat,
+        expectedVersion
+      }
+      setRevisionBusy(true)
+      setActionError(null)
+      onSaveStateChange?.({ isDirty: true, saveState: 'saving' })
+      try {
+        const result = await replaceFileNoteRevision(
+          file,
+          pageId,
+          expectedVersion,
+          displayName,
+          detectedFormat
+        )
+        currentVersionRef.current = result.page.version
+        onPageReplaced?.(result.page)
+        saveFailedRef.current = false
+        dirtyRef.current = false
+        setDirty(false)
+        setPendingRetryPayload(null)
+        onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
+      } catch (err) {
+        await handleRevisionFailure(err, pending, wasDirty || true)
+      } finally {
+        setRevisionBusy(false)
+        savingRef.current = false
+      }
+    },
+    [
+      pageId,
+      readOnly,
+      onPageReplaced,
+      onSaveStateChange,
+      handleRevisionFailure,
+      setPendingRetryPayload
+    ]
+  )
 
   const handleFileChosen = useCallback(
     async (file: File | undefined): Promise<void> => {
       if (!file) return
-      // Upload and save are mutually exclusive under savingRef: an upload
-      // must never interleave with an in-flight save (or vice versa) — two
-      // revision requests for the same page/version would conflict.
-      if (savingRef.current) return
-      savingRef.current = true
-      // The viewer goes inert for the upload flight (revisionBusy drives the
-      // overlay), so keystrokes cannot land in the engine over bytes that
-      // are about to be replaced. On success the new bytes reload editable;
-      // on failure the live document is untouched and stays editable.
-      const wasDirty = dirtyRef.current
-      setRevisionBusy(true)
-      setActionError(null)
-      onSaveStateChange?.({ isDirty: false, saveState: 'saving' })
-      try {
-        // One request carries the bytes and the version-checked reference. The
-        // server commits the attachment, the before_update revision, the page
-        // write and the operation together; a stale version leaves nothing
-        // behind. The browser's type is only an advisory hint — byte detection
-        // decides the stored format, exactly as on creation.
-        const result = await replaceFileNoteRevision(
-          file,
-          pageId,
-          version,
-          file.name,
-          file.type || 'application/octet-stream'
-        )
-        onPageReplaced?.(result.page)
-        currentVersionRef.current = result.page.version
-        // A fresh uploaded revision supersedes any failed-save state; clear it
-        // explicitly so the gated reset below cannot leave it stuck.
-        saveFailedRef.current = false
-        dirtyRef.current = false
-        setDirty(false)
-        onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
-      } catch (err) {
-        if (wasDirty) {
-          dirtyRef.current = true
-          setDirty(true)
-        }
-        const message = err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed
-        setActionError(message)
-        onSaveStateChange?.({ isDirty: wasDirty, saveState: 'error', error: message })
-      } finally {
-        setRevisionBusy(false)
-        savingRef.current = false
-      }
+      await uploadFileRevision(file, file.name, file.type || 'application/octet-stream')
     },
-    [pageId, version, onPageReplaced, onSaveStateChange]
+    [uploadFileRevision]
   )
 
-  /**
-   * Blank quick-create on an empty File Note (Track B): build the blank
-   * client-side and commit it through the same atomic revision endpoint as
-   * an upload. The blank opens editable by construction (Track H).
-   */
+  const retryPendingUpload = useCallback(async (): Promise<void> => {
+    const pending = pendingRetryRef.current
+    if (!pending) return
+    await uploadFileRevision(pending.file, pending.displayName, pending.detectedFormat)
+  }, [uploadFileRevision])
+
   const quickCreateBlank = useCallback(
     async (kind: BlankOfficeKind): Promise<void> => {
-      if (savingRef.current) return
-      savingRef.current = true
-      setRevisionBusy(true)
-      setActionError(null)
-      try {
-        const name = blankOfficeDisplayName(kind)
-        const mime = BLANK_OFFICE_MIME[kind]
-        const file = new File([buildBlankOfficeFile(kind)], name, { type: mime })
-        const result = await replaceFileNoteRevision(
-          file,
-          pageId,
-          currentVersionRef.current,
-          name,
-          mime
-        )
-        onPageReplaced?.(result.page)
-        currentVersionRef.current = result.page.version
-      } catch (err) {
-        setActionError(err instanceof Error ? err.message : UI_TEXT.fileNoteUploadFailed)
-      } finally {
-        setRevisionBusy(false)
-        savingRef.current = false
-      }
+      const name = blankOfficeDisplayName(kind)
+      const mime = BLANK_OFFICE_MIME[kind]
+      const file = new File([buildBlankOfficeFile(kind)], name, { type: mime })
+      await uploadFileRevision(file, name, mime)
     },
-    [pageId, onPageReplaced]
+    [uploadFileRevision]
   )
 
   const openFilePicker = useCallback(() => {
     fileInputRef.current?.click()
   }, [])
 
-  /**
-   * "Convert to HTML page" is an explicit, version-checked action. The server
-   * keeps the original attachment and captures a restorable revision; a lossy
-   * conversion returns a warning that is shown here rather than silently
-   * dropped. A stale version is refused with no mutation.
-   */
   const handleConvertToHtml = useCallback(async (): Promise<void> => {
-    if (convertingRef.current || savingRef.current) return
+    if (convertingRef.current || savingRef.current || readOnly) return
     convertingRef.current = true
     setRevisionBusy(true)
     setActionError(null)
     setConversionWarning(null)
     try {
-      // Converting discards the engine's live document, so unsaved edits must
-      // go through the flush guard first. If the flush saved, the version
-      // moved: stop with a notice instead of converting against a stale
-      // version (which would 409) — the user clicks Convert again.
       const versionBefore = currentVersionRef.current
       if (dirtyRef.current || editingRef.current) {
         const ok = await flush()
@@ -659,12 +667,15 @@ export default function FileNoteWorkspace({
       onPageReplaced?.(result.page)
       if (result.warning) setConversionWarning(result.warning)
     } catch (err) {
+      if (err instanceof PageVersionConflictError) {
+        onReportConflict?.(err.offeredVersion, undefined, err.message, 'convert', 'html')
+      }
       setActionError(err instanceof Error ? err.message : UI_TEXT.convertFailedLabel)
     } finally {
       setRevisionBusy(false)
       convertingRef.current = false
     }
-  }, [pageId, flush, onPageReplaced])
+  }, [pageId, readOnly, flush, onPageReplaced, onReportConflict])
 
   const onInputChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>): void => {
@@ -678,14 +689,6 @@ export default function FileNoteWorkspace({
   const attachmentUrl = content?.attachmentUrl ?? ''
   const viewUrl = strategy === null ? '' : fileNoteOpenUrl(attachmentUrl, strategy)
 
-  // Reset edit/dirty state when the underlying file changes, so stale dirty
-  // or failure state from a previous attachment (or page) cannot bleed into
-  // this one. Editing itself only resets on a page change: after a save-back
-  // the attachment URL changes but the engine is still in edit mode. On the
-  // same page, skip the reset entirely while editing or dirty: edits typed
-  // during a save flight exist only in the engine, and clearing dirtyRef
-  // here would let a later navigation flush drop them silently. Only a
-  // clean, non-editing same-page change may clear stale state.
   const prevPageIdRef = useRef(pageId)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `attachmentUrl` is a trigger, not a value read in the body — the reset must run when the underlying file changes; `onSaveStateChange` is deliberately excluded because App passes a new inline handler each render (including it would re-run the reset every render and emit clean over active states).
   useEffect(() => {
@@ -723,33 +726,13 @@ export default function FileNoteWorkspace({
   const mediaPlayable =
     strategy?.kind === 'media' && canPlayMedia(strategy.mediaType, content?.detectedFormat ?? '')
 
-  // Phase 2 edit allowlist (ADR-038): DOCX/XLSX/PPTX only. PDF and CSV stay
-  // strictly view-only — no Edit toggle is rendered for them. Macro-enabled
-  // and template variants (.docm/.xlsm/.pptm/.dotx/.xltx/.potx, by MIME or
-  // extension) collapse to those docTypes in the strategy but must stay
-  // view-only: editing them in-app would strip macros/templates on save.
+  // Phase 2 edit allowlist: DOCX/XLSX/PPTX only (non-macro/non-template).
   const canEdit =
     strategy?.kind === 'viewer' &&
     (strategy.docType === 'docx' || strategy.docType === 'xlsx' || strategy.docType === 'pptx') &&
     content !== null &&
     !isMacroOrTemplateFormat(content.detectedFormat, content.displayName)
 
-  /*
-   * Shared toolbar row content (ADR-052 + ADR-053): the engine's full
-   * formatting bar relocates into the slot at the row's start (the viewer
-   * moves its `.de-ebar-host` node there — see document-viewer.tsx), then
-   * the host file actions: Save (explicit) and the ••• menu (Replace file,
-   * Download, Open externally, Convert to HTML). Published into the shared
-   * toolbar row above the title row — the same placement every other page
-   * type uses, giving tabs → toolbar → title → document → info strip.
-   * There is no Edit/Done toggle — office documents are always editable.
-   * The slot flexes (`flex: 1`, min-width 0) so the engine bar's own
-   * measured overflow collapses its tail into its More popover at narrow
-   * widths while Save + ••• stay reachable. Memoized so the publish effect
-   * below does not re-render the parent on every workspace render; the
-   * hidden file input rides along so the ••• menu's Replace action keeps
-   * working from the published node.
-   */
   const toolbarNode = useMemo(
     () => (
       <Group gap="xs" wrap="nowrap" className={classes.toolbarActions}>
@@ -768,7 +751,7 @@ export default function FileNoteWorkspace({
             leftSection={<IconDeviceFloppy size={12} />}
             onClick={() => void saveViaController()}
             loading={saving}
-            disabled={!dirty || saving}
+            disabled={!dirty || saving || inputBlocked}
             data-testid="file-note-save-button"
           >
             {UI_TEXT.fileNoteSaveChanges}
@@ -790,7 +773,7 @@ export default function FileNoteWorkspace({
               leftSection={<IconUpload size={14} />}
               rightSection={revisionBusy ? <Loader size="xs" /> : undefined}
               onClick={openFilePicker}
-              disabled={saving || revisionBusy}
+              disabled={saving || inputBlocked}
               data-testid="file-note-revision-button"
             >
               {content === null ? UI_TEXT.fileNoteUpload : UI_TEXT.fileNoteReplace}
@@ -822,7 +805,7 @@ export default function FileNoteWorkspace({
                   leftSection={<IconWorld size={14} />}
                   rightSection={revisionBusy ? <Loader size="xs" /> : undefined}
                   onClick={() => void handleConvertToHtml()}
-                  disabled={saving || revisionBusy}
+                  disabled={saving || inputBlocked}
                   data-testid="file-note-convert-html"
                 >
                   {UI_TEXT.convertToHtmlLabel}
@@ -1054,7 +1037,21 @@ export default function FileNoteWorkspace({
     >
       {actionError !== null ? (
         <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light">
-          {actionError}
+          <Group justify="space-between" gap="xs" wrap="nowrap">
+            <span>{actionError}</span>
+            {pendingRetry !== null ? (
+              <Button
+                size="compact-xs"
+                variant="light"
+                color="red"
+                disabled={inputBlocked}
+                onClick={() => void retryPendingUpload()}
+                data-testid="file-note-retry-upload"
+              >
+                Retry upload
+              </Button>
+            ) : null}
+          </Group>
         </Alert>
       ) : null}
 
@@ -1073,7 +1070,7 @@ export default function FileNoteWorkspace({
             <Button
               size="compact-sm"
               variant="light"
-              disabled={revisionBusy || saving}
+              disabled={inputBlocked || saving}
               onClick={() => void quickCreateBlank('docx')}
               data-testid="file-note-new-docx"
             >
@@ -1082,7 +1079,7 @@ export default function FileNoteWorkspace({
             <Button
               size="compact-sm"
               variant="light"
-              disabled={revisionBusy || saving}
+              disabled={inputBlocked || saving}
               onClick={() => void quickCreateBlank('xlsx')}
               data-testid="file-note-new-xlsx"
             >
@@ -1091,7 +1088,7 @@ export default function FileNoteWorkspace({
             <Button
               size="compact-sm"
               variant="light"
-              disabled={revisionBusy || saving}
+              disabled={inputBlocked || saving}
               onClick={() => void quickCreateBlank('pptx')}
               data-testid="file-note-new-pptx"
             >

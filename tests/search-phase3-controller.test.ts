@@ -3,6 +3,7 @@ import type { Page } from '../src/shared/contracts/pages.js'
 import { SearchInput } from '../src/web/components/search-input.js'
 import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
 import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
+import { __resetConflictsForTests, getConflictRecord } from '../src/web/services/pages-conflict.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -90,11 +91,15 @@ interface Mounted {
 let reactModule: typeof import('react') | null = null
 let capturedController: PagesController | null = null
 
+let harnessDirty = false
+
 /** Module-level so React never remounts it between renders. */
 function Harness(): JSX.Element {
   const React = reactModule
   if (!React) throw new Error('React module not loaded')
-  const controller = usePagesController()
+  const controller = usePagesController({
+    isSelectedPageDirty: () => harnessDirty
+  })
   capturedController = controller
   return React.createElement(
     'div',
@@ -293,6 +298,75 @@ describe('sequence tokens protect a newly created page', () => {
       await settle()
       expect(mounted.text('all-titles')).toContain('New Page')
     } finally {
+      mounted.cleanup()
+    }
+  })
+})
+
+describe('dirty-safe reconciliation and deletion confirmation', () => {
+  it('never clears selectedPage when absent from filtered search results', async () => {
+    harnessDirty = false
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('q=other')) {
+        return Promise.resolve(jsonResponse({ pages: [TREE[4]], total: 1 }))
+      }
+      return Promise.resolve(jsonResponse({ pages: TREE, total: TREE.length }))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      await settle()
+      const { act } = reactModule as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      await act(async () => {
+        mounted.controller().selectPage('root')
+      })
+      expect(mounted.controller().selectedPage?.id).toBe('root')
+
+      await act(async () => {
+        mounted.controller().setSearchQuery('other')
+      })
+      await new Promise<void>((r) => setTimeout(r, 350))
+      await settle()
+
+      // Selected page is absent from filtered results, yet remains mounted.
+      expect(mounted.controller().selectedPage?.id).toBe('root')
+    } finally {
+      mounted.cleanup()
+    }
+  })
+
+  it('keeps dirty selectedPage mounted and records a conflict when a newer server version arrives', async () => {
+    __resetConflictsForTests()
+    harnessDirty = true
+    globalThis.fetch = (() =>
+      Promise.resolve(jsonResponse({ pages: TREE, total: TREE.length }))) as unknown as typeof fetch
+
+    const mounted = await mount()
+    try {
+      await settle()
+      const { act } = reactModule as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      await act(async () => {
+        mounted.controller().selectPage('root')
+      })
+      expect(mounted.controller().selectedPage?.version).toBe(1)
+
+      await act(async () => {
+        mounted
+          .controller()
+          .applyServerPage({ ...TREE[0], version: 2, content: 'from quick-edit' }, 'quick-edit')
+      })
+      await settle()
+
+      expect(mounted.controller().selectedPage?.version).toBe(1)
+      expect(getConflictRecord('root', 'main')).not.toBeNull()
+    } finally {
+      harnessDirty = false
+      __resetConflictsForTests()
       mounted.cleanup()
     }
   })

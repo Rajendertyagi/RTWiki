@@ -1,6 +1,7 @@
 import { Box, Button, Group, Stack, Switch, Text, Tooltip } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
   createEmptyHtmlContent,
   type HtmlPageContentV3,
@@ -13,6 +14,7 @@ import { ActiveContentBadge } from '../../components/active-content-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { createThrottledEmitter, debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { PreviewFrame } from '../html/preview-frame.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import {
   setWordWrap as setWordWrapPref,
@@ -20,8 +22,7 @@ import {
 } from '../workspace/editor-preferences.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
-// NOTE: StatusBar is now rendered once, globally, in the app-shell footer
-// (see App.tsx). It is no longer mounted per HTML source view.
+
 import { CodeEditor } from './code-editor.js'
 import { formatSource } from './format-source.js'
 import classes from './html-editor.module.css'
@@ -32,41 +33,28 @@ import type { EditorStats, EditorStatus } from './use-codemirror.js'
 export interface HtmlEditorWorkspaceProps {
   pageId: string
   storedContent: string
-  /** Persists editor content and syncs the pages list. */
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
-  /** Returns to the pages dashboard from recovery UIs. */
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onBack?: () => void
-  /** Hands the page-level toolbar node up so the parent hosts it in the shared
-   *  toolbar row directly under the tab strip (matching the Rich page layout). */
   onToolbarReady?: (node: ReactNode | null) => void
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
-    /** Reused from the status bar so the two cannot drift apart. */
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Lifts caret/selection + format-error up to the global status bar. */
   onEditorStatusChange?: (status: EditorStatus) => void
-  /** Page title, shown in the minimal shell kept inside fullscreen. */
   pageTitle?: string
 }
 
-/**
- * Editable HTML-page workspace: one CodeMirror HTML editor beside its live
- * rendered preview, always together.
- *
- * Draft contract: ONE in-memory draft per open page holding the single v3
- * document, created exactly once per mount (the workspace keys this component
- * by the real parent page id). Server responses NEVER overwrite the draft --
- * the previous storedContent -> draft reset effect was the rollback race that
- * made typing disappear; persistence reconciliation now flows one way only
- * (draft -> autosave -> server), and stale autosave completions are rejected
- * inside the autosave controller.
- */
 export default function HtmlEditorWorkspace({
   pageId,
   storedContent,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -117,9 +105,6 @@ export default function HtmlEditorWorkspace({
   const handleSave = useCallback(
     async (pid: string, serialized: string): Promise<void> => {
       if (!onSaveContent) {
-        // Unreachable through PageWorkspace (which always passes a handler),
-        // but a save with nowhere to go must not fail silently if a future
-        // host mounts this workspace without one.
         debugLog('autosave', 'autosave_failure', {
           pageId: pid,
           result: 'error',
@@ -128,25 +113,25 @@ export default function HtmlEditorWorkspace({
         return
       }
       const ok = await onSaveContent(pid, serialized)
-      if (!ok) {
+      if (ok === false) {
         throw new Error('Failed to save')
       }
     },
     [onSaveContent]
   )
 
-  // The autosave hook is content-agnostic: it persists whatever string we
-  // hand it -- here always canonical v3 JSON.
-  const { status, error, notifyEdit, save, flush } = useAutosave({
+  const { status, error, notifyEdit, save, flush, conflictHandle } = useAutosave({
     pageId,
     onSave: handleSave
   })
 
   useEffect(() => {
+    onAutosaveHandle?.(conflictHandle)
+    return () => onAutosaveHandle?.(null)
+  }, [onAutosaveHandle, conflictHandle])
+
+  useEffect(() => {
     if (onSaveStateChange) {
-      // Shared mapping. This was the only correct copy of the three, and it
-      // lived here while the Rich Note and Markdown editors were wrong. It now
-      // comes from one module so the three cannot drift apart again.
       onSaveStateChange({
         isDirty: isAutosaveDirty(status),
         saveState: mapAutosaveStatus(status),
@@ -199,8 +184,9 @@ export default function HtmlEditorWorkspace({
       return
     }
     lastSerializedRef.current = serialized
+    onLocalEdit?.()
     notifyEdit(serialized)
-  }, [content, notifyEdit])
+  }, [content, notifyEdit, onLocalEdit])
 
   // Debounced live-preview rebuild -- one centralized constant, never per
   // Debug Mode: log when the debounced preview actually changes. The key guard
@@ -672,6 +658,7 @@ export default function HtmlEditorWorkspace({
             label={UI_TEXT.editorPaneLabelHtml}
             wordWrap={wordWrap}
             fontSize={fontSize}
+            readOnly={readOnly}
             onStatsChange={handleStats}
             onViewAccessor={(getView) => {
               getViewRef.current = getView

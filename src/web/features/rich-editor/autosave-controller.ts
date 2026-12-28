@@ -48,15 +48,26 @@ export interface AutosaveEventSink {
  */
 interface DocumentRevision {
   revision: number
+  pageId: string
   content: string
 }
 
 export function createAutosaveController(options: AutosaveControllerOptions): {
   getState: () => AutosaveState
+  getCurrentRevision: () => number
+  getPendingSnapshot: () => { pageId: string; content: string; revision: number } | null
   notifyEdit: (pageId: string, content: string) => void
   save: () => Promise<boolean>
   retry: () => Promise<boolean>
   flush: () => Promise<boolean>
+  setPaused: (paused: boolean) => void
+  waitForIdle: () => Promise<void>
+  acknowledgeOrDiscardRevision: (
+    pageId: string,
+    revision: number,
+    mode: 'acknowledge' | 'discard'
+  ) => boolean
+  cancelPendingTimer: () => void
   dispose: () => void
 } {
   const debounceMs = options.debounceMs ?? PROVISIONAL_AUTOSAVE_DEBOUNCE_MS
@@ -90,8 +101,8 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
   let inFlightSnapshot: DocumentRevision | null = null
   let inFlightPromise: Promise<boolean> | null = null
   let timer: number | null = null
+  let paused = false
   let disposed = false
-
   const emit = (): void => {
     if (disposed) return
     options.onStatusChange?.({ status, error, pendingPageId, pendingContent })
@@ -119,7 +130,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
     inFlightPromise = (async (): Promise<boolean> => {
       emitEvent('requestStarted', snapshot.revision)
       try {
-        await options.onSave(pendingPageId ?? '', snapshot.content)
+        await options.onSave(snapshot.pageId, snapshot.content)
         // Advance confirmedRevision only if this request is still the newest
         if (snapshot.revision >= confirmedRevision) {
           confirmedRevision = snapshot.revision
@@ -170,17 +181,23 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
    * Single drain operation used by autosave, manual save, retry, and flush.
    * Coalesces in-flight saves and continues until current revision is confirmed.
    */
+  const hasUnsavedPending = (): boolean =>
+    pendingContent !== null && pendingPageId !== null && confirmedRevision < currentRevision
+
   const drain = async (): Promise<boolean> => {
+    if (paused) {
+      if (inFlightPromise !== null) {
+        await inFlightPromise
+      }
+      return !hasUnsavedPending()
+    }
     if (timer !== null) {
       emitEvent('flushRequested', currentRevision)
     }
     clearTimer()
 
-    while (
-      pendingContent !== null &&
-      pendingPageId !== null &&
-      confirmedRevision < currentRevision
-    ) {
+    while (hasUnsavedPending()) {
+      if (paused) return false
       if (inFlightPromise !== null) {
         const activeResult = await inFlightPromise
         if (!activeResult) return false
@@ -189,7 +206,8 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
 
       const snapshot: DocumentRevision = {
         revision: currentRevision,
-        content: pendingContent
+        pageId: pendingPageId as string,
+        content: pendingContent as string
       }
       const result = await startSnapshotSave(snapshot)
       if (!result) return false
@@ -199,6 +217,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
   }
 
   const scheduleSave = (): void => {
+    if (paused) return
     if (timer !== null) {
       // Re-arming mid-window supersedes the previous schedule.
       emitEvent('cancelled', currentRevision)
@@ -207,6 +226,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
     emitEvent('scheduled', currentRevision)
     timer = scheduler.setTimeout(async () => {
       timer = null
+      if (paused) return
       await drain()
     }, debounceMs)
   }
@@ -222,19 +242,58 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
   }
 
   const save = async (): Promise<boolean> => {
-    if (disposed) return false
+    if (disposed || paused) return false
     return drain()
   }
 
   const retry = async (): Promise<boolean> => {
-    if (disposed) return false
+    if (disposed || paused) return false
     const saved = await drain()
     return saved
   }
 
   const flush = async (): Promise<boolean> => {
     if (disposed) return true
+    if (paused) {
+      if (inFlightPromise !== null) {
+        await inFlightPromise
+      }
+      return !hasUnsavedPending()
+    }
     return drain()
+  }
+
+  const setPaused = (nextPaused: boolean): void => {
+    paused = nextPaused
+    if (nextPaused) {
+      clearTimer()
+    }
+  }
+
+  const waitForIdle = async (): Promise<void> => {
+    if (inFlightPromise !== null) {
+      await inFlightPromise
+    }
+  }
+
+  const acknowledgeOrDiscardRevision = (
+    pageId: string,
+    revision: number,
+    mode: 'acknowledge' | 'discard'
+  ): boolean => {
+    if (pendingPageId !== pageId || currentRevision !== revision) {
+      return false
+    }
+    clearTimer()
+    confirmedRevision = Math.max(confirmedRevision, revision)
+    pendingPageId = null
+    pendingContent = null
+    setState(mode === 'acknowledge' ? 'saved' : 'idle', null)
+    return true
+  }
+
+  const cancelPendingTimer = (): void => {
+    clearTimer()
   }
 
   const dispose = (): void => {
@@ -249,5 +308,25 @@ export function createAutosaveController(options: AutosaveControllerOptions): {
     pendingContent
   })
 
-  return { getState, notifyEdit, save, retry, flush, dispose }
+  const getCurrentRevision = (): number => currentRevision
+
+  const getPendingSnapshot = (): { pageId: string; content: string; revision: number } | null => {
+    if (!hasUnsavedPending() || pendingPageId === null || pendingContent === null) return null
+    return { pageId: pendingPageId, content: pendingContent, revision: currentRevision }
+  }
+
+  return {
+    getState,
+    getCurrentRevision,
+    getPendingSnapshot,
+    notifyEdit,
+    save,
+    retry,
+    flush,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    cancelPendingTimer,
+    dispose
+  }
 }

@@ -2,6 +2,7 @@ export type {
   BackupFailure,
   BackupInspection,
   BackupOverview,
+  BackupPrePresetFile,
   BackupSettings,
   BackupSlotFile,
   BackupSlotSettings

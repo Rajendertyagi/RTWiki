@@ -410,14 +410,14 @@ describe('savePageIdentity (versioned save path)', () => {
   it('re-baselines the picker from the server page on success', async () => {
     const mounted = await mountController(controllerPage('p-success', null, null), false)
     try {
-      let ok = false
+      let savedPage: unknown = null
       const { act } = reactModule as unknown as {
         act: (cb: () => void | Promise<void>) => Promise<void>
       }
       await act(async () => {
-        ok = await mounted.controller().savePageIdentity('p-success', 'heart', 'blue')
+        savedPage = await mounted.controller().savePageIdentity('p-success', 'heart', 'blue')
       })
-      expect(ok).toBe(true)
+      expect(savedPage).not.toBeNull()
       expect(mounted.text('identity-icon')).toBe('heart')
       expect(mounted.text('identity-color')).toBe('blue')
       expect(mounted.text('mutation-error')).toBe('')
@@ -429,14 +429,14 @@ describe('savePageIdentity (versioned save path)', () => {
   it('surfaces a 409 and leaves local identity state unchanged', async () => {
     const mounted = await mountController(controllerPage('p-conflict', 'star', 'grape'), true)
     try {
-      let ok = true
+      let savedPage: unknown = 'unset'
       const { act } = reactModule as unknown as {
         act: (cb: () => void | Promise<void>) => Promise<void>
       }
       await act(async () => {
-        ok = await mounted.controller().savePageIdentity('p-conflict', 'rocket', 'red')
+        savedPage = await mounted.controller().savePageIdentity('p-conflict', 'rocket', 'red')
       })
-      expect(ok).toBe(false)
+      expect(savedPage).toBeNull()
       expect(mounted.text('mutation-error')).toBe('Page was changed elsewhere.')
       expect(mounted.text('identity-icon')).toBe('star')
       expect(mounted.text('identity-color')).toBe('grape')

@@ -1,6 +1,7 @@
 import { openSearchPanel } from '@codemirror/search'
 import { Alert, Button, Group, Select, Stack, Text } from '@mantine/core'
 import { RENDER_COMPILE_DEBOUNCE_MS } from '@rtwiki/shared/constants'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
   createEmptyRenderContent,
   parseRenderContent,
@@ -18,6 +19,7 @@ import { CodeEditor } from '../html-editor/code-editor.js'
 import { formatSource, hasFormatter } from '../html-editor/format-source.js'
 import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
@@ -44,20 +46,19 @@ export interface RenderNoteWorkspaceProps {
   pageId: string
   storedContent: string
   pageTitle: string
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Creates a page through the controller so the tree refreshes (bridge op). */
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
-  /** Publishes the one toolbar control to the shared shell (R-A). */
   onToolbarTrailingReady?: (node: ReactNode | null) => void
-  /** Publishes the unified source-editor capabilities to the shared shell. */
   onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
-  /** Lifts caret/selection + format error to the global status bar, like Code/HTML. */
   onEditorStatusChange?: (status: EditorStatus) => void
 }
 
@@ -70,6 +71,9 @@ export default function RenderNoteWorkspace({
   pageId,
   storedContent,
   pageTitle,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -111,7 +115,7 @@ export default function RenderNoteWorkspace({
     async (id: string, serialized: string): Promise<void> => {
       if (onSaveContent) {
         const ok = await onSaveContent(id, serialized)
-        if (!ok) throw new Error('Failed to save')
+        if (ok === false) throw new Error('Failed to save')
         return
       }
       await updatePage(id, { content: serialized })
@@ -119,7 +123,36 @@ export default function RenderNoteWorkspace({
     [onSaveContent]
   )
 
-  const { status, error, notifyEdit, flush, save } = useAutosave({ pageId, onSave: handleSave })
+  const {
+    status,
+    error,
+    notifyEdit,
+    flush,
+    save,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  } = useAutosave({ pageId, onSave: handleSave })
+
+  useEffect(() => {
+    onAutosaveHandle?.({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    })
+    return () => onAutosaveHandle?.(null)
+  }, [
+    onAutosaveHandle,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  ])
 
   useEffect(() => {
     const saveState = mapAutosaveStatus(
@@ -145,9 +178,6 @@ export default function RenderNoteWorkspace({
     }
   }, [flush, onFlushRef])
 
-  // Lift caret/selection + format error to the global status bar, the same
-  // seam Code and HTML use — format failures surface there, not in a
-  // surface-local alert.
   useEffect(() => {
     onEditorStatusChange?.({ ...stats, formatError })
   }, [stats, formatError, onEditorStatusChange])
@@ -155,11 +185,11 @@ export default function RenderNoteWorkspace({
   const commit = useCallback(
     (next: RenderPageContent): void => {
       setContent(next)
-      // A stale format failure must not outlive the edit that supersedes it.
       setFormatError(null)
+      onLocalEdit?.()
       notifyEdit(serializeRenderContent(next))
     },
-    [notifyEdit]
+    [notifyEdit, onLocalEdit]
   )
 
   const commitSource = useCallback(
@@ -368,6 +398,7 @@ export default function RenderNoteWorkspace({
             placeholder={UI_TEXT.renderNoteSourcePlaceholder}
             wordWrap={editorPrefs.wordWrap}
             fontSize={fontSize}
+            readOnly={readOnly}
             onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
             onViewAccessor={(getView) => {
               getViewRef.current = getView

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { isAutosaveDirty } from '../workspace/save-state.js'
 import { type AutosaveStatus, createAutosaveController } from './autosave-controller.js'
@@ -16,6 +16,26 @@ export function useAutosave(options: UseAutosaveOptions): {
   save: () => Promise<boolean>
   retry: () => Promise<boolean>
   flush: () => Promise<boolean>
+  setPaused: (paused: boolean) => void
+  waitForIdle: () => Promise<void>
+  acknowledgeOrDiscardRevision: (
+    pageId: string,
+    revision: number,
+    mode: 'acknowledge' | 'discard'
+  ) => boolean
+  getCurrentRevision: () => number
+  getPendingSnapshot: () => { pageId: string; content: string; revision: number } | null
+  conflictHandle: {
+    setPaused: (paused: boolean) => void
+    waitForIdle: () => Promise<void>
+    acknowledgeOrDiscardRevision: (
+      pageId: string,
+      revision: number,
+      mode: 'acknowledge' | 'discard'
+    ) => boolean
+    getCurrentRevision: () => number
+    getPendingSnapshot: () => { pageId: string; content: string; revision: number } | null
+  }
 } {
   const { pageId } = options
   const [status, setStatus] = useState<AutosaveStatus>('idle')
@@ -106,13 +126,13 @@ export function useAutosave(options: UseAutosaveOptions): {
     }
   }, [controller])
 
-  // Reset status when page changes
+  // Reset status and cancel any pending debounce timer when page changes.
   useEffect(() => {
     void pageId
+    controller.cancelPendingTimer()
     setStatus('idle')
     setError(null)
-  }, [pageId])
-
+  }, [controller, pageId])
   // The shared definition, not a second spelling of it. This used to read
   // `dirty || error`, which disagreed with `isAutosaveDirty` about a save in
   // flight; see the note on that function for why the error case is the one that
@@ -136,6 +156,49 @@ export function useAutosave(options: UseAutosaveOptions): {
   const retry = useCallback((): Promise<boolean> => controller.retry(), [controller])
 
   const flush = useCallback((): Promise<boolean> => controller.flush(), [controller])
+  const setPaused = useCallback(
+    (paused: boolean): void => controller.setPaused(paused),
+    [controller]
+  )
+  const waitForIdle = useCallback((): Promise<void> => controller.waitForIdle(), [controller])
+  const acknowledgeOrDiscardRevision = useCallback(
+    (pid: string, revision: number, mode: 'acknowledge' | 'discard'): boolean =>
+      controller.acknowledgeOrDiscardRevision(pid, revision, mode),
+    [controller]
+  )
+  const getCurrentRevision = useCallback(
+    (): number => controller.getCurrentRevision(),
+    [controller]
+  )
+  const getPendingSnapshot = useCallback(
+    (): { pageId: string; content: string; revision: number } | null =>
+      controller.getPendingSnapshot(),
+    [controller]
+  )
+  const conflictHandle = useMemo(
+    () => ({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    }),
+    [setPaused, waitForIdle, acknowledgeOrDiscardRevision, getCurrentRevision, getPendingSnapshot]
+  )
 
-  return { status, error, isDirty, notifyEdit, save, retry, flush }
+  return {
+    status,
+    error,
+    isDirty,
+    notifyEdit,
+    save,
+    retry,
+    flush,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot,
+    conflictHandle
+  }
 }

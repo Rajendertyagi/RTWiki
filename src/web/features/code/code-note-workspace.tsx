@@ -9,6 +9,7 @@ import {
   Tooltip,
   useComputedColorScheme
 } from '@mantine/core'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import {
   CODE_CONTENT_VERSION_LATEST,
   CODE_PLAIN_TEXT_LANGUAGE,
@@ -26,6 +27,7 @@ import { CodeEditor } from '../html-editor/code-editor.js'
 import { formatSource, hasFormatter } from '../html-editor/format-source.js'
 import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import { listTextSnippets } from '../snippets/snippet-sources.js'
@@ -57,7 +59,10 @@ export interface CodeNoteWorkspaceProps {
   storedContent: string
   createdDate?: string
   updatedDate?: string
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
@@ -65,15 +70,8 @@ export interface CodeNoteWorkspaceProps {
     error?: string | null
   }) => void
   onEditorStatusChange?: (status: EditorStatus) => void
-  /** Hands this surface's editing capabilities to the shared toolbar row. */
   onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
-  /** Hands the Edit/Preview/Language/Indent controls to the toolbar trailing slot. */
   onViewSwitchReady?: (node: ReactNode | null) => void
-  /**
-   * Every living page, for `/snippet` code-snippet completion. The same list
-   * the rich and Markdown surfaces receive; optional so a workspace mounted
-   * without it simply offers no snippets.
-   */
   linkablePages?: LinkablePage[]
 }
 
@@ -104,6 +102,9 @@ export default function CodeNoteWorkspace({
   storedContent,
   createdDate: _createdDate,
   updatedDate: _updatedDate,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -183,7 +184,7 @@ export default function CodeNoteWorkspace({
     async (pid: string, content: string): Promise<void> => {
       if (onSaveContent) {
         const ok = await onSaveContent(pid, content)
-        if (!ok) throw new Error('Failed to save')
+        if (ok === false) throw new Error('Failed to save')
         return
       }
       await updatePage(pid, { content })
@@ -191,7 +192,36 @@ export default function CodeNoteWorkspace({
     [onSaveContent]
   )
 
-  const { status, error, notifyEdit, flush, save } = useAutosave({ pageId, onSave: handleSave })
+  const {
+    status,
+    error,
+    notifyEdit,
+    flush,
+    save,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  } = useAutosave({ pageId, onSave: handleSave })
+
+  useEffect(() => {
+    onAutosaveHandle?.({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    })
+    return () => onAutosaveHandle?.(null)
+  }, [
+    onAutosaveHandle,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  ])
 
   useEffect(() => {
     onSaveStateChange?.({
@@ -212,17 +242,12 @@ export default function CodeNoteWorkspace({
     onEditorStatusChange?.({ ...stats, formatError })
   }, [stats, formatError, onEditorStatusChange])
 
-  /*
-   * One commit path for both source and language edits. Serializing here means
-   * the autosave payload is always a canonical document, and the exact source
-   * string survives the round-trip untouched.
-   */
   const commit = useCallback(
     (nextSource: string, nextLanguage: string): void => {
       setSource(nextSource)
       setLanguage(nextLanguage)
-      // A stale format failure must not outlive the edit that supersedes it.
       setFormatError(null)
+      onLocalEdit?.()
       notifyEdit(
         serializeCodeContent({
           version: CODE_CONTENT_VERSION_LATEST,
@@ -231,7 +256,7 @@ export default function CodeNoteWorkspace({
         })
       )
     },
-    [notifyEdit]
+    [notifyEdit, onLocalEdit]
   )
 
   /*
@@ -449,6 +474,7 @@ export default function CodeNoteWorkspace({
           wordWrap={editorPrefs.wordWrap}
           fontSize={fontSize}
           indentUnit={indentUnit}
+          readOnly={readOnly}
           onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
           onViewAccessor={(getView) => {
             getViewRef.current = getView

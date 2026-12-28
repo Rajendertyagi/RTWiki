@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import type { Page } from '../src/shared/contracts/pages.js'
+import {
+  FileNoteAmbiguousUploadError,
+  reconcileAmbiguousFileNoteRevision
+} from '../src/web/features/file-note/file-note-api.js'
 import type { Scheduler } from '../src/web/features/rich-editor/autosave-controller.js'
 import { createAutosaveController } from '../src/web/features/rich-editor/autosave-controller.js'
 import * as api from '../src/web/services/pages-api.js'
+import {
+  __resetConflictsForTests,
+  bumpEditorGeneration,
+  getConflictRecord,
+  recordConflict,
+  resolveConflict
+} from '../src/web/services/pages-conflict.js'
 
 // Namespace import (never a named one) so a missing export is a failing
 // assertion rather than a module-link error.
@@ -291,5 +302,245 @@ describe('pages-api write concurrency', () => {
     const result = await api.listPages(undefined, { q: 'quantum' })
     expect(result.total).toBe(0)
     expect(calls[0]?.url).toContain('q=quantum')
+  })
+
+  it('observePage is strictly monotonic and never regresses a higher version', async () => {
+    const id = '10000000-0000-0000-0000-00000000000b'
+    responder = listResponder(makePage(id, { version: 5 }))
+    await api.listPages(undefined)
+
+    responder = listResponder(makePage(id, { version: 3 }))
+    await api.listPages(undefined)
+
+    let sentVersion: number | undefined
+    responder = (call) => {
+      sentVersion = (call.body as { version: number }).version
+      return jsonResponse(200, { page: makePage(id, { version: 6 }) })
+    }
+    await api.updatePage(id, { content: 'forward' })
+    expect(sentVersion).toBe(5)
+  })
+
+  it('keeps conflicts isolated per editorId and handles second-409 and stale-generation', async () => {
+    __resetConflictsForTests()
+    const id = '10000000-0000-0000-0000-00000000000c'
+    api.latchPageConflict(id, 2)
+
+    recordConflict({
+      pageId: id,
+      editorId: 'main',
+      actionKind: 'content',
+      offeredVersion: 2,
+      serverVersion: 3,
+      localContent: 'main local',
+      pageType: 'rich',
+      localRevision: 1,
+      message: 'changed'
+    })
+    recordConflict({
+      pageId: id,
+      editorId: 'quick-edit',
+      actionKind: 'content',
+      offeredVersion: 2,
+      serverVersion: 3,
+      localContent: 'qe local',
+      pageType: 'rich',
+      localRevision: 1,
+      message: 'changed'
+    })
+
+    // Reloading main clears main's conflict but preserves quick-edit's conflict and page latch.
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 3 }) })
+      return jsonResponse(200, { page: makePage(id, { version: 4 }) })
+    }
+    const mainOutcome = await resolveConflict(id, 'main', 'reload', { baseTitle: 'Doc' })
+    expect(mainOutcome.kind).toBe('resolved')
+    expect(getConflictRecord(id, 'main')).toBeNull()
+    expect(getConflictRecord(id, 'quick-edit')).not.toBeNull()
+    expect(api.isPageConflicted(id)).toBe(true)
+
+    // Second 409 during overwrite keeps quick-edit conflicted.
+    let patchCount = 0
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 4 }) })
+      patchCount += 1
+      return jsonResponse(409, { error: 'changed again' })
+    }
+    const secondConflict = await resolveConflict(id, 'quick-edit', 'overwrite', {
+      baseTitle: 'Doc'
+    })
+    expect(secondConflict.kind).toBe('second-conflict')
+    expect(patchCount).toBe(1)
+    expect(getConflictRecord(id, 'quick-edit')).not.toBeNull()
+
+    // Stale editor generation stops overwrite if newer local edits land while awaiting.
+    responder = (call) => {
+      if (call.method === 'GET') {
+        bumpEditorGeneration(id, 'quick-edit')
+        return jsonResponse(200, { page: makePage(id, { version: 4 }) })
+      }
+      return jsonResponse(200, { page: makePage(id, { version: 5 }) })
+    }
+    const stale = await resolveConflict(id, 'quick-edit', 'overwrite', { baseTitle: 'Doc' })
+    expect(stale.kind).toBe('stale-generation')
+    __resetConflictsForTests()
+  })
+
+  it('reconciles ambiguous File Note revision uploads by fresh GET + byte check', async () => {
+    const id = '10000000-0000-0000-0000-00000000000d'
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    const file = new File([bytes], 'note.pdf', { type: 'application/pdf' })
+    const content = JSON.stringify({
+      version: 1,
+      attachmentUrl: '/api/attachments/att-1',
+      displayName: 'note.pdf',
+      detectedFormat: 'application/pdf'
+    })
+
+    // Committed: version advanced and bytes match.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-1')) {
+        return new Response(bytes, { status: 200 })
+      }
+      return jsonResponse(200, { page: makePage(id, { version: 3, pageType: 'file', content }) })
+    }
+    const committed = await reconcileAmbiguousFileNoteRevision(id, 2, file)
+    expect(committed.kind).toBe('committed')
+
+    // Conflict: version advanced with different bytes.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-1')) {
+        return new Response(new Uint8Array([9, 9, 9]), { status: 200 })
+      }
+      return jsonResponse(200, { page: makePage(id, { version: 3, pageType: 'file', content }) })
+    }
+    const conflicted = await reconcileAmbiguousFileNoteRevision(id, 2, file)
+    expect(conflicted.kind).toBe('conflict')
+
+    // Unchanged: version did not advance.
+    responder = () =>
+      jsonResponse(200, { page: makePage(id, { version: 2, pageType: 'file', content }) })
+    const unchanged = await reconcileAmbiguousFileNoteRevision(id, 2, file)
+    expect(unchanged.kind).toBe('unchanged')
+
+    // Missing: 404.
+    responder = () => jsonResponse(404, { error: 'Not found' })
+    const missing = await reconcileAmbiguousFileNoteRevision(id, 2, file)
+    expect(missing.kind).toBe('missing')
+    expect(new FileNoteAmbiguousUploadError('timeout').name).toBe('FileNoteAmbiguousUploadError')
+  })
+
+  it('uses atomic live snapshot on dirty-reconciliation conflicts and refuses missing content', async () => {
+    const id = '10000000-0000-0000-0000-00000000000e'
+    recordConflict({
+      pageId: id,
+      editorId: 'main',
+      actionKind: 'content',
+      offeredVersion: 1,
+      serverVersion: 2,
+      localContent: null,
+      pageType: 'rich',
+      localRevision: 0,
+      message: 'changed elsewhere'
+    })
+
+    // Without live snapshot or recorded localContent, never substitute "".
+    let writes = 0
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 2 }) })
+      writes += 1
+      return jsonResponse(200, { page: makePage(id, { version: 3 }) })
+    }
+    const missingOverwrite = await resolveConflict(id, 'main', 'overwrite', { baseTitle: 'Doc' })
+    expect(missingOverwrite.kind).toBe('missing-content')
+    const missingDup = await resolveConflict(id, 'main', 'duplicate', { baseTitle: 'Doc' })
+    expect(missingDup.kind).toBe('missing-content')
+    expect(writes).toBe(0)
+
+    // With live atomic snapshot, Overwrite sends exact live content and returns matching revision.
+    let sentBody: unknown = null
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 2 }) })
+      sentBody = call.body
+      return jsonResponse(200, {
+        page: makePage(id, { version: 3, content: 'unsaved live body' })
+      })
+    }
+    const resolved = await resolveConflict(id, 'main', 'overwrite', {
+      baseTitle: 'Doc',
+      getPendingSnapshot: () => ({ pageId: id, content: 'unsaved live body', revision: 7 })
+    })
+    expect(resolved.kind).toBe('resolved')
+    if (resolved.kind === 'resolved') {
+      expect(resolved.acknowledgedRevision).toBe(7)
+    }
+    expect(sentBody).toEqual({ content: 'unsaved live body', version: 2 })
+    __resetConflictsForTests()
+  })
+
+  it('allows pre-click typing without deadlocking, supports dismiss/reopen, and derives page latch from registry', async () => {
+    const id = '10000000-0000-0000-0000-00000000000f'
+    recordConflict({
+      pageId: id,
+      editorId: 'main',
+      actionKind: 'content',
+      offeredVersion: 1,
+      serverVersion: 2,
+      localContent: 'main v1',
+      pageType: 'rich',
+      localRevision: 2,
+      message: 'changed'
+    })
+    recordConflict({
+      pageId: id,
+      editorId: 'quick-edit',
+      actionKind: 'rename',
+      offeredVersion: 1,
+      serverVersion: 2,
+      localContent: null,
+      pendingTitle: 'Renamed Title',
+      pageType: 'rich',
+      localRevision: 0,
+      message: 'changed'
+    })
+
+    // Typing BEFORE clicking Overwrite must not deadlock resolution.
+    bumpEditorGeneration(id, 'quick-edit')
+    bumpEditorGeneration(id, 'main')
+
+    // Dismiss then reopen main conflict.
+    const dismissed = await resolveConflict(id, 'main', 'dismiss', { baseTitle: 'Doc' })
+    expect(dismissed.kind).toBe('dismissed')
+    expect(getConflictRecord(id, 'main')?.dismissed).toBe(true)
+    const reopened = await resolveConflict(id, 'main', 'reopen', { baseTitle: 'Doc' })
+    expect(reopened.kind).toBe('reopened')
+    expect(getConflictRecord(id, 'main')?.dismissed).toBe(false)
+
+    // Resolving quick-edit's rename overwrite must keep page latch active while main still holds a conflict,
+    // and must NOT return a content acknowledgedRevision.
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 2 }) })
+      return jsonResponse(200, { page: makePage(id, { version: 3, title: 'Renamed Title' }) })
+    }
+    const qeOutcome = await resolveConflict(id, 'quick-edit', 'overwrite', { baseTitle: 'Doc' })
+    expect(qeOutcome.kind).toBe('resolved')
+    if (qeOutcome.kind === 'resolved') {
+      expect(qeOutcome.acknowledgedRevision).toBeNull()
+      expect(qeOutcome.actionKind).toBe('rename')
+    }
+    expect(getConflictRecord(id, 'quick-edit')).toBeNull()
+    expect(getConflictRecord(id, 'main')).not.toBeNull()
+    expect(api.isPageConflicted(id)).toBe(true)
+
+    // Resolving main clears the final conflict and releases the derived page latch.
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 3 }) })
+      return jsonResponse(200, { page: makePage(id, { version: 4, content: 'main v1' }) })
+    }
+    const mainOutcome = await resolveConflict(id, 'main', 'overwrite', { baseTitle: 'Doc' })
+    expect(mainOutcome.kind).toBe('resolved')
+    expect(api.isPageConflicted(id)).toBe(false)
+    __resetConflictsForTests()
   })
 })

@@ -541,4 +541,55 @@ describe('autosave controller', () => {
     expect(controller.getState().status).toBe('saved')
     controller.dispose()
   })
+
+  it('paused autosave does not report flush success while unsaved content remains', async () => {
+    const { scheduler, fireNext } = makeFakeScheduler()
+    const saves: string[] = []
+    const controller = createAutosaveController({
+      debounceMs: 10,
+      scheduler,
+      onSave: async (_pageId, content) => {
+        saves.push(content)
+      }
+    })
+
+    controller.notifyEdit('p1', 'unsaved draft')
+    controller.setPaused(true)
+    fireNext()
+    expect(saves).toEqual([])
+
+    const flushed = await controller.flush()
+    expect(flushed).toBe(false)
+    expect(saves).toEqual([])
+    expect(controller.getState().pendingContent).toBe('unsaved draft')
+
+    controller.setPaused(false)
+    const flushedAfterResume = await controller.flush()
+    expect(flushedAfterResume).toBe(true)
+    expect(saves).toEqual(['unsaved draft'])
+    controller.dispose()
+  })
+
+  it('acknowledgeOrDiscardRevision refuses if newer edits arrived or pageId differs', async () => {
+    const { scheduler } = makeFakeScheduler()
+    const controller = createAutosaveController({
+      debounceMs: 10,
+      scheduler,
+      onSave: async () => {}
+    })
+
+    controller.notifyEdit('p1', 'first')
+    const rev1 = controller.getCurrentRevision()
+    expect(controller.acknowledgeOrDiscardRevision('p2', rev1, 'discard')).toBe(false)
+
+    controller.notifyEdit('p1', 'second')
+    expect(controller.acknowledgeOrDiscardRevision('p1', rev1, 'acknowledge')).toBe(false)
+    expect(controller.getState().pendingContent).toBe('second')
+
+    const rev2 = controller.getCurrentRevision()
+    expect(controller.acknowledgeOrDiscardRevision('p1', rev2, 'discard')).toBe(true)
+    expect(controller.getState().status).toBe('idle')
+    expect(controller.getState().pendingContent).toBeNull()
+    controller.dispose()
+  })
 })

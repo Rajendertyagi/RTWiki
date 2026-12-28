@@ -1,6 +1,7 @@
 import { markdownLanguage } from '@codemirror/lang-markdown'
 import type { Command } from '@codemirror/view'
 import { Button, Group, Text, useComputedColorScheme } from '@mantine/core'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import {
@@ -46,6 +47,7 @@ import type {
   EditorStatus,
   UseCodeMirrorResult
 } from '../html-editor/use-codemirror.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import {
   renderDiagramSvg,
   warmGraphvizWorker,
@@ -252,23 +254,16 @@ function formatPropertyValue(
 
 export interface MarkdownPageWorkspaceProps {
   pageId: string
-  /**
-   * Declared and deliberately not destructured: the title is rendered by
-   * `EditorHeader` in the row above, not by the editor surface. It stays on the
-   * interface because this workspace is handed the same prop set as every other
-   * surface, and narrowing that per surface would be a second thing to keep in
-   * step. The one consumer that did read it here — the `Export .md` button — was
-   * removed from this row; the tree pane still offers that export and reads the
-   * title there.
-   */
   pageTitle: string
   storedContent: string
   createdDate?: string
   updatedDate?: string
-  /** Per-page identity for the shared badge in the right sidebar. */
   icon?: NoteIcon | null
   color?: NoteColor | null
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
@@ -276,54 +271,12 @@ export interface MarkdownPageWorkspaceProps {
     error?: string | null
   }) => void
   onEditorStatusChange?: (status: EditorStatus) => void
-  /**
-   * Hands this page's editing capabilities to the workspace's shared toolbar row.
-   *
-   * Capabilities rather than a rendered node, which is the one deliberate
-   * difference from `html-editor.tsx`'s `onToolbarReady`. That seam hands up JSX
-   * because the HTML toolbar is popover-heavy and predates the model; handing up
-   * capabilities instead means the toolbar row — not the editor — owns the shell,
-   * the roving focus, the overflow and the disabled treatment, so a Markdown Note
-   * cannot grow a second bar that behaves differently.
-   *
-   * Null whenever the editor is not mounted, so the row renders nothing rather
-   * than a bar whose commands would throw.
-   */
   onCapabilitiesReady?: (capabilities: EditorCapabilities | null) => void
-  /**
-   * Hands the Edit/Preview switch up to the shared toolbar row.
-   *
-   * A rendered node rather than capabilities, and deliberately so: a view switch
-   * is not a formatting command, so putting it in the capability model would
-   * force the toolbar to know that "edit" and "preview" are modes of an editor
-   * rather than things a reader can format. The row's `trailing` slot exists for
-   * exactly this kind of surface-owned control.
-   *
-   * It used to render as a row of its own, directly under the tab strip, which
-   * put a second bar between the tabs and the real toolbar — measured at 6px of
-   * gap, because the workspace's own `gap` was all that separated them.
-   */
   onViewSwitchReady?: (node: ReactNode | null) => void
-  /** Opens a page through the controller/tab flow, for the sidebar's backlinks. */
   onOpenPage?: (pageId: string) => void
-  /**
-   * Every living page, for `[[ ]]` note-link completion and for resolving a
-   * `[[<page-id>]]` source reference to its current title in the preview.
-   * The same list the rich surfaces receive; without it the Markdown editor
-   * could neither offer links nor render their titles.
-   */
   linkablePages: LinkablePage[]
 }
 
-/**
- * Dedicated full-page workspace for the Markdown page type.
- *
- * Opens in rendered Preview by default; the Edit/Preview switch reveals a
- * CodeMirror source editor whose draft is the real Markdown text (never a
- * second Rich Note). Autosave flows through the shared autosave controller, so
- * save state, flush-on-navigation and late-response guards behave exactly like
- * every other editor.
- */
 export default function MarkdownPageWorkspace({
   pageId,
   storedContent,
@@ -331,6 +284,9 @@ export default function MarkdownPageWorkspace({
   updatedDate,
   icon,
   color,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -578,23 +534,48 @@ export default function MarkdownPageWorkspace({
   const handleSave = async (pid: string, content: string): Promise<void> => {
     if (onSaveContent) {
       const ok = await onSaveContent(pid, content)
-      if (!ok) throw new Error('Failed to save')
+      if (ok === false) throw new Error('Failed to save')
       return
     }
     await updatePage(pid, { content })
   }
 
-  const { status, error, notifyEdit, flush } = useAutosave({
+  const {
+    status,
+    error,
+    notifyEdit,
+    flush,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  } = useAutosave({
     pageId,
     onSave: handleSave
   })
 
   useEffect(() => {
+    onAutosaveHandle?.({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    })
+    return () => onAutosaveHandle?.(null)
+  }, [
+    onAutosaveHandle,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  ])
+
+  useEffect(() => {
     onSaveStateChange?.({
       isDirty: isAutosaveDirty(status),
-      // Shared mapping. This workspace had its own `mapStatus`, which folded
-      // `'dirty'` into `'clean'` - so a Markdown page reported "Saved" while the
-      // edit was still pending, exactly as a Rich Note did.
       saveState: mapAutosaveStatus(status),
       error: status === 'error' ? error : null
     })
@@ -607,13 +588,13 @@ export default function MarkdownPageWorkspace({
     }
   }, [flush, onFlushRef])
 
-  // Lift caret/selection to the global status bar.
   useEffect(() => {
     onEditorStatusChange?.({ ...stats, formatError: null })
   }, [stats, onEditorStatusChange])
 
   const updateMarkdown = (value: string): void => {
     setDraft(value)
+    onLocalEdit?.()
     notifyEdit(JSON.stringify({ version: 1, markdown: value }))
   }
 
@@ -1027,6 +1008,7 @@ export default function MarkdownPageWorkspace({
               extraKeys={markdownExtraKeys}
               extraExtensions={extraExtensions}
               wordWrap={editorPrefs.wordWrap}
+              readOnly={readOnly}
               onStatsChange={handleEditorStats}
               onViewAccessor={(getView) => {
                 getViewRef.current = getView

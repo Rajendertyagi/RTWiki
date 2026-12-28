@@ -10,6 +10,7 @@ import { isRecoverableOpenFailed, useRestoreOperation } from '../../hooks/use-re
 import {
   type BackupFailure,
   type BackupOverview,
+  type BackupPrePresetFile,
   type BackupSlotFile,
   fetchBackups,
   inspectBackup,
@@ -68,7 +69,11 @@ export function BackupPanel(): JSX.Element {
   const [overview, setOverview] = useState<BackupOverview | null>(null)
   const [running, setRunning] = useState<BackupSlot | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<BackupSlotFile | null>(null)
+  type RestoreCandidate = Pick<
+    BackupSlotFile | BackupPrePresetFile,
+    'filename' | 'byteSize' | 'modifiedAt'
+  >
+  const [confirming, setConfirming] = useState<RestoreCandidate | null>(null)
   const [submittingRestore, setSubmittingRestore] = useState(false)
   const restore = useRestoreOperation()
   /**
@@ -146,7 +151,7 @@ export function BackupPanel(): JSX.Element {
   }
 
   /** The verdict is fetched before the dialog opens, not after it is confirmed. */
-  async function handleRestore(file: BackupSlotFile): Promise<void> {
+  async function handleRestore(file: RestoreCandidate): Promise<void> {
     setProblem(null)
     const verdict = await inspectBackup(file.filename)
     if (verdict === null) {
@@ -347,6 +352,51 @@ export function BackupPanel(): JSX.Element {
         </Table.Tbody>
       </Table>
 
+      {(overview.prePreset?.length ?? 0) > 0 && (
+        <Stack gap="xs" data-testid="backup-pre-preset-section">
+          <Text size="sm" fw={500}>
+            Pre-preset timetable snapshots
+          </Text>
+          <Table highlightOnHover verticalSpacing="sm" data-testid="backup-pre-preset-table">
+            <Table.Tbody>
+              {(overview.prePreset ?? []).map((snapshot) => (
+                <Table.Tr
+                  key={snapshot.filename}
+                  data-testid={`backup-pre-preset-row-${snapshot.filename}`}
+                >
+                  <Table.Td>
+                    <Text size="xs">
+                      {snapshot.modifiedAt ? formatDate(snapshot.modifiedAt) : '—'}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {formatSize(snapshot.byteSize)}
+                    </Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <Text size="xs" c="dimmed">
+                      {snapshot.filename}
+                    </Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="red"
+                      disabled={restoreDisabled}
+                      onClick={() => {
+                        void handleRestore(snapshot)
+                      }}
+                      data-testid={`backup-pre-preset-restore-${snapshot.filename}`}
+                    >
+                      {UI_TEXT.backupRestore}
+                    </Button>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Stack>
+      )}
       <RestoreConfirmModal
         opened={confirming !== null}
         filename={confirming?.filename ?? ''}

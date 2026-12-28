@@ -38,6 +38,8 @@ export interface CodeEditorProps {
   extraExtensions?: Extension[]
   /** Ghost text shown only while the document is empty (never stored). */
   placeholder?: string
+  /** Locks the editor read-only in place without remounting. */
+  readOnly?: boolean
 }
 
 /**
@@ -56,7 +58,8 @@ export function CodeEditor(props: CodeEditorProps): JSX.Element {
     onStatsChange: props.onStatsChange,
     extraKeys: props.extraKeys,
     extraExtensions: props.extraExtensions,
-    placeholder: props.placeholder
+    placeholder: props.placeholder,
+    readOnly: props.readOnly
   })
 
   // Hand the imperative accessor up once; the parent keeps it in a ref so

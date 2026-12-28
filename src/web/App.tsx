@@ -1,6 +1,6 @@
 import { Alert, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { importedNoteTitle, markdownNoteTitle } from '@rtwiki/shared/import/policy'
 import {
   BLANK_OFFICE_MIME,
@@ -155,20 +155,20 @@ export function App(): JSX.Element {
   // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
   // pending-flush error banner, which is reserved for genuine save failures.
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+  const mainIsDirtyRef = useRef(false)
+  const quickEditHandleRef = useRef<{
+    flush: () => Promise<boolean>
+    isDirty: () => boolean
+  } | null>(null)
 
-  /**
-   * The one flush gate for every navigation site. True only when leaving is
-   * allowed: a genuine save failure shows the pending-flush banner, while an
-   * explicit user cancel ('cancelled') stops navigation silently.
-   *
-   * Declared before the pages controller because the controller's own
-   * selection changes (create child/sibling/root, duplicate) must pass
-   * through this same gate before they call `setSelectedPage` — see
-   * `flushBeforeNavigate` in `use-pages-controller.ts`. Those paths used to
-   * navigate straight from the tree, unmounting the editor and disposing
-   * its pending autosave debounce with the user's last edits in it.
-   */
   const flushQuietly = useCallback(async (): Promise<boolean> => {
+    if (quickEditHandleRef.current?.isDirty()) {
+      const qeOk = await quickEditHandleRef.current.flush()
+      if (!qeOk) {
+        setPendingFlushError(UI_TEXT.unsavedChangesWarning)
+        return false
+      }
+    }
     if (!flushRef.current) return true
     const ok = await flushRef.current()
     if (ok === 'cancelled') return false
@@ -180,7 +180,10 @@ export function App(): JSX.Element {
     return true
   }, [])
 
-  const controller = usePagesController({ flushBeforeNavigate: flushQuietly })
+  const controller = usePagesController({
+    flushBeforeNavigate: flushQuietly,
+    isSelectedPageDirty: () => mainIsDirtyRef.current
+  })
   // Mounted here, not inside the conditionally mounted Settings panel: a
   // restore left over from the previous run must be visible without opening
   // Backup Settings. The hook's state is shared, so the panel sees the same.
@@ -400,9 +403,6 @@ export function App(): JSX.Element {
   // The navigation stack shown in the Quick Edit popup; null when closed.
   // The dialog owns the stack after opening from this initial value.
   const [quickEditStack, setQuickEditStack] = useState<string[] | null>(null)
-  // Bumped when the popup showed the main tab's page, so the main workspace
-  // remounts from saved content instead of keeping a stale draft.
-  const [mainWorkspaceEpoch, setMainWorkspaceEpoch] = useState(0)
   // Settings workspace view (replaces the page/dashboard in the main area).
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Calendar / study timetable view (replaces the page/dashboard in the main area).
@@ -640,19 +640,7 @@ export function App(): JSX.Element {
     [handleSelectPage]
   )
 
-  /**
-   * Phase 3 preview-before-confirm import.
-   *
-   * The picker no longer commits on selection. It runs the server's real
-   * detection/conversion stage through `/api/import/preview`, which writes
-   * nothing, and opens a review modal. Only the explicit Confirm action spends
-   * the one-time preview id at `/api/import/confirm`; Cancel releases the
-   * preview with a fire-and-forget DELETE so its bytes are not retained, but
-   * makes no page or attachment write of any kind.
-   *
-   * A refusal arrives as an Error carrying the server's own message; the picker
-   * reports it next to the control the user pressed, exactly as before.
-   */
+  /** Phase 3 preview-before-confirm import (writes nothing until Confirm). */
   const handleImportFile = useCallback(async (files: File[]): Promise<boolean> => {
     const preview = await previewImport(files)
     importFilesRef.current = files
@@ -660,10 +648,7 @@ export function App(): JSX.Element {
     return true
   }, [])
 
-  /**
-   * Cancel clears local state and asks the server to drop the retained preview.
-   * The discard is fire-and-forget and never creates a page or attachment.
-   */
+  /** Cancel clears local state and discards the retained server preview. */
   const handleCancelImport = useCallback((): void => {
     if (importPreview) discardImportPreview(importPreview.previewId)
     importFilesRef.current = []
@@ -965,10 +950,11 @@ export function App(): JSX.Element {
   )
 
   const handleDeleteRequest = (id: string): void => {
-    const page = controller.pages.find((p) => p.id === id)
-    if (page) {
-      setDeleteTarget({ kind: 'one', id: page.id, title: page.title })
-    }
+    const page =
+      controller.pages.find((p) => p.id === id) ??
+      (controller.selectedPage?.id === id ? controller.selectedPage : null)
+    if (page) setDeleteTarget({ kind: 'one', id: page.id, title: page.title })
+    else if (quickEditStack?.includes(id)) setDeleteTarget({ kind: 'one', id, title: '' })
   }
 
   /** Bulk counterpart of `handleDeleteRequest` (sidebar multi-selection). */
@@ -1007,10 +993,13 @@ export function App(): JSX.Element {
           // Trashing the open page must not leave the address bar naming it.
           syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
         }
+        if (quickEditStack && trashedIds.includes(quickEditStack[quickEditStack.length - 1]))
+          setQuickEditStack(null)
         setDeleteTarget(null)
         return
       }
       await controller.deletePage(deleteTarget.id)
+      if (quickEditStack?.[quickEditStack.length - 1] === deleteTarget.id) setQuickEditStack(null)
       const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
       setOpenTabs(tabResult.tabs)
       if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
@@ -1064,22 +1053,19 @@ export function App(): JSX.Element {
     })
   }
 
-  /**
-   * THE single rename handler, keyed by the real page id. Both the tree and
-   * the page header bind into it (the header binds page.id at its call
-   * site). The previous one-argument header handler was arity-compatible
-   * with the tree's (id, title) contract, so a tree rename passed the row's
-   * UUID in the title slot and renamed whichever page was open — the
-   * reported ID-like title corruption. One shared signature makes that
-   * mismatch unrepresentable.
-   */
+  /** Single rename handler keyed by page id, shared by sidebar tree and page header. */
   const handleRenamePage = useCallback(
-    async (id: string, title: string): Promise<boolean> => {
-      const ok = await controller.renamePage(id, title)
-      if (ok) {
-        setOpenTabs((prev) => renameInTabs(prev, id, title, UI_TEXT.untitledPage))
+    async (
+      id: string,
+      title: string,
+      expectedVersion?: number,
+      source: 'main' | 'quick-edit' = 'main'
+    ): Promise<Page | null> => {
+      const updated = await controller.renamePage(id, title, expectedVersion, source)
+      if (updated) {
+        setOpenTabs((prev) => renameInTabs(prev, id, updated.title, UI_TEXT.untitledPage))
       }
-      return ok
+      return updated
     },
     [controller]
   )
@@ -1211,7 +1197,7 @@ export function App(): JSX.Element {
             selectedId={controller.selectedPage?.id ?? null}
             onSelect={handleSelectPage}
             searchInputRef={searchInputRef}
-            onRename={handleRenamePage}
+            onRename={async (id, title) => (await handleRenamePage(id, title)) !== null}
             onDuplicate={(id) => void controller.duplicatePage(id)}
             onToggleTemplate={(id, next) => void controller.savePageFlags(id, { isTemplate: next })}
             onToggleSnippet={(id, next) => void controller.savePageFlags(id, { isSnippet: next })}
@@ -1331,16 +1317,14 @@ export function App(): JSX.Element {
             />
           ) : controller.selectedPage ? (
             <PageWorkspace
-              key={mainWorkspaceEpoch}
+              editorId="main"
               page={controller.selectedPage}
               linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
-              onQuickEditPage={(id) =>
-                // Entered from a link in the main tab: keep the source page
-                // under the target so Back returns to it in the popup.
-                void openQuickEdit(id, controller.selectedPage?.id ?? null)
+              onQuickEditPage={(id) => void openQuickEdit(id, controller.selectedPage?.id ?? null)}
+              onSaveContent={(id, content, expectedVersion) =>
+                controller.savePageContent(id, content, expectedVersion, 'main')
               }
-              onSaveContent={controller.savePageContent}
               onPageReplaced={controller.applyServerPage}
               onHistoryRestored={() => {
                 const id = controller.selectedPage?.id
@@ -1348,14 +1332,23 @@ export function App(): JSX.Element {
                 controller.refreshPages()
               }}
               onBack={handleWorkspaceClose}
-              onRenamePage={handleRenamePage}
-              onSaveIdentity={controller.savePageIdentity}
+              onRenamePage={(id, title, expectedVersion) =>
+                handleRenamePage(id, title, expectedVersion, 'main')
+              }
+              onSaveIdentity={(id, icon, color, expectedVersion) =>
+                controller.savePageIdentity(id, icon, color, expectedVersion, 'main')
+              }
+              onDuplicateCreated={(created) => {
+                controller.insertPages([created])
+                void handleSelectPage(created.id)
+              }}
               onDuplicate={handleWorkspaceDuplicate}
               onDelete={handleWorkspaceDelete}
               onFlushRef={(fn) => {
                 flushRef.current = fn
               }}
               onSaveStateChange={(state) => {
+                mainIsDirtyRef.current = state.isDirty
                 setPageSaveState(state.saveState)
                 setPageSaveError(state.error ?? null)
               }}
@@ -1402,15 +1395,26 @@ export function App(): JSX.Element {
           pages={controller.pages}
           linkablePages={linkablePages}
           onClose={() => setQuickEditStack(null)}
-          onSaveContent={controller.savePageContent}
+          onRegisterHandle={(handle) => {
+            quickEditHandleRef.current = handle
+          }}
+          onSaveContent={(id, content, expectedVersion) =>
+            controller.savePageContent(id, content, expectedVersion, 'quick-edit')
+          }
           onPageReplaced={controller.applyServerPage}
-          onRenamePage={handleRenamePage}
-          onSaveIdentity={controller.savePageIdentity}
+          onRenamePage={(id, title, expectedVersion) =>
+            handleRenamePage(id, title, expectedVersion, 'quick-edit')
+          }
+          onSaveIdentity={(id, icon, color, expectedVersion) =>
+            controller.savePageIdentity(id, icon, color, expectedVersion, 'quick-edit')
+          }
+          onDuplicateCreated={(created) => {
+            controller.insertPages([created])
+          }}
           onDeleteRequest={handleDeleteRequest}
           onDuplicate={(id) => void handleDuplicate(id)}
           refreshPages={controller.refreshPages}
           mainPageId={controller.selectedPage?.id ?? null}
-          onMainPageChanged={() => setMainWorkspaceEpoch((epoch) => epoch + 1)}
           onOpenInTab={handleQuickEditOpenInTab}
           onCreatePage={async (title) => {
             const created = await controller.createPage(title, 'rich')

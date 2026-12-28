@@ -159,6 +159,8 @@ export interface UseCodeMirrorOptions {
    * decoration, never part of the document, so it cannot be saved or executed.
    */
   placeholder?: string
+  /** Locks the editor read-only in place via a CodeMirror compartment without remounting. */
+  readOnly?: boolean
 }
 
 export interface UseCodeMirrorResult {
@@ -207,7 +209,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const fontCompartmentRef = useRef(new Compartment())
   const indentCompartmentRef = useRef(new Compartment())
   const extraExtensionsCompartmentRef = useRef(new Compartment())
-
+  const readOnlyCompartmentRef = useRef(new Compartment())
   const emitStats = (view: EditorView): void => {
     const head = view.state.selection.main.head
     const line = view.state.doc.lineAt(head)
@@ -252,6 +254,9 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           search(),
           wrapCompartmentRef.current.of([]),
           extraExtensionsCompartmentRef.current.of(options.extraExtensions ?? []),
+          readOnlyCompartmentRef.current.of(
+            options.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
+          ),
           fontCompartmentRef.current.of(
             EditorView.theme({ '&': { fontSize: `${BASE_FONT_SIZE}px` } })
           ),
@@ -374,6 +379,16 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     })
   }, [options.extraExtensions])
 
+  // Read-only state reconfigures in place via its own compartment.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: readOnlyCompartmentRef.current.reconfigure(
+        options.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
+      )
+    })
+  }, [options.readOnly])
   return {
     attach: (element: HTMLDivElement | null) => {
       hostRef.current = element

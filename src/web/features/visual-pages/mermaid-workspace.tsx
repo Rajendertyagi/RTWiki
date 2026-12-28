@@ -23,7 +23,7 @@ import {
 } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { PREVIEW_REBUILD_DEBOUNCE_MS } from '@rtwiki/shared/constants'
-import type { PageType } from '@rtwiki/shared/contracts/pages'
+import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import {
   MAX_VISUAL_PAGE_BLOCKS,
@@ -38,6 +38,7 @@ import { debugLog, safeHash } from '../../diagnostics/debug-log.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { reorderByIds } from '../../util/reorder.js'
+import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { svgHasWhiteFullCanvasBackground } from '../rich-editor/blocks/diagram-dark-adapt.js'
 import { type DiagramLanguage, renderDiagramSvg } from '../rich-editor/blocks/diagram-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
@@ -49,30 +50,7 @@ import { DiagramLanguageSelect, DiagramToolbar } from './diagram-toolbar.js'
 import classes from './mermaid-workspace.module.css'
 import { starterSourceFor } from './starter-source.js'
 
-/**
- * Dedicated full-page workspace for the Diagram page type.
- *
- * Normal opening shows the fully rendered diagrams. Edit reveals a split view
- * with the Mermaid source on the left and a live debounced preview on the
- * right (Apply commits + exits, Cancel restores). Rendering reuses RTWiki's
- * secure Mermaid pipeline — never duplicated. Autosave flows through the
- * shared autosave controller so save status, flush-on-navigation and late-
- * response guards behave exactly like every other editor.
- *
- * The page's creation controls are **not** rendered here. "Add diagram" and the
- * Mermaid template chooser live in the page's own toolbar row, beside the Rich
- * Note's, and reach this workspace through
- * {@link MermaidPageWorkspaceProps.onCreateActionsReady} — the same arrangement
- * the Rich Note uses to put its toolbar in the shared row while the editor
- * instance stays down here.
- *
- * Both creation actions travel in **one** handoff rather than one callback each.
- * A second independent callback would mean a second registration with the same
- * teardown semantics, and the first version of this arrangement already had that
- * shape: a single callback whose value was a bare function, which a `setState` on
- * the other end called as an updater. One object, registered once, makes that
- * unrepresentable rather than merely avoided.
- */
+/** Dedicated full-page workspace for the Diagram page type. */
 
 /**
  * What the Diagram page's toolbar row needs in order to create a diagram.
@@ -102,43 +80,25 @@ export interface MermaidPageWorkspaceProps {
   pageType: Extract<PageType, 'diagram'>
   createdDate?: string
   updatedDate?: string
-  /** Per-page identity for the shared badge in the right sidebar. */
   icon?: NoteIcon | null
   color?: NoteColor | null
-  onSaveContent?: (id: string, content: string) => Promise<boolean>
+  readOnly?: boolean
+  onAutosaveHandle?: (handle: AutosaveConflictHandle | null) => void
+  onLocalEdit?: () => void
+  onSaveContent?: (id: string, content: string) => Promise<Page | boolean>
   onFlushRef?: (fn: (() => Promise<boolean>) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
     saveState: StatusSaveState
     error?: string | null
   }) => void
-  /** Opens a page through the controller/tab flow, for the sidebar's backlinks. */
   onOpenPage?: (pageId: string) => void
-  /**
-   * Hands this workspace's "add a diagram of this type" action up to whoever
-   * renders the page's toolbar row, and is called with `null` on unmount.
-   *
-   * The mirror image of the Rich Note's `onEditorReady`: the control belongs in
-   * the shared toolbar row so the page looks like every other page type, while
-   * the state it acts on lives down here. Handing over a function rather than a
-   * node means the toolbar never re-renders because the workspace re-rendered.
-   */
   onCreateActionsReady?: (actions: DiagramCreateActions | null) => void
-  /** The page title, shown in the minimal shell kept inside fullscreen. */
   pageTitle?: string
-  /**
-   * Tells the host whether the overlay is up, so it can hide the normal toolbar
-   * row and leave exactly one `[role="toolbar"]` in the DOM (R-A).
-   */
   onFullscreenChange?: (fullscreen: boolean) => void
 }
 
 const ERROR_MESSAGE = UI_TEXT.diagramErrorTitle
-
-/**
- * Shared empty list for unparseable content, so a page that fails to parse does
- * not hand a fresh array to state on every render and reconcile forever.
- */
 const NO_BLOCKS: NormalisedVisualPageBlock[] = []
 
 export default function MermaidPageWorkspace({
@@ -149,6 +109,9 @@ export default function MermaidPageWorkspace({
   updatedDate,
   icon,
   color,
+  readOnly = false,
+  onAutosaveHandle,
+  onLocalEdit,
   onSaveContent,
   onFlushRef,
   onSaveStateChange,
@@ -212,19 +175,51 @@ export default function MermaidPageWorkspace({
   const handleSave = async (pid: string, content: string): Promise<void> => {
     if (onSaveContent) {
       const ok = await onSaveContent(pid, content)
-      if (!ok) throw new Error('Failed to save')
+      if (ok === false) throw new Error('Failed to save')
       return
     }
     await updatePage(pid, { content })
   }
 
-  const { status, error, isDirty, notifyEdit, flush } = useAutosave({
+  const {
+    status,
+    error,
+    isDirty,
+    notifyEdit: rawNotifyEdit,
+    flush,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  } = useAutosave({
     pageId,
     onSave: handleSave
   })
 
-  // The host hides its own toolbar row while the overlay is up, so the overlay
-  // can render the same shell without leaving a second one in the DOM.
+  const notifyEdit = (content: string): void => {
+    onLocalEdit?.()
+    rawNotifyEdit(content)
+  }
+
+  useEffect(() => {
+    onAutosaveHandle?.({
+      setPaused,
+      waitForIdle,
+      acknowledgeOrDiscardRevision,
+      getCurrentRevision,
+      getPendingSnapshot
+    })
+    return () => onAutosaveHandle?.(null)
+  }, [
+    onAutosaveHandle,
+    setPaused,
+    waitForIdle,
+    acknowledgeOrDiscardRevision,
+    getCurrentRevision,
+    getPendingSnapshot
+  ])
+
   useEffect(() => {
     onFullscreenChange?.(fullscreen)
   }, [fullscreen, onFullscreenChange])
@@ -233,10 +228,6 @@ export default function MermaidPageWorkspace({
   useEffect(() => {
     onSaveStateChange?.({
       isDirty,
-      // The shared mapping, not a cast. Casting let `'dirty'` through as a value
-      // the status bar does not recognise, which fell through to "Saved" - so a
-      // page mid-debounce announced itself as saved. This is the last editor that
-      // still did it that way; see `workspace/save-state.ts`.
       saveState: mapAutosaveStatus(status),
       error: status === 'error' ? error : null
     })
@@ -809,6 +800,7 @@ export default function MermaidPageWorkspace({
               <Textarea
                 className={classes.sourcePane}
                 value={draft}
+                readOnly={readOnly}
                 onChange={(event) => setDraft(event.currentTarget.value)}
                 minRows={10}
                 autosize
