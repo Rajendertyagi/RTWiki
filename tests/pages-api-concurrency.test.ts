@@ -543,4 +543,127 @@ describe('pages-api write concurrency', () => {
     expect(api.isPageConflicted(id)).toBe(false)
     __resetConflictsForTests()
   })
+
+  it('reconciles ambiguous File Note uploads strictly by pageType, metadata, and bytes', async () => {
+    const id = '10000000-0000-0000-0000-000000000010'
+    const bytes = new Uint8Array([5, 6, 7, 8])
+    const file = new File([bytes], 'report.pdf', { type: 'application/pdf' })
+    const makeContent = (displayName: string, detectedFormat: string) =>
+      JSON.stringify({
+        version: 1,
+        attachmentUrl: '/api/attachments/att-meta',
+        displayName,
+        detectedFormat
+      })
+
+    // Exact pageType + displayName + detectedFormat + bytes -> committed.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-meta'))
+        return new Response(bytes, { status: 200 })
+      return jsonResponse(200, {
+        page: makePage(id, {
+          version: 3,
+          pageType: 'file',
+          content: makeContent('report.pdf', 'application/pdf')
+        })
+      })
+    }
+    const ok = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
+      displayName: 'report.pdf',
+      detectedFormat: 'application/pdf'
+    })
+    expect(ok.kind).toBe('committed')
+
+    // Matching bytes but wrong displayName -> conflict.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-meta'))
+        return new Response(bytes, { status: 200 })
+      return jsonResponse(200, {
+        page: makePage(id, {
+          version: 3,
+          pageType: 'file',
+          content: makeContent('other.pdf', 'application/pdf')
+        })
+      })
+    }
+    const wrongName = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
+      displayName: 'report.pdf',
+      detectedFormat: 'application/pdf'
+    })
+    expect(wrongName.kind).toBe('conflict')
+
+    // Matching bytes but wrong detectedFormat -> conflict.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-meta'))
+        return new Response(bytes, { status: 200 })
+      return jsonResponse(200, {
+        page: makePage(id, {
+          version: 3,
+          pageType: 'file',
+          content: makeContent('report.pdf', 'application/octet-stream')
+        })
+      })
+    }
+    const wrongFormat = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
+      displayName: 'report.pdf',
+      detectedFormat: 'application/pdf'
+    })
+    expect(wrongFormat.kind).toBe('conflict')
+
+    // Non-file pageType -> conflict.
+    responder = (call) => {
+      if (call.url.includes('/api/attachments/att-meta'))
+        return new Response(bytes, { status: 200 })
+      return jsonResponse(200, {
+        page: makePage(id, {
+          version: 3,
+          pageType: 'rich',
+          content: makeContent('report.pdf', 'application/pdf')
+        })
+      })
+    }
+    const wrongType = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
+      displayName: 'report.pdf',
+      detectedFormat: 'application/pdf'
+    })
+    expect(wrongType.kind).toBe('conflict')
+    __resetConflictsForTests()
+  })
+
+  it('keeps conflict intact when beforeClear rejects adoption on reload or overwrite', async () => {
+    const id = '10000000-0000-0000-0000-000000000011'
+    recordConflict({
+      pageId: id,
+      editorId: 'main',
+      actionKind: 'content',
+      offeredVersion: 1,
+      serverVersion: 2,
+      localContent: 'unsaved draft',
+      pageType: 'rich',
+      localRevision: 4,
+      message: 'changed'
+    })
+
+    responder = (call) => {
+      if (call.method === 'GET') return jsonResponse(200, { page: makePage(id, { version: 2 }) })
+      return jsonResponse(200, { page: makePage(id, { version: 3, content: 'unsaved draft' }) })
+    }
+
+    const rejectedReload = await resolveConflict(id, 'main', 'reload', {
+      baseTitle: 'Doc',
+      beforeClear: () => false
+    })
+    expect(rejectedReload.kind).toBe('stale-generation')
+    expect(getConflictRecord(id, 'main')).not.toBeNull()
+    expect(api.isPageConflicted(id)).toBe(true)
+
+    const rejectedOverwrite = await resolveConflict(id, 'main', 'overwrite', {
+      baseTitle: 'Doc',
+      beforeClear: () => false
+    })
+    expect(rejectedOverwrite.kind).toBe('stale-generation')
+    expect(getConflictRecord(id, 'main')).not.toBeNull()
+    expect(api.isPageConflicted(id)).toBe(true)
+    __resetConflictsForTests()
+  })
 })

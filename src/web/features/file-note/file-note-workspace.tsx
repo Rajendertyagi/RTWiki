@@ -369,7 +369,8 @@ export default function FileNoteWorkspace({
           const outcome = await reconcileAmbiguousFileNoteRevision(
             pageId,
             expectedVer,
-            pending.file
+            pending.file,
+            { displayName: pending.displayName, detectedFormat: pending.detectedFormat }
           )
           if (outcome.kind === 'committed') {
             currentVersionRef.current = outcome.page.version
@@ -572,17 +573,17 @@ export default function FileNoteWorkspace({
   }, [saveViaController, readOnly])
 
   const uploadFileRevision = useCallback(
-    async (file: File, displayName: string, detectedFormat: string): Promise<void> => {
+    async (
+      file: File,
+      displayName: string,
+      detectedFormat: string,
+      expectedVersionOverride?: number
+    ): Promise<void> => {
       if (savingRef.current || readOnly) return
       savingRef.current = true
       const wasDirty = dirtyRef.current
-      const expectedVersion = currentVersionRef.current
-      const pending: PendingFileNotePayload = {
-        file,
-        displayName,
-        detectedFormat,
-        expectedVersion
-      }
+      const expectedVersion = expectedVersionOverride ?? currentVersionRef.current
+      const pending: PendingFileNotePayload = { file, displayName, detectedFormat, expectedVersion }
       setRevisionBusy(true)
       setActionError(null)
       onSaveStateChange?.({ isDirty: true, saveState: 'saving' })
@@ -629,7 +630,12 @@ export default function FileNoteWorkspace({
   const retryPendingUpload = useCallback(async (): Promise<void> => {
     const pending = pendingRetryRef.current
     if (!pending) return
-    await uploadFileRevision(pending.file, pending.displayName, pending.detectedFormat)
+    await uploadFileRevision(
+      pending.file,
+      pending.displayName,
+      pending.detectedFormat,
+      pending.expectedVersion
+    )
   }, [uploadFileRevision])
 
   const quickCreateBlank = useCallback(
@@ -648,20 +654,21 @@ export default function FileNoteWorkspace({
 
   const handleConvertToHtml = useCallback(async (): Promise<void> => {
     if (convertingRef.current || savingRef.current || readOnly) return
+    const versionBefore = currentVersionRef.current
+    if (dirtyRef.current || editingRef.current) {
+      const ok = await flush()
+      if (ok !== true) return
+      if (currentVersionRef.current !== versionBefore) {
+        setConversionWarning(UI_TEXT.fileNoteConvertAfterSave)
+        return
+      }
+    }
+    if (convertingRef.current || savingRef.current || readOnly) return
     convertingRef.current = true
     setRevisionBusy(true)
     setActionError(null)
     setConversionWarning(null)
     try {
-      const versionBefore = currentVersionRef.current
-      if (dirtyRef.current || editingRef.current) {
-        const ok = await flush()
-        if (ok !== true) return
-        if (currentVersionRef.current !== versionBefore) {
-          setConversionWarning(UI_TEXT.fileNoteConvertAfterSave)
-          return
-        }
-      }
       const result = await convertPage(pageId, 'html', currentVersionRef.current)
       currentVersionRef.current = result.page.version
       onPageReplaced?.(result.page)
@@ -886,9 +893,7 @@ export default function FileNoteWorkspace({
             onStateChange={handleViewerState}
           />
         )
-        // Legacy binary Office (.doc/.xls/.ppt) is stored view-only with no
-        // extracted text (Track A2): say so above the viewer rather than
-        // letting the file silently be unsearchable.
+        // Legacy binary Office (.doc/.xls/.ppt) has no extracted text (Track A2).
         if (
           strategy.docType === 'doc' ||
           strategy.docType === 'xls' ||

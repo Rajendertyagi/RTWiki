@@ -275,90 +275,94 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
       setResolving(true)
       setResolveError(null)
       const source = editorId === 'quick-edit' ? 'quick-edit' : 'main'
+      let splitMetadataConflict = false
       try {
         const outcome = await resolveConflict(page.id, editorId, choice, {
           baseTitle: page.title || 'Untitled',
           waitForIdle: () => autosaveHandleRef.current?.waitForIdle() ?? Promise.resolve(),
-          getPendingSnapshot: () => autosaveHandleRef.current?.getPendingSnapshot() ?? null
-        })
-
-        if (outcome.kind === 'resolved') {
-          const genMatches = getEditorGeneration(page.id, editorId) === outcome.generation
-          if (outcome.choice === 'reload') {
-            if (!genMatches) {
-              setResolveError(
-                'Newer local edits were detected; reload was stopped to protect them.'
-              )
-              return
-            }
-            baseVersionRef.current = outcome.page.version
-            baseContentRef.current = outcome.page.content
-            if (outcome.acknowledgedRevision !== null) {
-              autosaveHandleRef.current?.acknowledgeOrDiscardRevision(
-                page.id,
-                outcome.acknowledgedRevision,
-                'discard'
-              )
-            }
-            onPageReplaced?.(outcome.page, source)
-            setReloadEpoch((n) => n + 1)
-          } else if (outcome.actionKind === 'content') {
-            baseVersionRef.current = outcome.page.version
-            if (genMatches) {
-              baseContentRef.current = outcome.page.content
-              if (outcome.acknowledgedRevision !== null) {
-                autosaveHandleRef.current?.acknowledgeOrDiscardRevision(
+          getPendingSnapshot: () => autosaveHandleRef.current?.getPendingSnapshot() ?? null,
+          beforeClear: (ctx) => {
+            const genMatches = getEditorGeneration(page.id, editorId) === ctx.generation
+            if (ctx.choice === 'reload') {
+              if (!genMatches) return false
+              if (ctx.acknowledgedRevision !== null) {
+                const settled = autosaveHandleRef.current?.acknowledgeOrDiscardRevision(
                   page.id,
-                  outcome.acknowledgedRevision,
+                  ctx.acknowledgedRevision,
+                  'discard'
+                )
+                if (settled === false) return false
+              }
+              baseVersionRef.current = ctx.page.version
+              baseContentRef.current = ctx.page.content
+              onPageReplaced?.(ctx.page, source)
+              setReloadEpoch((n) => n + 1)
+              return true
+            }
+            if (ctx.actionKind === 'content') {
+              if (!genMatches) return false
+              if (ctx.acknowledgedRevision !== null) {
+                const settled = autosaveHandleRef.current?.acknowledgeOrDiscardRevision(
+                  page.id,
+                  ctx.acknowledgedRevision,
                   'acknowledge'
                 )
+                if (settled === false) return false
               }
+              baseVersionRef.current = ctx.page.version
+              baseContentRef.current = ctx.page.content
+              onPageReplaced?.(ctx.page, source)
+              return true
             }
-            onPageReplaced?.(outcome.page, source)
-          } else if (outcome.actionKind === 'rename' || outcome.actionKind === 'identity') {
-            // Resolving metadata must NEVER silently authorize overwriting
-            // independently changed server content.
-            const pending = autosaveHandleRef.current?.getPendingSnapshot() ?? null
-            const hasLocalContent = pending !== null && pending.pageId === page.id
-            const serverContentChanged = outcome.page.content !== baseContentRef.current
-
-            if (hasLocalContent && serverContentChanged) {
-              autosaveHandleRef.current?.setPaused(true)
-              recordConflict({
-                pageId: page.id,
-                editorId,
-                actionKind: 'content',
-                offeredVersion: baseVersionRef.current,
-                serverVersion: outcome.page.version,
-                localContent: pending.content,
-                pageType: outcome.page.pageType,
-                localRevision: pending.revision,
-                message:
-                  'Metadata was saved, but the page content also changed elsewhere. Review before saving your edits.'
-              })
-              onPageReplaced?.(outcome.page, source)
-            } else {
-              baseVersionRef.current = outcome.page.version
+            if (ctx.actionKind === 'rename' || ctx.actionKind === 'identity') {
+              // Resolving metadata must NEVER silently authorize overwriting
+              // independently changed server content.
+              const pending = autosaveHandleRef.current?.getPendingSnapshot() ?? null
+              const hasLocalContent = pending !== null && pending.pageId === page.id
+              const serverContentChanged = ctx.page.content !== baseContentRef.current
+              if (hasLocalContent && serverContentChanged) {
+                autosaveHandleRef.current?.setPaused(true)
+                recordConflict({
+                  pageId: page.id,
+                  editorId,
+                  actionKind: 'content',
+                  offeredVersion: baseVersionRef.current,
+                  serverVersion: ctx.page.version,
+                  localContent: pending.content,
+                  pageType: ctx.page.pageType,
+                  localRevision: pending.revision,
+                  message:
+                    'Metadata was saved, but the page content also changed elsewhere. Review before saving your edits.'
+                })
+                splitMetadataConflict = true
+                onPageReplaced?.(ctx.page, source)
+                return false
+              }
+              baseVersionRef.current = ctx.page.version
               if (!hasLocalContent && serverContentChanged) {
-                baseContentRef.current = outcome.page.content
-                onPageReplaced?.(outcome.page, source)
+                baseContentRef.current = ctx.page.content
+                onPageReplaced?.(ctx.page, source)
                 setReloadEpoch((n) => n + 1)
               } else {
-                onPageReplaced?.(outcome.page, source)
+                onPageReplaced?.(ctx.page, source)
               }
+              return true
             }
-          } else {
-            baseVersionRef.current = outcome.page.version
-            baseContentRef.current = outcome.page.content
-            onPageReplaced?.(outcome.page, source)
+            baseVersionRef.current = ctx.page.version
+            baseContentRef.current = ctx.page.content
+            onPageReplaced?.(ctx.page, source)
+            setReloadEpoch((n) => n + 1)
+            return true
           }
-        } else if (outcome.kind === 'duplicated') {
+        })
+
+        if (outcome.kind === 'duplicated') {
           onDuplicateCreated?.(outcome.page)
         } else if (outcome.kind === 'second-conflict') {
           setResolveError(
             `The page changed again on the server (version ${outcome.serverPage.version}). Review and try again.`
           )
-        } else if (outcome.kind === 'stale-generation') {
+        } else if (outcome.kind === 'stale-generation' && !splitMetadataConflict) {
           setResolveError(
             'Newer local edits were detected; conflict resolution was stopped to protect them.'
           )

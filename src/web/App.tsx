@@ -968,21 +968,22 @@ export function App(): JSX.Element {
     deleteConfirmingRef.current = true
     setDeleteConfirming(true)
     try {
+      const targetIds = deleteTarget.kind === 'many' ? deleteTarget.ids : [deleteTarget.id]
+      const qeId = quickEditStack?.[quickEditStack.length - 1]
+      const affectsEditor =
+        (controller.selectedPage !== null && targetIds.includes(controller.selectedPage.id)) ||
+        (qeId !== undefined && targetIds.includes(qeId))
+      if (affectsEditor && !(await flushQuietly())) {
+        setDeleteTarget(null)
+        return
+      }
       if (deleteTarget.kind === 'many') {
         const trashedIds = await controller.deletePages(deleteTarget.ids)
         if (trashedIds === null) {
-          // No tab changes on failure: the pages were not (all) trashed, the
-          // selection stays intact for a retry, and the controller's error
-          // banner explains what happened.
           setDeleteTarget(null)
           return
         }
-        // Close tabs for exactly the pages the server trashed — it may have
-        // skipped a requested id (unknown/already trashed), and that page's
-        // tab must stay open. `activeId` is the pre-delete open page (the
-        // controller has already cleared its own selection if that page was
-        // trashed); closeManyInTabs picks the neighbour only when the active
-        // page is among the trashed ids.
+        // Close tabs for exactly the pages the server trashed.
         const activeId = controller.selectedPage?.id ?? null
         const tabResult = closeManyInTabs(openTabs, trashedIds, activeId)
         setOpenTabs(tabResult.tabs)

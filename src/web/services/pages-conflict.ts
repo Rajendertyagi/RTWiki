@@ -136,10 +136,24 @@ async function createDuplicateForConflict(
   )
 }
 
+export interface ConflictAdoptionContext {
+  readonly choice: 'overwrite' | 'reload'
+  readonly page: Page
+  readonly generation: number
+  readonly acknowledgedRevision: number | null
+  readonly actionKind: ConflictActionKind
+}
+
 export interface ResolveConflictOptions {
   readonly baseTitle: string
   readonly waitForIdle?: () => Promise<void>
   readonly getPendingSnapshot?: () => PendingContentSnapshot | null
+  /**
+   * Invoked BEFORE clearing the editor conflict record. Return `false` if
+   * adoption was aborted (e.g. stale generation) or replaced with a new
+   * content conflict so the registry never loses protection mid-transition.
+   */
+  readonly beforeClear?: (ctx: ConflictAdoptionContext) => boolean
   readonly signal?: AbortSignal
 }
 
@@ -223,15 +237,23 @@ export async function resolveConflict(
 
     if (choice === 'reload') {
       observeConfirmedPage(serverPage)
-      clearEditorConflict(pageId, editorId)
-      return {
-        kind: 'resolved',
+      const ctx: ConflictAdoptionContext = {
         choice: 'reload',
         page: serverPage,
         generation: startGen,
         acknowledgedRevision: effectiveRevision > 0 ? effectiveRevision : null,
         actionKind: record.actionKind
       }
+      if (options.beforeClear && !options.beforeClear(ctx)) {
+        const updated = updateConflictRecord(pageId, editorId, (prev) => ({
+          ...prev,
+          serverVersion: serverPage.version,
+          dismissed: false
+        }))
+        return { kind: 'stale-generation', record: updated ?? record, serverPage }
+      }
+      clearEditorConflict(pageId, editorId)
+      return { kind: 'resolved', ...ctx }
     }
 
     // Explicit Overwrite with freshly fetched expected version.
@@ -292,9 +314,7 @@ export async function resolveConflict(
         return { kind: 'stale-generation', record: updated ?? record, serverPage: confirmed }
       }
 
-      clearEditorConflict(pageId, editorId)
-      return {
-        kind: 'resolved',
+      const ctx: ConflictAdoptionContext = {
         choice: 'overwrite',
         page: confirmed,
         generation: startGen,
@@ -302,6 +322,12 @@ export async function resolveConflict(
           record.actionKind === 'content' && effectiveRevision > 0 ? effectiveRevision : null,
         actionKind: record.actionKind
       }
+      if (options.beforeClear && !options.beforeClear(ctx)) {
+        const current = getConflictRecord(pageId, editorId) ?? record
+        return { kind: 'stale-generation', record: current, serverPage: confirmed }
+      }
+      clearEditorConflict(pageId, editorId)
+      return { kind: 'resolved', ...ctx }
     } catch (err) {
       if (err instanceof PageVersionConflictError) {
         // Second 409: refetch once to update serverVersion, keep latch + local content, stop.

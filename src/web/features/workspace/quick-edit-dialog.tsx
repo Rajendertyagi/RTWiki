@@ -96,12 +96,16 @@ export function QuickEditDialog({
   const opGenRef = useRef(0)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
+  const prevSnapshot = lastSnapshotRef.current
   if (livePage !== null) {
-    lastSnapshotRef.current = livePage
+    if (prevSnapshot === null || prevSnapshot.id !== livePage.id) {
+      lastSnapshotRef.current = livePage
+    } else if (!isDirtyRef.current && livePage.version >= prevSnapshot.version) {
+      lastSnapshotRef.current = livePage
+    }
   }
-  // Keep the last snapshot mounted even if filtered search hides it from `pages`.
-  const currentPage =
-    livePage ?? (lastSnapshotRef.current?.id === currentId ? lastSnapshotRef.current : null)
+  // Keep the last snapshot mounted while dirty or if filtered search hides it from `pages`.
+  const currentPage = lastSnapshotRef.current?.id === currentId ? lastSnapshotRef.current : livePage
 
   // Invalidate in-flight guarded operations on page change or unmount.
   useEffect(() => {

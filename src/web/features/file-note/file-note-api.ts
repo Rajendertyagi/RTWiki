@@ -227,14 +227,20 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
+export interface ExpectedFileNoteMetadata {
+  readonly displayName?: string
+  readonly detectedFormat?: string
+}
+
 /**
  * Reconciles an ambiguous File Note revision upload by reading the authoritative
- * server page and verifying stored attachment bytes against the pending File.
+ * server page and verifying page type, metadata, and stored attachment bytes.
  */
 export async function reconcileAmbiguousFileNoteRevision(
   pageId: string,
   expectedVersion: number,
   pendingFile: File,
+  expectedMetadata?: ExpectedFileNoteMetadata,
   signal?: AbortSignal
 ): Promise<FileNoteReconciliationOutcome> {
   let latest: Page
@@ -251,21 +257,34 @@ export async function reconcileAmbiguousFileNoteRevision(
     return { kind: 'unchanged', page: latest }
   }
 
-  // Version moved on: check whether our pending bytes were actually committed.
-  try {
-    const parsed = JSON.parse(latest.content) as { attachmentUrl?: unknown }
-    if (typeof parsed.attachmentUrl === 'string' && parsed.attachmentUrl.length > 0) {
-      const [storedBytes, localBuffer] = await Promise.all([
-        fetchAttachmentBytes(parsed.attachmentUrl, signal),
-        pendingFile.arrayBuffer()
-      ])
-      if (bytesEqual(storedBytes, new Uint8Array(localBuffer))) {
-        clearPageConflict(pageId, latest)
-        return { kind: 'committed', page: latest }
+  // Version moved on: verify page type, intended metadata, and stored bytes.
+  if (latest.pageType === 'file') {
+    try {
+      const parsed = JSON.parse(latest.content) as {
+        attachmentUrl?: unknown
+        displayName?: unknown
+        detectedFormat?: unknown
       }
+      const urlOk = typeof parsed.attachmentUrl === 'string' && parsed.attachmentUrl.length > 0
+      const nameOk =
+        expectedMetadata?.displayName === undefined ||
+        parsed.displayName === expectedMetadata.displayName
+      const formatOk =
+        expectedMetadata?.detectedFormat === undefined ||
+        parsed.detectedFormat === expectedMetadata.detectedFormat
+      if (urlOk && nameOk && formatOk) {
+        const [storedBytes, localBuffer] = await Promise.all([
+          fetchAttachmentBytes(parsed.attachmentUrl as string, signal),
+          pendingFile.arrayBuffer()
+        ])
+        if (bytesEqual(storedBytes, new Uint8Array(localBuffer))) {
+          clearPageConflict(pageId, latest)
+          return { kind: 'committed', page: latest }
+        }
+      }
+    } catch {
+      // Fall through to conflict if attachment metadata/bytes cannot be verified.
     }
-  } catch {
-    // Fall through to conflict if attachment bytes cannot be verified as ours.
   }
 
   latchPageConflict(pageId, expectedVersion)
