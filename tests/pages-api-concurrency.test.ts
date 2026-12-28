@@ -544,10 +544,10 @@ describe('pages-api write concurrency', () => {
     __resetConflictsForTests()
   })
 
-  it('reconciles ambiguous File Note uploads strictly by pageType, metadata, and bytes', async () => {
+  it('reconciles ambiguous File Note uploads using pageType, displayName, authoritative server MIME, and bytes', async () => {
     const id = '10000000-0000-0000-0000-000000000010'
     const bytes = new Uint8Array([5, 6, 7, 8])
-    const file = new File([bytes], 'report.pdf', { type: 'application/pdf' })
+    const file = new File([bytes], 'report.pdf', { type: 'application/octet-stream' })
     const makeContent = (displayName: string, detectedFormat: string) =>
       JSON.stringify({
         version: 1,
@@ -556,10 +556,14 @@ describe('pages-api write concurrency', () => {
         detectedFormat
       })
 
-    // Exact pageType + displayName + detectedFormat + bytes -> committed.
+    // Authoritative Rust Content-Type (application/pdf) overrides browser hint (application/octet-stream) -> committed.
     responder = (call) => {
-      if (call.url.includes('/api/attachments/att-meta'))
-        return new Response(bytes, { status: 200 })
+      if (call.url.includes('/api/attachments/att-meta')) {
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' }
+        })
+      }
       return jsonResponse(200, {
         page: makePage(id, {
           version: 3,
@@ -570,14 +574,18 @@ describe('pages-api write concurrency', () => {
     }
     const ok = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
       displayName: 'report.pdf',
-      detectedFormat: 'application/pdf'
+      detectedFormat: 'application/octet-stream'
     })
     expect(ok.kind).toBe('committed')
 
     // Matching bytes but wrong displayName -> conflict.
     responder = (call) => {
-      if (call.url.includes('/api/attachments/att-meta'))
-        return new Response(bytes, { status: 200 })
+      if (call.url.includes('/api/attachments/att-meta')) {
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' }
+        })
+      }
       return jsonResponse(200, {
         page: makePage(id, {
           version: 3,
@@ -588,32 +596,40 @@ describe('pages-api write concurrency', () => {
     }
     const wrongName = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
       displayName: 'report.pdf',
-      detectedFormat: 'application/pdf'
+      detectedFormat: 'application/octet-stream'
     })
     expect(wrongName.kind).toBe('conflict')
 
-    // Matching bytes but wrong detectedFormat -> conflict.
+    // Matching bytes but page detectedFormat disagrees with authoritative attachment Content-Type -> conflict.
     responder = (call) => {
-      if (call.url.includes('/api/attachments/att-meta'))
-        return new Response(bytes, { status: 200 })
+      if (call.url.includes('/api/attachments/att-meta')) {
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' }
+        })
+      }
       return jsonResponse(200, {
         page: makePage(id, {
           version: 3,
           pageType: 'file',
-          content: makeContent('report.pdf', 'application/octet-stream')
+          content: makeContent('report.pdf', 'text/plain')
         })
       })
     }
     const wrongFormat = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
       displayName: 'report.pdf',
-      detectedFormat: 'application/pdf'
+      detectedFormat: 'application/octet-stream'
     })
     expect(wrongFormat.kind).toBe('conflict')
 
     // Non-file pageType -> conflict.
     responder = (call) => {
-      if (call.url.includes('/api/attachments/att-meta'))
-        return new Response(bytes, { status: 200 })
+      if (call.url.includes('/api/attachments/att-meta')) {
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' }
+        })
+      }
       return jsonResponse(200, {
         page: makePage(id, {
           version: 3,
@@ -624,7 +640,7 @@ describe('pages-api write concurrency', () => {
     }
     const wrongType = await reconcileAmbiguousFileNoteRevision(id, 2, file, {
       displayName: 'report.pdf',
-      detectedFormat: 'application/pdf'
+      detectedFormat: 'application/octet-stream'
     })
     expect(wrongType.kind).toBe('conflict')
     __resetConflictsForTests()

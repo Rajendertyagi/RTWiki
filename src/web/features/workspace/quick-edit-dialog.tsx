@@ -37,6 +37,7 @@ const FULL_SCREEN_BREAKPOINT_PX = 768
 export interface QuickEditHandle {
   flush: () => Promise<boolean>
   isDirty: () => boolean
+  getActivePageId: () => string | null
 }
 
 export interface QuickEditDialogProps {
@@ -83,12 +84,15 @@ export function QuickEditDialog({
 }: QuickEditDialogProps): JSX.Element | null {
   const [stack, setStack] = useState<string[]>([...initialStack])
   const currentId = stack[stack.length - 1]
+  const currentIdRef = useRef<string | undefined>(currentId)
+  currentIdRef.current = currentId
   const livePage = pages.find((candidate) => candidate.id === currentId) ?? null
 
   const [saveState, setSaveState] = useState<StatusSaveState>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [formatError, setFormatError] = useState<string | null>(null)
   const [maximizeError, setMaximizeError] = useState<string | null>(null)
+  const [adoptedSnapshot, setAdoptedSnapshot] = useState<Page | null>(null)
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
   const isDirtyRef = useRef(false)
   const lastSnapshotRef = useRef<Page | null>(null)
@@ -96,6 +100,16 @@ export function QuickEditDialog({
   const opGenRef = useRef(0)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
+  if (adoptedSnapshot !== null && adoptedSnapshot.id === currentId) {
+    const prev = lastSnapshotRef.current
+    if (
+      prev === null ||
+      prev.id !== adoptedSnapshot.id ||
+      adoptedSnapshot.version >= prev.version
+    ) {
+      lastSnapshotRef.current = adoptedSnapshot
+    }
+  }
   const prevSnapshot = lastSnapshotRef.current
   if (livePage !== null) {
     if (prevSnapshot === null || prevSnapshot.id !== livePage.id) {
@@ -136,7 +150,8 @@ export function QuickEditDialog({
   useEffect(() => {
     onRegisterHandle?.({
       flush,
-      isDirty: () => isDirtyRef.current
+      isDirty: () => isDirtyRef.current,
+      getActivePageId: () => currentIdRef.current ?? null
     })
     return () => onRegisterHandle?.(null)
   }, [flush, onRegisterHandle])
@@ -238,6 +253,52 @@ export function QuickEditDialog({
     flushRef.current = fn
   }, [])
 
+  const adoptConfirmed = useCallback((confirmed: Page): void => {
+    if (confirmed.id !== currentIdRef.current) return
+    lastSnapshotRef.current = confirmed
+    setAdoptedSnapshot(confirmed)
+  }, [])
+
+  const handleSaveContent = useCallback(
+    async (id: string, content: string, expectedVersion: number): Promise<Page> => {
+      const confirmed = await onSaveContent(id, content, expectedVersion)
+      adoptConfirmed(confirmed)
+      return confirmed
+    },
+    [onSaveContent, adoptConfirmed]
+  )
+
+  const handlePageReplaced = useCallback(
+    (page: Page, source?: 'main' | 'quick-edit'): void => {
+      adoptConfirmed(page)
+      onPageReplaced(page, source)
+    },
+    [adoptConfirmed, onPageReplaced]
+  )
+
+  const handleRenamePage = useCallback(
+    async (id: string, title: string, expectedVersion?: number): Promise<Page | null> => {
+      const confirmed = await onRenamePage(id, title, expectedVersion)
+      if (confirmed) adoptConfirmed(confirmed)
+      return confirmed
+    },
+    [onRenamePage, adoptConfirmed]
+  )
+
+  const handleSaveIdentity = useCallback(
+    async (
+      id: string,
+      icon: NoteIcon | null,
+      color: NoteColor | null,
+      expectedVersion?: number
+    ): Promise<Page | null> => {
+      const confirmed = await onSaveIdentity(id, icon, color, expectedVersion)
+      if (confirmed) adoptConfirmed(confirmed)
+      return confirmed
+    },
+    [onSaveIdentity, adoptConfirmed]
+  )
+
   if (!currentPage) return null
 
   const saveLabel =
@@ -313,10 +374,10 @@ export function QuickEditDialog({
         linkablePages={linkablePages}
         onOpenPageLink={openLinked}
         onQuickEditPage={openLinked}
-        onSaveContent={onSaveContent}
-        onPageReplaced={onPageReplaced}
-        onRenamePage={onRenamePage}
-        onSaveIdentity={onSaveIdentity}
+        onSaveContent={handleSaveContent}
+        onPageReplaced={handlePageReplaced}
+        onRenamePage={handleRenamePage}
+        onSaveIdentity={handleSaveIdentity}
         onDuplicateCreated={onDuplicateCreated}
         onDuplicate={handleDuplicate}
         onDelete={handleDelete}

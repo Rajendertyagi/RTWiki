@@ -232,9 +232,23 @@ export interface ExpectedFileNoteMetadata {
   readonly detectedFormat?: string
 }
 
+async function fetchAttachmentWithType(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const { response, bytes, bodyError } = await requestRaw(url, { signal, asBytes: true })
+  if (!response.ok || bodyError !== undefined) {
+    throw new Error(`The file could not be loaded (${response.status}).`)
+  }
+  const rawType = response.headers.get('content-type') ?? ''
+  const contentType = rawType.split(';')[0]?.trim().toLowerCase() ?? ''
+  return { bytes: bytes ?? new Uint8Array(), contentType }
+}
+
 /**
  * Reconciles an ambiguous File Note revision upload by reading the authoritative
- * server page and verifying page type, metadata, and stored attachment bytes.
+ * server page and verifying page type, display name, server-detected MIME, and
+ * stored attachment bytes.
  */
 export async function reconcileAmbiguousFileNoteRevision(
   pageId: string,
@@ -257,7 +271,7 @@ export async function reconcileAmbiguousFileNoteRevision(
     return { kind: 'unchanged', page: latest }
   }
 
-  // Version moved on: verify page type, intended metadata, and stored bytes.
+  // Version moved on: verify page type, display name, authoritative server MIME, and bytes.
   if (latest.pageType === 'file') {
     try {
       const parsed = JSON.parse(latest.content) as {
@@ -269,15 +283,21 @@ export async function reconcileAmbiguousFileNoteRevision(
       const nameOk =
         expectedMetadata?.displayName === undefined ||
         parsed.displayName === expectedMetadata.displayName
-      const formatOk =
-        expectedMetadata?.detectedFormat === undefined ||
-        parsed.detectedFormat === expectedMetadata.detectedFormat
-      if (urlOk && nameOk && formatOk) {
-        const [storedBytes, localBuffer] = await Promise.all([
-          fetchAttachmentBytes(parsed.attachmentUrl as string, signal),
+      const pageFormat =
+        typeof parsed.detectedFormat === 'string' ? parsed.detectedFormat.trim().toLowerCase() : ''
+      if (urlOk && nameOk && pageFormat.length > 0) {
+        const [stored, localBuffer] = await Promise.all([
+          fetchAttachmentWithType(parsed.attachmentUrl as string, signal),
           pendingFile.arrayBuffer()
         ])
-        if (bytesEqual(storedBytes, new Uint8Array(localBuffer))) {
+        // Rust's ingest pipeline sets detectedFormat from its authoritative
+        // attachment mime_type (falling back to the client hint only if empty).
+        const mimeOk =
+          stored.contentType.length > 0
+            ? pageFormat === stored.contentType
+            : expectedMetadata?.detectedFormat === undefined ||
+              pageFormat === expectedMetadata.detectedFormat.trim().toLowerCase()
+        if (mimeOk && bytesEqual(stored.bytes, new Uint8Array(localBuffer))) {
           clearPageConflict(pageId, latest)
           return { kind: 'committed', page: latest }
         }

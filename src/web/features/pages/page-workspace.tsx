@@ -119,6 +119,7 @@ export function PageWorkspace({
   const [diagramFullscreen, setDiagramFullscreen] = useState(false)
 
   const {
+    effectivePage,
     conflict,
     resolving,
     resolveError,
@@ -302,7 +303,7 @@ export function PageWorkspace({
       )}
 
       <EditorHeader
-        page={page}
+        page={effectivePage}
         onBack={onBack}
         onRename={rename}
         onIdentityChange={saveIdentity}
@@ -323,8 +324,8 @@ export function PageWorkspace({
       <div className={classes.content}>
         {/* Keyed by page + reloadEpoch: only explicit Reload remounts the active editor. */}
         <PageEditors
-          key={`${page.id}:${reloadEpoch}`}
-          page={page}
+          key={`${effectivePage.id}:${reloadEpoch}`}
+          page={effectivePage}
           readOnly={resolving}
           onAutosaveHandle={registerAutosaveHandle}
           onLocalEdit={notifyLocalEdit}

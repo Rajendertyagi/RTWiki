@@ -69,6 +69,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
   const baseContentRef = useRef<string>(page.content)
   const prevPageIdRef = useRef<string>(page.id)
   const autosaveHandleRef = useRef<AutosaveConflictHandle | null>(null)
+  const [adoptedPage, setAdoptedPage] = useState<Page | null>(null)
   const [resolving, setResolving] = useState(false)
   const [resolveError, setResolveError] = useState<string | null>(null)
   const [reloadEpoch, setReloadEpoch] = useState(0)
@@ -79,6 +80,11 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
     baseVersionRef.current = page.version
     baseContentRef.current = page.content
   }
+
+  const effectivePage =
+    adoptedPage !== null && adoptedPage.id === page.id && adoptedPage.version >= page.version
+      ? adoptedPage
+      : page
 
   const conflict = useSyncExternalStore<ConflictRecord | null>(
     subscribeConflicts,
@@ -295,6 +301,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
               }
               baseVersionRef.current = ctx.page.version
               baseContentRef.current = ctx.page.content
+              setAdoptedPage(ctx.page)
               onPageReplaced?.(ctx.page, source)
               setReloadEpoch((n) => n + 1)
               return true
@@ -311,6 +318,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
               }
               baseVersionRef.current = ctx.page.version
               baseContentRef.current = ctx.page.content
+              setAdoptedPage(ctx.page)
               onPageReplaced?.(ctx.page, source)
               return true
             }
@@ -339,6 +347,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
                 return false
               }
               baseVersionRef.current = ctx.page.version
+              setAdoptedPage(ctx.page)
               if (!hasLocalContent && serverContentChanged) {
                 baseContentRef.current = ctx.page.content
                 onPageReplaced?.(ctx.page, source)
@@ -350,6 +359,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
             }
             baseVersionRef.current = ctx.page.version
             baseContentRef.current = ctx.page.content
+            setAdoptedPage(ctx.page)
             onPageReplaced?.(ctx.page, source)
             setReloadEpoch((n) => n + 1)
             return true
@@ -381,6 +391,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
   )
 
   return {
+    effectivePage,
     baseVersionRef,
     conflict,
     resolving,

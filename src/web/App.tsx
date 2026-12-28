@@ -151,14 +151,13 @@ export function App(): JSX.Element {
   }, [])
 
   const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
-  // A flush may resolve 'cancelled' when the user explicitly cancels leaving
-  // (File Note Save/Discard/Cancel prompt): navigation stops WITHOUT the
-  // pending-flush error banner, which is reserved for genuine save failures.
+  // 'cancelled' stops navigation without showing the save-failure banner.
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
   const mainIsDirtyRef = useRef(false)
   const quickEditHandleRef = useRef<{
     flush: () => Promise<boolean>
     isDirty: () => boolean
+    getActivePageId: () => string | null
   } | null>(null)
 
   const flushQuietly = useCallback(async (): Promise<boolean> => {
@@ -954,7 +953,8 @@ export function App(): JSX.Element {
       controller.pages.find((p) => p.id === id) ??
       (controller.selectedPage?.id === id ? controller.selectedPage : null)
     if (page) setDeleteTarget({ kind: 'one', id: page.id, title: page.title })
-    else if (quickEditStack?.includes(id)) setDeleteTarget({ kind: 'one', id, title: '' })
+    else if (quickEditHandleRef.current?.getActivePageId() === id || quickEditStack?.includes(id))
+      setDeleteTarget({ kind: 'one', id, title: '' })
   }
 
   /** Bulk counterpart of `handleDeleteRequest` (sidebar multi-selection). */
@@ -969,10 +969,13 @@ export function App(): JSX.Element {
     setDeleteConfirming(true)
     try {
       const targetIds = deleteTarget.kind === 'many' ? deleteTarget.ids : [deleteTarget.id]
-      const qeId = quickEditStack?.[quickEditStack.length - 1]
+      const qeId =
+        quickEditHandleRef.current?.getActivePageId() ??
+        quickEditStack?.[quickEditStack.length - 1] ??
+        null
       const affectsEditor =
         (controller.selectedPage !== null && targetIds.includes(controller.selectedPage.id)) ||
-        (qeId !== undefined && targetIds.includes(qeId))
+        (qeId !== null && targetIds.includes(qeId))
       if (affectsEditor && !(await flushQuietly())) {
         setDeleteTarget(null)
         return
@@ -991,23 +994,24 @@ export function App(): JSX.Element {
           setEditorStatus(null)
           setFileNoteStatus(null)
           controller.selectPage(tabResult.activatePageId)
-          // Trashing the open page must not leave the address bar naming it.
           syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
         }
-        if (quickEditStack && trashedIds.includes(quickEditStack[quickEditStack.length - 1]))
-          setQuickEditStack(null)
+        if (qeId !== null && trashedIds.includes(qeId)) setQuickEditStack(null)
         setDeleteTarget(null)
         return
       }
-      await controller.deletePage(deleteTarget.id)
-      if (quickEditStack?.[quickEditStack.length - 1] === deleteTarget.id) setQuickEditStack(null)
+      const deleted = await controller.deletePage(deleteTarget.id)
+      if (!deleted) {
+        setDeleteTarget(null)
+        return
+      }
+      if (qeId === deleteTarget.id) setQuickEditStack(null)
       const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
       setOpenTabs(tabResult.tabs)
       if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
         setEditorStatus(null)
         setFileNoteStatus(null)
         controller.selectPage(tabResult.activatePageId)
-        // Deleting the open page must not leave the address bar naming it.
         syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
       }
       setDeleteTarget(null)
