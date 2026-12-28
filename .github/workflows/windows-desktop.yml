@@ -11,7 +11,7 @@ name: Build Windows Desktop App
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
 
 # Least privilege: read the repo, build the desktop package, upload it.

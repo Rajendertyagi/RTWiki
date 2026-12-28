@@ -5,6 +5,7 @@ on:
     branches: [main, develop, 'feature/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 # Least privilege: the workflow reads the repo and runs fast verification
 # (format, lint, typecheck, unit tests) plus Playwright browser tests. The
