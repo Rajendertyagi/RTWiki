@@ -314,3 +314,140 @@ test('recovery shell still reads backend lifecycle when restore IPC fails, avoid
   await expect(page.locator('#title')).toHaveText('RTWiki stopped with an error')
   await expect(page.locator('#detail')).toContainText('Unsettled lifecycle failure')
 })
+
+test('recovery shell preserves startup metadata on fatal failure, validates states, and aligns non-fatal failed priority', async ({
+  page
+}) => {
+  await page.route('http://tauri.localhost/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: RECOVERY_SHELL_HTML
+    })
+  })
+
+  await page.addInitScript(() => {
+    let lifecycleMode = 'invalid-state'
+    let startupPayload: Record<string, unknown> | null = {
+      kind: 'corrupt_database',
+      detail: 'Database integrity check failed.',
+      dataDir: 'C:\\Users\\Test\\AppData\\Local\\RTWiki\\data',
+      preservedFilename: 'rtwiki.corrupt.sqlite'
+    }
+    let restoreMode = 'succeeded'
+    const listeners: Record<string, Array<() => void>> = {}
+    const w = window as unknown as Record<string, unknown>
+    w.__TEST_AUDIT__ = {
+      setLifecycleMode: (mode: string) => {
+        lifecycleMode = mode
+      },
+      setStartupPayload: (payload: Record<string, unknown> | null) => {
+        startupPayload = payload
+      },
+      setRestoreMode: (mode: string) => {
+        restoreMode = mode
+      },
+      emitLifecycle: () => {
+        for (const cb of listeners['backend:lifecycle'] || []) cb()
+      }
+    }
+    w.__TAURI__ = {
+      core: {
+        invoke: async (cmd: string) => {
+          if (cmd === 'get_startup_recovery_status') return startupPayload
+          if (cmd === 'get_restore_status') {
+            if (restoreMode === 'succeeded') {
+              return {
+                kind: 'found',
+                operation: {
+                  operationId: 'op-42',
+                  state: 'succeeded',
+                  stage: 'done',
+                  workerState: 'stopped'
+                }
+              }
+            }
+            return { kind: 'none' }
+          }
+          if (cmd === 'get_backend_lifecycle') {
+            if (lifecycleMode === 'invalid-state') {
+              return {
+                transitionId: 1,
+                state: 'unknown-bogus-state',
+                fatal: false,
+                serverAvailable: false,
+                resourcesSettled: true
+              }
+            }
+            if (lifecycleMode === 'fatal-startup') {
+              return {
+                transitionId: 2,
+                state: 'failed',
+                initiatingCause: 'startup',
+                effectiveAction: 'quit',
+                fatal: true,
+                serverAvailable: false,
+                resourcesSettled: true,
+                failureReason: 'Startup failed fatally.',
+                at: '2026-12-28T12:00:02.000Z'
+              }
+            }
+            if (lifecycleMode === 'settled-nonfatal-failed') {
+              return {
+                transitionId: 3,
+                state: 'failed',
+                initiatingCause: 'restore',
+                effectiveAction: null,
+                fatal: false,
+                serverAvailable: true,
+                resourcesSettled: true,
+                failureReason: 'Settled non-fatal restore error.',
+                at: '2026-12-28T12:00:03.000Z'
+              }
+            }
+          }
+          return null
+        }
+      },
+      event: {
+        listen: async (name: string, cb: () => void) => {
+          listeners[name] = listeners[name] || []
+          listeners[name].push(cb)
+          return () => {}
+        }
+      }
+    }
+  })
+
+  await page.goto('http://tauri.localhost/index.html')
+
+  // F6: arbitrary lifecycle state string is rejected, so startup recovery renders and retry is visible.
+  await expect(page.locator('#title')).toHaveText('Database could not be opened')
+  await expect(page.locator('#meta')).toContainText('rtwiki.corrupt.sqlite')
+
+  // F2: fatal lifecycle failure takes priority while preserving Data folder, Preserved file, and Recovery reason.
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_AUDIT__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_AUDIT__
+    api.setLifecycleMode('fatal-startup')
+    api.emitLifecycle()
+  })
+  await expect(page.locator('#title')).toHaveText('RTWiki stopped with an error')
+  await expect(page.locator('#detail')).toContainText('Startup failed fatally.')
+  await expect(page.locator('#detail')).toContainText('Database integrity check failed.')
+  await expect(page.locator('#meta')).toContainText('C:\\Users\\Test\\AppData\\Local\\RTWiki\\data')
+  await expect(page.locator('#meta')).toContainText('rtwiki.corrupt.sqlite')
+
+  // F4: non-fatal, settled failed state takes priority over restore status (aligned with React overlay).
+  await page.evaluate(() => {
+    const api = (
+      window as unknown as { __TEST_AUDIT__: Record<string, (...args: unknown[]) => void> }
+    ).__TEST_AUDIT__
+    api.setStartupPayload(null)
+    api.setLifecycleMode('settled-nonfatal-failed')
+    api.emitLifecycle()
+  })
+  await expect(page.locator('#title')).toHaveText('RTWiki stopped with an error')
+  await expect(page.locator('#detail')).toContainText('Settled non-fatal restore error.')
+})

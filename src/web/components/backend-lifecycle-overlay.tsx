@@ -1,6 +1,6 @@
 import { Button, Group, Modal, Stack, Text } from '@mantine/core'
 import type { BackendLifecycleSnapshot } from '@rtwiki/shared/schemas/backend-lifecycle.js'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useBackendLifecycle } from '../hooks/use-backend-lifecycle.js'
 export interface BackendLifecycleOverlayVisibilityOptions {
   hasRestoreBanner: boolean
@@ -24,11 +24,11 @@ export function canDismissBackendLifecycleOverlay(snapshot: BackendLifecycleSnap
 
 /**
  * Failure-priority predicate aligned with the bundled recovery shell:
- * fatal snapshots and unsettled failures always take priority over restore
- * banners and Stop Server screens.
+ * fatal snapshots and failed lifecycle states always take priority over
+ * restore banners and Stop Server screens.
  */
 export function isHighPriorityLifecycleFailure(snapshot: BackendLifecycleSnapshot): boolean {
-  return snapshot.fatal || (snapshot.state === 'failed' && !snapshot.resourcesSettled)
+  return snapshot.fatal || snapshot.state === 'failed'
 }
 
 /**
@@ -51,8 +51,7 @@ export function shouldShowBackendLifecycleOverlay(
   if (
     snapshot.initiatingCause === 'restore' &&
     options.hasRestoreBanner &&
-    !snapshot.fatal &&
-    snapshot.state !== 'failed'
+    !isHighPriorityLifecycleFailure(snapshot)
   ) {
     return false
   }
@@ -171,9 +170,19 @@ export function BackendLifecycleOverlay({
   const [dismissedTransitionId, setDismissedTransitionId] = useState<number | null>(null)
   const [quittingTransitionId, setQuittingTransitionId] = useState<number | null>(null)
   const [quitError, setQuitError] = useState<string | null>(null)
+  const quitResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const quitting =
     quittingTransitionId !== null &&
     (snapshot?.state !== 'failed' || snapshot.transitionId === quittingTransitionId)
+
+  useEffect(() => {
+    return () => {
+      if (quitResetTimerRef.current !== null) {
+        clearTimeout(quitResetTimerRef.current)
+        quitResetTimerRef.current = null
+      }
+    }
+  }, [])
 
   const visible = shouldShowBackendLifecycleOverlay(snapshot, {
     hasRestoreBanner,
@@ -191,13 +200,25 @@ export function BackendLifecycleOverlay({
   }
 
   const handleQuit = (): void => {
+    if (quitResetTimerRef.current !== null) {
+      clearTimeout(quitResetTimerRef.current)
+      quitResetTimerRef.current = null
+    }
     setQuittingTransitionId(snapshot.transitionId)
     setQuitError(null)
     const run = onQuitOverride ?? quitDesktop
-    void run().catch(() => {
-      setQuittingTransitionId(null)
-      setQuitError('Could not quit RTWiki. Please close the window manually.')
-    })
+    void run()
+      .then(() => {
+        // Fire-and-forget IPC: re-enable Quit if the app stays open without a new transition.
+        quitResetTimerRef.current = setTimeout(() => {
+          quitResetTimerRef.current = null
+          setQuittingTransitionId(null)
+        }, 1_000)
+      })
+      .catch(() => {
+        setQuittingTransitionId(null)
+        setQuitError('Could not quit RTWiki. Please close the window manually.')
+      })
   }
 
   return (

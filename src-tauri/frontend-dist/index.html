@@ -185,8 +185,16 @@
 
         const IPC_TIMEOUT_MS = 5000;
         const RETRY_DELAYS_MS = [500, 1500, 4000];
+        const VALID_LIFECYCLE_STATES = new Set([
+          'starting',
+          'running',
+          'stopping',
+          'stopped',
+          'failed'
+        ]);
         let lastLifecycle = null;
         let lastLifecycleId = -1;
+        let lastReconcileFailed = false;
         let reconcileInFlight = false;
         let reconcileDirty = false;
         let listenerAttached = false;
@@ -198,15 +206,19 @@
           return (
             Boolean(snap) &&
             typeof snap === 'object' &&
-            typeof snap.transitionId === 'number' &&
-            typeof snap.state === 'string'
+            Number.isInteger(snap.transitionId) &&
+            snap.transitionId >= 0 &&
+            VALID_LIFECYCLE_STATES.has(snap.state) &&
+            typeof snap.fatal === 'boolean' &&
+            typeof snap.serverAvailable === 'boolean' &&
+            typeof snap.resourcesSettled === 'boolean'
           );
         }
 
         // Aligned with React BackendLifecycleOverlay: fatal snapshots and
-        // unsettled failures always take priority over startup/restore panels.
+        // failed lifecycle states always take priority over startup/restore panels.
         function isHighPriorityLifecycleFailure(snap) {
-          return Boolean(snap) && (snap.fatal === true || (snap.state === 'failed' && snap.resourcesSettled === false));
+          return Boolean(snap) && (snap.fatal === true || snap.state === 'failed');
         }
 
         function lifecycleCopy(snap) {
@@ -255,7 +267,7 @@
           ];
         }
 
-        function renderLifecycleSnapshot(snap) {
+        function renderLifecycleSnapshot(snap, startup, options) {
           if (!isValidLifecycleSnapshot(snap)) return false;
           if (snap.state === 'starting' || snap.state === 'running') {
             return false;
@@ -264,7 +276,16 @@
           const fields = [];
           if (snap.initiatingCause) fields.push(['Cause', snap.initiatingCause]);
           if (snap.effectiveAction) fields.push(['Action', snap.effectiveAction]);
-          showPanel(copy[0], copy[1], copy[2], fields);
+          let detailText = copy[1] || '';
+          if (startup && typeof startup === 'object') {
+            if (startup.detail && !detailText.includes(startup.detail)) {
+              detailText = detailText ? `${detailText}\n\n${startup.detail}` : startup.detail;
+            }
+            fields.push(['Recovery reason', kindLabel(startup.kind)]);
+            fields.push(['Data folder', startup.dataDir]);
+            fields.push(['Preserved file', startup.preservedFilename]);
+          }
+          showPanel(copy[0], detailText, copy[2], fields, options);
           return true;
         }
 
@@ -332,7 +353,7 @@
         }
 
         function isDegraded() {
-          return !listenerAttached || lastLifecycle === null;
+          return !listenerAttached || lastLifecycle === null || lastReconcileFailed;
         }
 
         function scheduleBoundedRetry() {
@@ -344,7 +365,7 @@
           retryTimer = setTimeout(() => {
             retryTimer = null;
             if (!listenerAttached) attachListener();
-            if (lastLifecycle === null) void reconcileRecoveryShell();
+            if (lastLifecycle === null || lastReconcileFailed) void reconcileRecoveryShell();
           }, delay);
         }
 
@@ -369,24 +390,29 @@
               const rawLifecycle =
                 lifecycleRes.status === 'fulfilled' ? lifecycleRes.value : null;
 
-              if (
-                isValidLifecycleSnapshot(rawLifecycle) &&
-                rawLifecycle.transitionId > lastLifecycleId
-              ) {
-                lastLifecycleId = rawLifecycle.transitionId;
-                lastLifecycle = rawLifecycle;
+              const lifecycleValid =
+                lifecycleRes.status === 'fulfilled' && isValidLifecycleSnapshot(rawLifecycle);
+              if (lifecycleValid) {
+                lastReconcileFailed = false;
+                if (rawLifecycle.transitionId > lastLifecycleId) {
+                  lastLifecycleId = rawLifecycle.transitionId;
+                  lastLifecycle = rawLifecycle;
+                }
+              } else {
+                lastReconcileFailed = true;
               }
 
               const effectiveLifecycle = lastLifecycle;
               if (!isDegraded()) {
                 retryIndex = 0;
                 clearRetryTimer();
-              } else if (lifecycleRes.status === 'rejected' && lastLifecycle === null) {
+              } else if (lastReconcileFailed) {
                 scheduleBoundedRetry();
               }
 
+              const retryOpts = lastReconcileFailed ? { showRetry: true } : undefined;
               if (isHighPriorityLifecycleFailure(effectiveLifecycle)) {
-                renderLifecycleSnapshot(effectiveLifecycle);
+                renderLifecycleSnapshot(effectiveLifecycle, startup, retryOpts);
                 return;
               }
               if (renderStartupRecovery(startup)) {
@@ -395,10 +421,10 @@
               if (renderRestoreStatus(restore)) {
                 return;
               }
-              if (renderLifecycleSnapshot(effectiveLifecycle)) {
+              if (renderLifecycleSnapshot(effectiveLifecycle, startup, retryOpts)) {
                 return;
               }
-              if (panel.style.display !== 'block' || lifecycleRes.status === 'rejected') {
+              if (panel.style.display !== 'block' || lastReconcileFailed) {
                 renderIpcUnavailable();
               }
             })

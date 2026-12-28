@@ -272,7 +272,55 @@ fn shell_failure_is_not_overwritten_by_subsequent_coordinator_projection_in_same
     Some("Shutdown did not settle cleanly")
   );
 
-  // Advancing generation clears the prior generation's shell failure.
+  // Advancing generation must preserve fatal shell failures so a failure published
+  // between BackendSlot::publish and advance_generation() is never lost.
+  let next_gen = pub_state.advance_generation();
+  let still_fatal = pub_state
+    .publish_for_generation(next_gen, |_| LifecycleUpdate {
+      state: BackendLifecycleState::Running,
+      initiating_cause: None,
+      effective_action: None,
+      fatal: false,
+      server_available: true,
+      resources_settled: false,
+      message: None,
+      failure_reason: None,
+    })
+    .expect("live availability update must still publish while preserving fatal failure");
+  assert_eq!(still_fatal.state, BackendLifecycleState::Failed);
+  assert!(still_fatal.fatal);
+  assert!(still_fatal.server_available);
+  assert_eq!(
+    still_fatal.failure_reason.as_deref(),
+    Some("Shutdown did not settle cleanly")
+  );
+}
+
+#[test]
+fn non_fatal_shell_failure_clears_on_advance_generation() {
+  let pub_state = BackendLifecycle::new();
+  let gen = pub_state.advance_generation();
+
+  let failed = pub_state
+    .publish_shell_failure(
+      LifecycleCause::Error,
+      "Transient shell warning".to_string(),
+      false,
+      |_| LifecycleUpdate {
+        state: BackendLifecycleState::Failed,
+        initiating_cause: Some(LifecycleCause::Error),
+        effective_action: None,
+        fatal: false,
+        server_available: true,
+        resources_settled: true,
+        message: Some("Transient shell warning".to_string()),
+        failure_reason: Some("Transient shell warning".to_string()),
+      },
+    )
+    .expect("non-fatal shell failure must publish");
+  assert_eq!(failed.state, BackendLifecycleState::Failed);
+  assert!(!failed.fatal);
+
   let next_gen = pub_state.advance_generation();
   let clean = pub_state
     .publish_for_generation(next_gen, |_| LifecycleUpdate {
@@ -285,10 +333,11 @@ fn shell_failure_is_not_overwritten_by_subsequent_coordinator_projection_in_same
       message: None,
       failure_reason: None,
     })
-    .expect("new generation must publish clean Running state");
+    .expect("new generation must publish clean Running state after non-fatal shell failure");
   assert_eq!(clean.state, BackendLifecycleState::Running);
   assert!(!clean.fatal);
   assert!(clean.failure_reason.is_none());
+  assert_ne!(gen, next_gen);
 }
 
 #[tokio::test]

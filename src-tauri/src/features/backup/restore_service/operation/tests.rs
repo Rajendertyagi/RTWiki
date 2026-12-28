@@ -336,50 +336,68 @@ async fn try_begin_blocking_blocks_shutdown_and_rejects_concurrent_callers() {
 
 #[tokio::test]
 async fn timed_out_status_read_retains_semaphore_and_blocking_guard_until_finished() {
-  let _gate_guard = GLOBAL_GATE_TEST_LOCK.lock().await;
   let dir = TempDir::new("status-timeout");
+  let gate = std::sync::Arc::new(super::super::gate::RestoreGate::new());
+  let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
   let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
   let (timeout_tx, timeout_rx) = tokio::sync::oneshot::channel();
   let (release_tx, release_rx) = std::sync::mpsc::channel();
 
-  super::registry::install_status_read_test_hook(Box::new(move || {
-    let _ = entered_tx.send(());
-    let _ = release_rx.recv();
-  }));
-
-  let gate = super::super::gate::restore_gate();
-  let baseline_blocking = gate.blocking_active();
+  let gate_for_task = std::sync::Arc::clone(&gate);
+  let sem_for_task = std::sync::Arc::clone(&semaphore);
   let dir_path = dir.path().to_path_buf();
   let read_task = tokio::spawn(async move {
-    super::registry::read_restore_status_bounded_until(&dir_path, None, || true, None, async move {
-      let _ = timeout_rx.await;
-    })
+    super::registry::read_restore_status_on_until(
+      &gate_for_task,
+      sem_for_task,
+      &dir_path,
+      None,
+      || true,
+      None,
+      async move {
+        let _ = timeout_rx.await;
+      },
+      move |path| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+        super::super::ledger::inspect_control_ledger(path)
+      },
+    )
     .await
   });
 
   // Wait until the blocking task is guaranteed to be running and holding both guards.
-  entered_rx.await.expect("blocking task entered");
+  if tokio::time::timeout(Duration::from_secs(5), entered_rx)
+    .await
+    .is_err()
+  {
+    let _ = release_tx.send(());
+    let result = tokio::time::timeout(Duration::from_secs(5), read_task).await;
+    panic!(
+      "status read never entered ledger reader; read_task={result:?}; gate_blocking={} semaphore_busy={}",
+      gate.blocking_active(),
+      semaphore.available_permits() == 0
+    );
+  }
   // Trigger the timeout branch deterministically (zero real-timer sensitivity).
   timeout_tx.send(()).expect("trigger timeout");
   let result = read_task.await.expect("read task");
   assert!(matches!(result, RestoreStatusRead::Unavailable { .. }));
 
   // Both the single-flight semaphore permit and RestoreBlockingGuard stay held.
-  assert!(super::registry::status_read_semaphore_is_busy());
-  assert!(gate.blocking_active() > baseline_blocking);
+  assert_eq!(semaphore.available_permits(), 0);
+  assert_eq!(gate.blocking_active(), 1);
 
   // Unblock the task and verify both resources release cleanly.
   release_tx.send(()).expect("release blocking read");
   for _ in 0..200 {
-    if !super::registry::status_read_semaphore_is_busy()
-      && gate.blocking_active() == baseline_blocking
-    {
+    if semaphore.available_permits() == 1 && gate.blocking_active() == 0 {
       break;
     }
     tokio::time::sleep(Duration::from_millis(5)).await;
   }
-  assert!(!super::registry::status_read_semaphore_is_busy());
-  assert_eq!(gate.blocking_active(), baseline_blocking);
+  assert_eq!(semaphore.available_permits(), 1);
+  assert_eq!(gate.blocking_active(), 0);
 }
 
 #[tokio::test]

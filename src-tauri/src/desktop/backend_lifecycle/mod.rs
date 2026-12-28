@@ -162,15 +162,19 @@ impl BackendLifecycle {
     self.tx.subscribe()
   }
 
-  /// Advances the active source generation, clearing any prior-generation shell
-  /// failure and waking retired watcher tasks so they terminate and drop owned refs.
+  /// Advances the active source generation, clearing any non-fatal prior-generation
+  /// shell failure (fatal shell failures remain sticky so a concurrent settlement
+  /// crash published before generation advancement can never be lost) and waking
+  /// retired watcher tasks so they terminate and drop owned refs.
   pub(crate) fn advance_generation(&self) -> u64 {
     let mut guard = self
       .inner
       .lock()
       .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.generation = guard.generation.saturating_add(1);
-    guard.shell_failure = None;
+    if !guard.shell_failure.as_ref().is_some_and(|sf| sf.fatal) {
+      guard.shell_failure = None;
+    }
     let next_gen = guard.generation;
     self.gen_tx.send_replace(next_gen);
     next_gen

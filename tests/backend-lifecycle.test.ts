@@ -662,4 +662,56 @@ describe('useBackendLifecycle hook', () => {
       root.unmount()
     })
   })
+
+  it('activates bounded recovery when IPC fails after an initial valid snapshot (F1)', async () => {
+    let phase: 'initial' | 'fail' | 'recover' = 'initial'
+    const emitRef: { current: (() => void) | null } = { current: null }
+
+    setBackendLifecycleAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [10, 10],
+      invoke: async () => {
+        if (phase === 'initial') {
+          return snapshot({ transitionId: 1, state: 'running' })
+        }
+        if (phase === 'fail') {
+          phase = 'recover'
+          throw new Error('transient ipc failure')
+        }
+        return snapshot({ transitionId: 2, state: 'stopped', serverAvailable: false })
+      },
+      listen: async (_event, handler) => {
+        emitRef.current = handler
+        return () => {}
+      }
+    })
+
+    const latestRef: { current: BackendLifecycleSnapshot | null } = { current: null }
+    const container = dom.window.document.createElement('div')
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(
+        React.createElement(LifecycleHarness, {
+          onSnapshot: (next) => {
+            latestRef.current = next
+          }
+        })
+      )
+    })
+    expect(latestRef.current?.transitionId).toBe(1)
+
+    // Subsequent event triggers a failing IPC read; bounded retry must recover to transitionId 2.
+    phase = 'fail'
+    await act(async () => {
+      emitRef.current?.()
+      await new Promise((r) => setTimeout(r, 40))
+    })
+
+    expect(latestRef.current?.transitionId).toBe(2)
+    expect(latestRef.current?.state).toBe('stopped')
+
+    await act(async () => {
+      root.unmount()
+    })
+  })
 })

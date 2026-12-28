@@ -75,6 +75,7 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
     let inFlight = false
     let dirty = false
     let lastAppliedId = -1
+    let lastReconcileFailed = false
     let retryIndex = 0
     let retryTimer: ReturnType<TimerAdapter['setTimeout']> | null = null
 
@@ -85,7 +86,7 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
       }
     }
 
-    const isDegraded = (): boolean => unlisten === null || lastAppliedId < 0
+    const isDegraded = (): boolean => unlisten === null || lastAppliedId < 0 || lastReconcileFailed
 
     const scheduleBoundedRetry = (): void => {
       if (disposed || retryTimer !== null || !isDegraded() || retryIndex >= retryDelays.length) {
@@ -97,7 +98,7 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
         retryTimer = null
         if (disposed) return
         if (!unlisten) attachListener()
-        if (lastAppliedId < 0) void reconcile()
+        if (lastAppliedId < 0 || lastReconcileFailed) void reconcile()
       }, delay)
     }
 
@@ -116,18 +117,23 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
         )
         if (disposed) return
         const parsed = parseBackendLifecycleSnapshot(raw)
-        if (parsed && parsed.transitionId > lastAppliedId) {
-          lastAppliedId = parsed.transitionId
-          setSnapshot(parsed)
-        }
-        if (!isDegraded()) {
-          retryIndex = 0
-          clearRetryTimer()
-        } else if (lastAppliedId < 0) {
+        if (parsed) {
+          lastReconcileFailed = false
+          if (parsed.transitionId > lastAppliedId) {
+            lastAppliedId = parsed.transitionId
+            setSnapshot(parsed)
+          }
+          if (!isDegraded()) {
+            retryIndex = 0
+            clearRetryTimer()
+          }
+        } else {
+          lastReconcileFailed = true
           scheduleBoundedRetry()
         }
       } catch {
-        if (!disposed && lastAppliedId < 0) {
+        if (!disposed) {
+          lastReconcileFailed = true
           scheduleBoundedRetry()
         }
       } finally {

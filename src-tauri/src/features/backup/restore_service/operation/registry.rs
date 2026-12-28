@@ -1,4 +1,4 @@
-use super::super::gate::{restore_gate, RestoreAdmission};
+use super::super::gate::{restore_gate, RestoreAdmission, RestoreGate};
 use super::super::ledger::{
   inspect_control_ledger, ControlLedgerRead, LedgerStage, RestoreOperationRecord,
 };
@@ -183,21 +183,6 @@ fn matching_completed(requested_id: Option<&str>) -> Option<RestoreOperationStat
     .cloned()
 }
 
-#[cfg(test)]
-static STATUS_READ_TEST_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-
-#[cfg(test)]
-pub(super) fn install_status_read_test_hook(hook: Box<dyn FnOnce() + Send>) {
-  *STATUS_READ_TEST_HOOK
-    .lock()
-    .unwrap_or_else(PoisonError::into_inner) = Some(hook);
-}
-
-#[cfg(test)]
-pub(super) fn status_read_semaphore_is_busy() -> bool {
-  status_read_semaphore().try_acquire_owned().is_err()
-}
-
 pub async fn read_restore_status_bounded<F>(
   data_dir: &Path,
   requested_id: Option<&str>,
@@ -207,26 +192,34 @@ pub async fn read_restore_status_bounded<F>(
 where
   F: FnOnce() -> bool,
 {
-  read_restore_status_bounded_until(
+  read_restore_status_on_until(
+    restore_gate(),
+    status_read_semaphore(),
     data_dir,
     requested_id,
     compute_restore_ready,
     fallback_terminal,
     tokio::time::sleep(Duration::from_secs(5)),
+    inspect_control_ledger,
   )
   .await
 }
 
-pub(super) async fn read_restore_status_bounded_until<F, D>(
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_restore_status_on_until<F, D, R>(
+  gate: &RestoreGate,
+  semaphore: Arc<Semaphore>,
   data_dir: &Path,
   requested_id: Option<&str>,
   compute_restore_ready: F,
   fallback_terminal: Option<RestoreOperationWireStatus>,
   deadline: D,
+  read_ledger: R,
 ) -> RestoreStatusRead
 where
   F: FnOnce() -> bool,
   D: std::future::Future<Output = ()>,
+  R: FnOnce(&Path) -> ControlLedgerRead + Send + 'static,
 {
   if requested_id.is_some_and(|id| !valid_restore_operation_id(id)) {
     return RestoreStatusRead::NotFound {
@@ -234,7 +227,7 @@ where
     };
   }
 
-  let active = restore_gate().active_operation();
+  let active = gate.active_operation();
   if let Some(op) = active.as_ref() {
     let status = op.snapshot();
     let matches = requested_id
@@ -261,7 +254,7 @@ where
     }
   }
 
-  let Some(blocking) = restore_gate().try_begin_blocking() else {
+  let Some(blocking) = gate.try_begin_blocking() else {
     if let Some(op) = matching_completed(requested_id) {
       return RestoreStatusRead::Found {
         operation: RestoreOperationWireStatus::from(&op),
@@ -273,7 +266,7 @@ where
     };
   };
 
-  let permit = match status_read_semaphore().try_acquire_owned() {
+  let permit = match semaphore.try_acquire_owned() {
     Ok(permit) => permit,
     Err(_) => {
       drop(blocking);
@@ -288,15 +281,7 @@ where
   let blocking_task = tokio::task::spawn_blocking(move || {
     let _permit = permit;
     let _blocking = blocking;
-    #[cfg(test)]
-    if let Some(hook) = STATUS_READ_TEST_HOOK
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .take()
-    {
-      hook();
-    }
-    let read = inspect_control_ledger(&data_dir_owned);
+    let read = read_ledger(&data_dir_owned);
     (requested_owned, read)
   });
   let read = tokio::select! {
