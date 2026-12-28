@@ -1,16 +1,41 @@
 name: Build and Package
 
 on:
-  push:
-    branches: [main, develop, 'feature/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_verification:
+        description: "Run every verification gate"
+        type: boolean
+        default: false
+      frontend_verification:
+        description: "Frontend: format, lint, typecheck, build:web, unit tests"
+        type: boolean
+        default: false
+      rust_debug_tests:
+        description: "Rust debug: cargo check/fmt/clippy/test (locked)"
+        type: boolean
+        default: false
+      rust_release_tests:
+        description: "Rust release-profile: cargo check/test (--profile release-test, locked)"
+        type: boolean
+        default: false
+      tauri_desktop_build:
+        description: "Tauri desktop build (release, no bundle) + artifact"
+        type: boolean
+        default: false
+      playwright_browser_tests:
+        description: "Playwright browser tests (auto-includes desktop build)"
+        type: boolean
+        default: false
 
-# One in-progress run per ref: a newer push supersedes the older one, so
-# cancelled intermediate runs don't waste Windows runner minutes.
+# One in-progress run per ref: let the active run finish so the exact commit
+# gets complete CI evidence. Manual dispatches use a unique group so independent
+# selections do not cancel or supersede one another (including pending runs).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: false
 
 # Least privilege: the workflow reads the repo and runs fast verification
 # (format, lint, typecheck, unit tests) plus Playwright browser tests. The
@@ -42,8 +67,23 @@ permissions:
   contents: read
 
 jobs:
+  select:
+    name: Validate selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Reject empty manual selection
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.full_verification && !inputs.frontend_verification && !inputs.rust_debug_tests && !inputs.rust_release_tests && !inputs.tauri_desktop_build && !inputs.playwright_browser_tests }}
+        run: |
+          echo "No verification suites selected. Select at least one suite, or use Full verification."
+          exit 1
+      - name: Selection accepted
+        run: echo "Selection accepted."
+
   verify:
     name: Verify (format, lint, typecheck, test, build)
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full_verification || inputs.frontend_verification))) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -90,6 +130,8 @@ jobs:
     name: Rust backend tests (cargo check/test --locked)
     # The primary backend is the Rust crate in src-tauri; its tests are a
     # required gate, not optional. Pinned by rust-toolchain.toml.
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full_verification || inputs.rust_debug_tests))) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -140,6 +182,8 @@ jobs:
     # integration-test binaries link in reasonable CI time. It catches
     # release-only compile errors and tests that rely on debug-only
     # assertions or overflow panics without paying release-link cost.
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full_verification || inputs.rust_release_tests))) }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -181,6 +225,9 @@ jobs:
     name: Build desktop shell for browser tests (Tauri release)
     # Build the frontend + embedded-Rust Tauri shell once and fan the artifact
     # out to parallel Playwright shards so each shard skips Rust compilation.
+    # Runs when explicitly selected, as Playwright prerequisite, or for PR full gate.
+    needs: select
+    if: ${{ !cancelled() && needs.select.result == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full_verification || inputs.tauri_desktop_build || inputs.playwright_browser_tests))) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -247,7 +294,8 @@ jobs:
     # Playwright port with a throwaway data directory, exactly as
     # verify-compiled-e2e.ts stages the shell. Sharding 4 ways cuts wall time
     # ~4x and gives each shard its own clean SQLite DB.
-    needs: build-desktop
+    needs: [select, build-desktop]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.build-desktop.result == 'success' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full_verification || inputs.playwright_browser_tests))) }}
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
