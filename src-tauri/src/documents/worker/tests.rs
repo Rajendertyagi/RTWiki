@@ -429,8 +429,11 @@ async fn try_retire_bounded_reclaim_permit_retains_permit_when_unsettled_and_rec
     vec![WorkerIoThread::StderrDrain(io_handle)],
     Some(permit),
   );
-  let (reaped, reclaimed) =
-    pool.try_retire_bounded_reclaim_permit(retiring, Instant::now() + Duration::from_millis(5));
+  let (reaped, reclaimed) = pool.try_retire_bounded_reclaim_permit(
+    retiring,
+    Instant::now() + Duration::from_millis(5),
+    None,
+  );
   assert!(!reaped, "blocked IO thread must not report settled");
   assert!(
     reclaimed.is_none(),
@@ -461,8 +464,11 @@ async fn try_retire_bounded_reclaim_permit_retains_permit_when_unsettled_and_rec
   // so a retry or checkout recovery can reuse capacity without exceeding `permits`.
   let permit2 = pool.acquire_permit().await.expect("reacquired permit");
   let retiring2 = RetiringWorker::new(None, Vec::new(), Some(permit2));
-  let (reaped2, reclaimed2) =
-    pool.try_retire_bounded_reclaim_permit(retiring2, Instant::now() + Duration::from_millis(20));
+  let (reaped2, reclaimed2) = pool.try_retire_bounded_reclaim_permit(
+    retiring2,
+    Instant::now() + Duration::from_millis(20),
+    None,
+  );
   assert!(reaped2);
   assert!(reclaimed2.is_some());
   drop(reclaimed2);

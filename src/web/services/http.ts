@@ -1,3 +1,4 @@
+import { DOCUMENT_PARSE_TIMEOUT_MS } from '@rtwiki/shared/constants'
 import { isApiErrorCode } from '@rtwiki/shared/contracts/errors'
 
 export interface TimerAdapter {
@@ -12,10 +13,15 @@ const defaultTimerAdapter: TimerAdapter = {
 
 export const READ_TIMEOUT_MS = 10_000
 export const MUTATION_TIMEOUT_MS = 15_000
+/** Covers the backend's 30 s document-parser allowance plus upload & DB commit overhead. */
+export const UPLOAD_TIMEOUT_MS = DOCUMENT_PARSE_TIMEOUT_MS + 15_000
+/** Covers multi-file import/preview parsing plus transaction commit overhead. */
+export const IMPORT_TIMEOUT_MS = DOCUMENT_PARSE_TIMEOUT_MS * 2 + 15_000
+/** Covers SQLite VACUUM INTO backup writes and full-candidate integrity inspections. */
+export const BACKUP_TIMEOUT_MS = 120_000
 export const GET_RETRY_ATTEMPTS = 2
 export const GET_RETRY_DEADLINE_MS = 12_000
-const MAX_ERROR_BODY_BYTES = 16_384
-
+export const MAX_ERROR_BODY_BYTES = 16_384
 const RETRYABLE_STATUSES = new Set([502, 503, 504])
 
 /** Normalized HTTP/transport failure surfaced by `src/web/services/http.ts`. */
@@ -63,8 +69,12 @@ export interface RawHttpResult {
   response: Response
   text: string
   bytes?: Uint8Array
+  /**
+   * Present when HTTP headers were confirmed (`response` received) but reading
+   * the response body timed out or failed. `response.status` is always preserved.
+   */
+  bodyError?: unknown
 }
-
 export interface RawRequestOptions extends RequestOptions {
   asBytes?: boolean
 }
@@ -107,12 +117,8 @@ export function composeAbortSignal(
   const combined = new AbortController()
   const onCallerAbort = () => combined.abort(callerSignal.reason)
   const onTimeoutAbort = () => combined.abort(timeoutSignal.reason)
-  if (callerSignal.aborted) {
-    combined.abort(callerSignal.reason)
-    return { signal: combined.signal, cleanup: () => {} }
-  }
-  if (timeoutSignal.aborted) {
-    combined.abort(timeoutSignal.reason)
+  if (callerSignal.aborted || timeoutSignal.aborted) {
+    combined.abort(callerSignal.aborted ? callerSignal.reason : timeoutSignal.reason)
     return { signal: combined.signal, cleanup: () => {} }
   }
   callerSignal.addEventListener('abort', onCallerAbort, { once: true })
@@ -172,16 +178,14 @@ function errorFromRaw(response: Response, rawText: string, fallbackError?: strin
   let message = fallbackError ? `${fallbackError} (${status})` : `Request failed (${status})`
   if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
     const record = parsed.value as { code?: unknown; error?: unknown; detail?: unknown }
-    if (isApiErrorCode(record.code)) {
-      code = record.code
-    } else if (typeof record.code === 'string' && record.code.length > 0) {
+    if (
+      isApiErrorCode(record.code) ||
+      (typeof record.code === 'string' && record.code.length > 0)
+    ) {
       code = record.code
     }
-    if (typeof record.error === 'string' && record.error.length > 0) {
-      message = record.error
-    } else if (typeof record.detail === 'string' && record.detail.length > 0) {
-      message = record.detail
-    }
+    if (typeof record.error === 'string' && record.error.length > 0) message = record.error
+    else if (typeof record.detail === 'string' && record.detail.length > 0) message = record.detail
   }
   return new ApiError({
     status,
@@ -192,9 +196,51 @@ function errorFromRaw(response: Response, rawText: string, fallbackError?: strin
   })
 }
 
-function defaultTimeoutForMethod(method: string): number {
+function isIdempotentMethod(method: string): boolean {
   const upper = method.toUpperCase()
-  return upper === 'GET' || upper === 'HEAD' ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS
+  return upper === 'GET' || upper === 'HEAD'
+}
+
+function defaultTimeoutForMethod(method: string): number {
+  return isIdempotentMethod(method) ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS
+}
+
+function timeoutError(method: string, status?: number): ApiError {
+  return new ApiError({
+    status,
+    code: 'timeout',
+    message: 'Request timed out',
+    retryable: isIdempotentMethod(method)
+  })
+}
+
+function invalidResponseError(
+  status: number,
+  reason: string,
+  fallbackError?: string,
+  rawBody?: string
+): ApiError {
+  return new ApiError({
+    status,
+    code: 'invalid_response',
+    message: fallbackError ? `${fallbackError} (${reason})` : `Server returned ${reason}`,
+    retryable: false,
+    rawBody
+  })
+}
+
+function parseWithSchema<T>(
+  value: unknown,
+  schema: SafeParseLike<T> | undefined,
+  status: number,
+  fallbackError?: string,
+  rawBody?: string
+): T {
+  if (!schema) return value as T
+  const checked = schema.safeParse(value)
+  if (!checked.success)
+    throw invalidResponseError(status, 'invalid response', fallbackError, rawBody)
+  return checked.data
 }
 
 async function consumeBodyWithTimeout(
@@ -227,10 +273,66 @@ async function consumeBodyWithTimeout(
   })
 }
 
+/** Reads at most `maxBytes` via native `ReadableStream` and cancels the remainder immediately. */
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<string> {
+  if (signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const { text } = await consumeBodyWithTimeout(response, false, signal)
+    return truncateText(text)
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: false })
+  let bytesRead = 0
+  let out = ''
+  const onAbort = () => void reader.cancel().catch(() => {})
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    while (bytesRead < maxBytes) {
+      if (signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      const remaining = maxBytes - bytesRead
+      if (value.byteLength < remaining) {
+        out += decoder.decode(value, { stream: true })
+        bytesRead += value.byteLength
+      } else {
+        out += decoder.decode(
+          value.byteLength === remaining ? value : value.subarray(0, remaining),
+          { stream: true }
+        )
+        bytesRead = maxBytes
+        void reader.cancel().catch(() => {})
+        break
+      }
+    }
+    out += decoder.decode()
+    if (signal.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError')
+    }
+    return out
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    try {
+      reader.releaseLock()
+    } catch {
+      // Lock may already be released after cancel.
+    }
+  }
+}
+
 /**
  * Low-level HTTP primitive keeping a single timeout active across both header
- * arrival and full response-body consumption, clearing the timer only in
- * `finally`. Never throws on non-2xx responses (returns `{ response, text, bytes }`).
+ * arrival and response-body consumption, clearing the timer only in `finally`.
+ *
+ * Once HTTP headers arrive, `response` (and its confirmed `status`) is always
+ * preserved: non-2xx error bodies are read with a bounded `ReadableStream` cap,
+ * and post-header body-read failures are reported on `bodyError` instead of
+ * turning a confirmed response into an ambiguous pre-response `network_error`.
  */
 export async function requestRaw(
   input: string,
@@ -255,13 +357,7 @@ export async function requestRaw(
   }
   const method = (init.method ?? 'GET').toUpperCase()
   const effectiveTimeout = timeoutMs ?? defaultTimeoutForMethod(method)
-  if (effectiveTimeout <= 0) {
-    throw new ApiError({
-      code: 'timeout',
-      message: 'Request timed out',
-      retryable: method === 'GET' || method === 'HEAD'
-    })
-  }
+  if (effectiveTimeout <= 0) throw timeoutError(method)
   const timeoutController = new AbortController()
   let timedOut = false
   const { signal, cleanup } = composeAbortSignal(callerSignal, timeoutController.signal)
@@ -270,39 +366,44 @@ export async function requestRaw(
     timeoutController.abort()
   }, effectiveTimeout)
   try {
-    const response = await fetch(input, { ...init, headers, body, signal })
-    const consumed = await consumeBodyWithTimeout(response, asBytes, signal)
-    if (timedOut) {
+    let response: Response
+    try {
+      response = await fetch(input, { ...init, headers, body, signal })
+    } catch (error) {
+      if (timedOut) throw timeoutError(method)
+      if (error instanceof ApiError || callerSignal?.aborted || isAbortError(error)) throw error
       throw new ApiError({
-        code: 'timeout',
-        message: 'Request timed out',
-        retryable: method === 'GET' || method === 'HEAD'
+        code: 'network_error',
+        message: error instanceof Error ? error.message : 'Network request failed',
+        retryable: isIdempotentMethod(method)
       })
     }
-    return { response, text: consumed.text, bytes: consumed.bytes }
-  } catch (error) {
-    if (timedOut) {
-      throw new ApiError({
-        code: 'timeout',
-        message: 'Request timed out',
-        retryable: method === 'GET' || method === 'HEAD'
-      })
+
+    // Headers are confirmed. Consume body without ever discarding `response.status`.
+    try {
+      let text = ''
+      let bytes: Uint8Array | undefined
+      if (!response.ok && !asBytes) {
+        text = await readBoundedText(response, MAX_ERROR_BODY_BYTES, signal)
+      } else {
+        const consumed = await consumeBodyWithTimeout(response, asBytes, signal)
+        text = consumed.text
+        bytes = consumed.bytes
+      }
+      if (timedOut) {
+        return { response, text, bytes, bodyError: timeoutError(method, response.status) }
+      }
+      return { response, text, bytes }
+    } catch (error) {
+      if (callerSignal?.aborted) throw error
+      const bodyError = timedOut ? timeoutError(method, response.status) : error
+      return { response, text: '', bodyError }
     }
-    if (error instanceof ApiError) throw error
-    if (callerSignal?.aborted || isAbortError(error)) {
-      throw error
-    }
-    throw new ApiError({
-      code: 'network_error',
-      message: error instanceof Error ? error.message : 'Network request failed',
-      retryable: method === 'GET' || method === 'HEAD'
-    })
   } finally {
     timer.clearTimeout(timerId)
     cleanup()
   }
 }
-
 /**
  * JSON HTTP primitive with safe body parsing (JSON -> text -> empty), optional
  * Zod validation (`invalid_response` on mismatch), and bounded idempotent
@@ -342,7 +443,7 @@ export async function requestJson<T>(
       remaining = Math.min(perAttemptTimeout, Math.max(1, budget))
     }
     try {
-      const { response, text } = await requestRaw(input, {
+      const { response, text, bodyError } = await requestRaw(input, {
         ...init,
         method,
         signal: callerSignal,
@@ -350,62 +451,33 @@ export async function requestJson<T>(
         timeoutMs: remaining,
         fallbackError
       })
-      if (!response.ok) {
-        const apiError = errorFromRaw(response, text, fallbackError)
-        if (shouldRetry && apiError.retryable && attempt < attemptCap && nowMs() < deadline) {
-          lastError = apiError
-          continue
-        }
-        throw apiError
+      if (!response.ok) throw errorFromRaw(response, text, fallbackError)
+      if (bodyError !== undefined && response.status !== 204) {
+        throw bodyError instanceof ApiError
+          ? bodyError
+          : invalidResponseError(response.status, 'unreadable response', fallbackError)
       }
       if (response.status === 204 || text.trim().length === 0) {
-        const emptyValue: unknown = undefined
-        if (schema) {
-          const checked = schema.safeParse(emptyValue)
-          if (!checked.success) {
-            throw new ApiError({
-              status: response.status,
-              code: 'invalid_response',
-              message: fallbackError
-                ? `${fallbackError} (invalid response)`
-                : 'Invalid server response',
-              retryable: false
-            })
-          }
-          return checked.data
-        }
-        return emptyValue as T
+        return parseWithSchema<T>(undefined, schema, response.status, fallbackError)
       }
       const parsed = tryParseJson(text)
       if (!parsed.ok) {
-        throw new ApiError({
-          status: response.status,
-          code: 'invalid_response',
-          message: fallbackError ? `${fallbackError} (invalid JSON)` : 'Invalid JSON response',
-          retryable: false,
-          rawBody: truncateText(text)
-        })
+        throw invalidResponseError(
+          response.status,
+          'invalid JSON',
+          fallbackError,
+          truncateText(text)
+        )
       }
-      if (schema) {
-        const checked = schema.safeParse(parsed.value)
-        if (!checked.success) {
-          throw new ApiError({
-            status: response.status,
-            code: 'invalid_response',
-            message: fallbackError
-              ? `${fallbackError} (invalid response)`
-              : 'Invalid server response',
-            retryable: false,
-            rawBody: truncateText(text)
-          })
-        }
-        return checked.data
-      }
-      return parsed.value as T
+      return parseWithSchema<T>(
+        parsed.value,
+        schema,
+        response.status,
+        fallbackError,
+        truncateText(text)
+      )
     } catch (error) {
-      if (callerSignal?.aborted || isAbortError(error)) {
-        throw error
-      }
+      if (callerSignal?.aborted || isAbortError(error)) throw error
       const isRetryableError =
         error instanceof ApiError && error.retryable && attempt < attemptCap && nowMs() < deadline
       if (shouldRetry && isRetryableError) {
@@ -424,7 +496,7 @@ export async function requestJson<T>(
       })
 }
 
-/** Multipart/FormData HTTP primitive (never retried). */
+/** Multipart/FormData HTTP primitive (never retried; uses upload-sized deadline by default). */
 export async function requestForm<T>(
   input: string,
   form: FormData,
@@ -433,6 +505,7 @@ export async function requestForm<T>(
   return requestJson<T>(input, {
     ...options,
     method: options.method ?? 'POST',
+    timeoutMs: options.timeoutMs ?? UPLOAD_TIMEOUT_MS,
     body: form,
     retry: false,
     maxAttempts: 1

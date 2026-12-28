@@ -4,16 +4,20 @@ import {
   MAX_BATCH_RESTORE_PAGES
 } from '@rtwiki/shared/constants'
 import type { CreatePageRequest, Page, UpdatePageRequest } from '@rtwiki/shared/contracts/pages'
-import { PageSchema } from '@rtwiki/shared/schemas/pages'
-import { z } from 'zod'
+import {
+  type ConvertPageResult,
+  ConvertPageResultSchema,
+  type MoveReconciliation,
+  MoveReconciliationSchema,
+  PageEnvelopeSchema,
+  type PagesResult,
+  PagesResultSchema
+} from '@rtwiki/shared/schemas/pages'
 import { ApiError, requestJson } from './http.js'
 
 const API_BASE = '/api'
 
-const PagesResultSchema = z.object({
-  pages: z.array(PageSchema),
-  total: z.number()
-})
+export type { ConvertPageResult, MoveReconciliation, PagesResult }
 
 /**
  * The page version this client last observed, per page, and the pages whose
@@ -79,11 +83,6 @@ function errorMessage(err: ApiError, requestFallback: string, conflictFallback: 
   // ApiError falls back to `requestFallback (status)` when the server sent no message.
   const synthetic = `${requestFallback} (${err.status})`
   return err.message && err.message !== synthetic ? err.message : conflictFallback
-}
-
-export interface PagesResult {
-  pages: Page[]
-  total: number
 }
 
 /**
@@ -153,7 +152,7 @@ export async function listPages(
   const url = `${API_BASE}/pages${qs ? `?${qs}` : ''}`
   const result = await requestJson<PagesResult>(url, {
     signal,
-    schema: PagesResultSchema as z.ZodType<PagesResult>,
+    schema: PagesResultSchema,
     fallbackError: 'Failed to list pages'
   })
   for (const page of result.pages) {
@@ -167,6 +166,7 @@ export async function createPage(request: CreatePageRequest, signal?: AbortSigna
     method: 'POST',
     json: request,
     signal,
+    schema: PageEnvelopeSchema,
     fallbackError: 'Failed to create page'
   })
   observePage(data.page)
@@ -176,15 +176,6 @@ export async function createPage(request: CreatePageRequest, signal?: AbortSigna
 export interface MovePageRequest {
   newParentId: string | null
   newPosition: number
-}
-
-export interface MoveReconciliation {
-  /** The authoritative moved-page snapshot under the server's `page` key. */
-  page: Page
-  originParentId: string | null
-  originSiblings: Array<{ id: string; position: number }>
-  destinationParentId: string | null
-  destinationSiblings: Array<{ id: string; position: number }>
 }
 
 export async function movePage(
@@ -198,6 +189,7 @@ export async function movePage(
       method: 'POST',
       json: request,
       signal,
+      schema: MoveReconciliationSchema,
       fallbackError: 'Failed to move page'
     }
   )
@@ -252,6 +244,7 @@ export async function updatePage(
       method: 'PATCH',
       json: { ...request, version },
       signal,
+      schema: PageEnvelopeSchema,
       fallbackError: 'Failed to update page'
     })
     observePage(data.page)
@@ -267,13 +260,6 @@ export async function updatePage(
     }
     throw err
   }
-}
-
-/** Result of a successful type conversion, including a lossy-conversion warning. */
-export interface ConvertPageResult {
-  page: Page
-  warning?: string
-  conversion: { from: string; to: string; lossy: boolean }
 }
 
 /**
@@ -294,6 +280,7 @@ export async function convertPage(
         method: 'POST',
         json: { targetType, expectedVersion },
         signal,
+        schema: ConvertPageResultSchema,
         fallbackError: 'Failed to convert page'
       }
     )
@@ -318,6 +305,7 @@ export async function duplicatePage(id: string, signal?: AbortSignal): Promise<P
     {
       method: 'POST',
       signal,
+      schema: PageEnvelopeSchema,
       fallbackError: 'Failed to duplicate page'
     }
   )

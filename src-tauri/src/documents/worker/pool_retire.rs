@@ -225,7 +225,7 @@ impl AdmissionState {
     state.tx.send_replace(now);
     Some(InFlight {
       permit: Some(permit),
-      admission: Arc::clone(&self.inner),
+      admission: Some(Arc::clone(&self.inner)),
     })
   }
 }
@@ -235,7 +235,7 @@ impl AdmissionState {
 /// transferred to [`RetiringState`] (`GC-H2`, `F4`).
 pub(super) struct InFlight {
   permit: Option<OwnedSemaphorePermit>,
-  admission: Arc<Mutex<PoolAdmission>>,
+  admission: Option<Arc<Mutex<PoolAdmission>>>,
 }
 
 impl InFlight {
@@ -246,17 +246,25 @@ impl InFlight {
   pub(super) fn restore_permit(&mut self, permit: Option<OwnedSemaphorePermit>) {
     self.permit = permit;
   }
+
+  /// Decrements `in_flight` accounting idempotently before a permit is handed
+  /// off to the background reaper so a newly admitted parse can never overlap
+  /// with stale accounting from the retiring parse.
+  pub(super) fn release_accounting(&mut self) {
+    if let Some(admission) = self.admission.take() {
+      let mut state = admission
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+      state.in_flight = state.in_flight.saturating_sub(1);
+      let now = state.in_flight;
+      state.tx.send_replace(now);
+    }
+  }
 }
 
 impl Drop for InFlight {
   fn drop(&mut self) {
-    let mut state = self
-      .admission
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.in_flight = state.in_flight.saturating_sub(1);
-    let now = state.in_flight;
-    state.tx.send_replace(now);
+    self.release_accounting();
   }
 }
 
@@ -345,6 +353,7 @@ impl ParserWorkerPool {
     &self,
     mut retiring: RetiringWorker,
     deadline_at: Instant,
+    mut in_flight: Option<&mut InFlight>,
   ) -> (bool, Option<OwnedSemaphorePermit>) {
     retiring.kill_nonblocking();
     loop {
@@ -353,6 +362,9 @@ impl ParserWorkerPool {
         Err(still_pending) => {
           let remaining = deadline_at.saturating_duration_since(Instant::now());
           if remaining.is_zero() {
+            if let Some(guard) = in_flight.take() {
+              guard.release_accounting();
+            }
             self.enqueue_retiring(vec![still_pending]);
             return (false, None);
           }
@@ -361,12 +373,6 @@ impl ParserWorkerPool {
         }
       }
     }
-  }
-
-  pub(super) fn try_retire_bounded(&self, retiring: RetiringWorker, deadline_at: Instant) -> bool {
-    self
-      .try_retire_bounded_reclaim_permit(retiring, deadline_at)
-      .0
   }
 
   /// Moves unsettled workers into the pool's shared retirement queue and wakes

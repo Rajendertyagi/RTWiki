@@ -4,7 +4,7 @@ import type {
   ImportItemFields,
   ImportPreview
 } from '@rtwiki/shared/schemas/import.js'
-import { requestForm, requestJson, requestRaw } from './http.js'
+import { IMPORT_TIMEOUT_MS, requestForm, requestJson, requestRaw } from './http.js'
 
 const API_BASE = '/api'
 
@@ -86,6 +86,7 @@ export async function importFile(file: File, opts?: ImportRequestOptions): Promi
   form.append('source', JSON.stringify({ kind: 'file' }))
 
   return requestForm<ImportResult>(`${API_BASE}/import`, form, {
+    timeoutMs: IMPORT_TIMEOUT_MS,
     fallbackError: 'Failed to import file'
   })
 }
@@ -109,6 +110,7 @@ export async function previewImport(
   form.append('source', JSON.stringify({ kind: 'file' }))
 
   return requestForm<ImportPreview>(`${API_BASE}/import/preview`, form, {
+    timeoutMs: IMPORT_TIMEOUT_MS,
     fallbackError: 'Failed to preview import'
   })
 }
@@ -139,6 +141,7 @@ export async function confirmImport(
 ): Promise<ImportConfirmResult> {
   return requestJson<ImportConfirmResult>(`${API_BASE}/import/confirm`, {
     method: 'POST',
+    timeoutMs: IMPORT_TIMEOUT_MS,
     json: {
       previewId,
       ...(opts?.parentId !== undefined ? { parentId: opts.parentId } : {}),

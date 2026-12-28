@@ -4,7 +4,7 @@ import {
   type BackupValidationReason
 } from '@rtwiki/shared/constants'
 import { z } from 'zod'
-import { requestJson, requestRaw } from './http.js'
+import { BACKUP_TIMEOUT_MS, requestJson, requestRaw } from './http.js'
 
 /** Why a backup could not be written. Mirrors `BackupFailure` on the server. */
 export type BackupFailure =
@@ -128,7 +128,8 @@ export async function runBackup(slot: BackupSlot): Promise<BackupFailure | null>
   try {
     const { response, text } = await requestRaw('/api/backup/run', {
       method: 'POST',
-      json: { slot }
+      json: { slot },
+      timeoutMs: BACKUP_TIMEOUT_MS
     })
     if (response.ok) return null
     try {
@@ -146,7 +147,8 @@ export async function runBackup(slot: BackupSlot): Promise<BackupFailure | null>
 export async function inspectBackup(filename: string): Promise<BackupInspection | null> {
   try {
     return await requestJson<BackupInspection>(
-      `/api/backup/inspect?file=${encodeURIComponent(filename)}`
+      `/api/backup/inspect?file=${encodeURIComponent(filename)}`,
+      { timeoutMs: BACKUP_TIMEOUT_MS, retry: false }
     )
   } catch {
     return null

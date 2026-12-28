@@ -6,10 +6,8 @@ import {
   MAX_PAGE_TITLE_LENGTH,
   MAX_TEXT_SOURCE_CHARS
 } from '../constants/index.js'
-import type { PageType } from '../contracts/pages.js'
 import { NoteColorSchema, NoteIconSchema } from './note-identity.js'
 import { VISUAL_PAGE_DIAGRAM_LANGUAGES } from './visual-page-content.js'
-
 /**
  * The canonical page types, defined once. `CreatePageSchema`, the import preview
  * descriptor and the conversion endpoint all derive from this tuple, so a new
@@ -21,16 +19,26 @@ import { VISUAL_PAGE_DIAGRAM_LANGUAGES } from './visual-page-content.js'
  */
 export const PAGE_TYPES = ['rich', 'html', 'diagram', 'markdown', 'code', 'file', 'render'] as const
 
+export const PageTypeSchema = z.enum(PAGE_TYPES)
+
+/**
+ * The page types RTWiki writes.
+ *
+ * `mindmap` is not a separate page type; Mermaid's `mindmap` is offered as a
+ * template inside `diagram`. See docs/adr/ADR-019-one-mermaid-page-and-block.md.
+ */
+export type PageType = z.infer<typeof PageTypeSchema>
+
 /** Runtime guard for the shared page-type union, derived from {@link PAGE_TYPES}. */
 export function isPageType(value: unknown): value is PageType {
   return typeof value === 'string' && (PAGE_TYPES as readonly string[]).includes(value)
 }
 
-export const PageTypeSchema = z.enum(PAGE_TYPES)
-
 /**
- * Additive runtime schema for a returned `Page` record. Coerces optional
- * identity/flag fields so older payloads never crash the workspace.
+ * Canonical runtime schema for a returned `Page` record. Coerces additive
+ * identity/flag fields so older payloads never crash the workspace, preserves
+ * optional list-endpoint `backlinkCount`, and validates `version` as a
+ * positive integer.
  */
 export const PageSchema = z.object({
   id: z.string().min(1),
@@ -42,12 +50,48 @@ export const PageSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
-  version: z.number(),
+  version: z.number().int().min(1),
   icon: NoteIconSchema.nullable().catch(null),
   color: NoteColorSchema.nullable().catch(null),
   isTemplate: z.boolean().catch(false),
-  isSnippet: z.boolean().catch(false)
+  isSnippet: z.boolean().catch(false),
+  backlinkCount: z.number().int().min(0).optional()
 })
+
+export type Page = z.infer<typeof PageSchema>
+
+export const PageEnvelopeSchema = z.object({
+  page: PageSchema
+})
+
+export const PagesResultSchema = z.object({
+  pages: z.array(PageSchema),
+  total: z.number().int().min(0)
+})
+
+export type PagesResult = z.infer<typeof PagesResultSchema>
+
+export const MoveReconciliationSchema = z.object({
+  page: PageSchema,
+  originParentId: z.string().nullable(),
+  originSiblings: z.array(z.object({ id: z.string(), position: z.number() })),
+  destinationParentId: z.string().nullable(),
+  destinationSiblings: z.array(z.object({ id: z.string(), position: z.number() }))
+})
+
+export type MoveReconciliation = z.infer<typeof MoveReconciliationSchema>
+
+export const ConvertPageResultSchema = z.object({
+  page: PageSchema,
+  warning: z.string().optional(),
+  conversion: z.object({
+    from: z.string(),
+    to: z.string(),
+    lossy: z.boolean()
+  })
+})
+
+export type ConvertPageResult = z.infer<typeof ConvertPageResultSchema>
 
 export const CreatePageSchema = z.object({
   title: z.string().min(1).max(MAX_PAGE_TITLE_LENGTH),

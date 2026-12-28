@@ -1,43 +1,7 @@
 import type { NoteColor, NoteIcon } from '../schemas/note-identity.js'
+import type { Page, PageType } from '../schemas/pages.js'
 
-/**
- * The page types RTWiki writes.
- *
- * `mindmap` is not a separate page type; Mermaid's `mindmap` is offered as a
- * template inside `diagram`. See docs/adr/ADR-019-one-mermaid-page-and-block.md.
- */
-export type PageType = 'rich' | 'html' | 'diagram' | 'markdown' | 'code' | 'file' | 'render'
-
-export interface Page {
-  id: string
-  title: string
-  content: string
-  pageType: PageType
-  /** Parent page id; `null` for root pages. */
-  parentId: string | null
-  /** Zero-based position among living siblings. */
-  position: number
-  createdAt: string
-  updatedAt: string
-  deletedAt: string | null
-  version: number
-  /** Per-page identity icon; `null` means "use the page-type default". */
-  icon: NoteIcon | null
-  /** Per-page identity colour (a Mantine token); `null` means "use the page-type default". */
-  color: NoteColor | null
-  /** True when this page is a user-defined template new pages can be created from. */
-  isTemplate: boolean
-  /** True when this page is a reusable snippet fragment. */
-  isSnippet: boolean
-  /**
-   * Number of living pages linking to this page (incoming `page_links`
-   * rows), populated only by the page-list endpoints from one aggregate
-   * query per list window (plan Phase 15). Absent on single-page DTOs
-   * (create/get/update); treat absent as 0.
-   */
-  backlinkCount?: number
-}
-
+export type { Page, PageType }
 export interface CreatePageRequest {
   title: string
   pageType?: PageType

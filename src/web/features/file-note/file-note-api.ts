@@ -2,7 +2,7 @@ import type { Page } from '@rtwiki/shared/contracts/pages'
 import { attachmentIdFromUrl } from '@rtwiki/shared/schemas/file-content'
 import { PageSchema } from '@rtwiki/shared/schemas/pages'
 import { UI_TEXT } from '../../config/index.js'
-import { requestRaw } from '../../services/http.js'
+import { requestRaw, UPLOAD_TIMEOUT_MS } from '../../services/http.js'
 import { observeServerPage } from '../../services/pages-api.js'
 
 /**
@@ -13,8 +13,8 @@ import { observeServerPage } from '../../services/pages-api.js'
 
 /** Fetches the stored bytes of a File Note's attachment as a Uint8Array. */
 export async function fetchAttachmentBytes(url: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const { response, bytes } = await requestRaw(url, { signal, asBytes: true })
-  if (!response.ok) {
+  const { response, bytes, bodyError } = await requestRaw(url, { signal, asBytes: true })
+  if (!response.ok || bodyError !== undefined) {
     throw new Error(`The file could not be loaded (${response.status}).`)
   }
   return bytes ?? new Uint8Array()
@@ -30,11 +30,12 @@ export async function fetchAttachmentBytes(url: string, signal?: AbortSignal): P
 export async function fetchAttachmentText(url: string, signal?: AbortSignal): Promise<string> {
   const id = attachmentIdFromUrl(url)
   if (id === null) throw new Error('This Document does not reference a valid attachment.')
-  const { response, text: rawText } = await requestRaw(
-    `/api/attachments/${encodeURIComponent(id)}/text`,
-    { signal }
-  )
-  if (!response.ok) {
+  const {
+    response,
+    text: rawText,
+    bodyError
+  } = await requestRaw(`/api/attachments/${encodeURIComponent(id)}/text`, { signal })
+  if (!response.ok || bodyError !== undefined) {
     throw new Error(`The file's text could not be loaded (${response.status}).`)
   }
   let payload: unknown = null
@@ -125,10 +126,16 @@ export async function replaceFileNoteRevision(
 
   let response: Response
   let text: string
+  let bodyError: unknown
   try {
-    const raw = await requestRaw('/api/import/file-note-revision', { method: 'POST', body })
+    const raw = await requestRaw('/api/import/file-note-revision', {
+      method: 'POST',
+      body,
+      timeoutMs: UPLOAD_TIMEOUT_MS
+    })
     response = raw.response
     text = raw.text
+    bodyError = raw.bodyError
   } catch {
     throw new Error(UI_TEXT.fileNoteUploadFailed)
   }
@@ -151,6 +158,7 @@ export async function replaceFileNoteRevision(
     throw new Error(message)
   }
 
+  if (bodyError !== undefined) throw new Error(UI_TEXT.fileNoteRevisionFailed)
   const result = readRevisionResult(payload)
   if (result === null) throw new Error(UI_TEXT.fileNoteRevisionFailed)
   // The server already committed this page; re-baseline the client's version so

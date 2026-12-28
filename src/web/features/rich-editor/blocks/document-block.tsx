@@ -2,7 +2,7 @@ import { createReactBlockSpec } from '@blocknote/react'
 import { Button, Group, Loader, Modal, Stack, Text, Textarea } from '@mantine/core'
 import { attachmentIdFromUrl } from '@rtwiki/shared/schemas/file-content'
 import { IconDownload, IconEye, IconFileText } from '@tabler/icons-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ACCEPTED_DOCUMENT_EXTENSIONS,
   ACCEPTED_DOCUMENT_MIME_TYPES
@@ -95,8 +95,28 @@ export const createReactDocumentSpec = () =>
           'idle' | 'loading' | 'ready' | 'empty' | 'error'
         >('idle')
         const [textOpen, setTextOpen] = useState(false)
+        const fetchControllerRef = useRef<AbortController | null>(null)
+        const mountedRef = useRef(true)
 
         const attachmentId = attachmentIdFromUrl(url)
+
+        useEffect(() => {
+          mountedRef.current = true
+          return () => {
+            mountedRef.current = false
+            fetchControllerRef.current?.abort()
+            fetchControllerRef.current = null
+          }
+        }, [])
+
+        const closeText = useCallback(() => {
+          setTextOpen(false)
+          if (fetchControllerRef.current) {
+            fetchControllerRef.current.abort()
+            fetchControllerRef.current = null
+            setTextState((prev) => (prev === 'loading' ? 'idle' : prev))
+          }
+        }, [])
 
         // The text is fetched when the user asks for it, not on mount: a note can
         // hold many attachments and none of them should cost a request until
@@ -104,9 +124,16 @@ export const createReactDocumentSpec = () =>
         const openText = useCallback(() => {
           setTextOpen(true)
           if (textState !== 'idle' || !attachmentId) return
+          fetchControllerRef.current?.abort()
+          const controller = new AbortController()
+          fetchControllerRef.current = controller
           setTextState('loading')
-          void fetchAttachmentText(url)
+          void fetchAttachmentText(url, controller.signal)
             .then((value) => {
+              if (!mountedRef.current || controller.signal.aborted) return
+              if (fetchControllerRef.current === controller) {
+                fetchControllerRef.current = null
+              }
               // A document with no extractable text — a scanned PDF, or a file the
               // parser could read but found empty — must say so. An empty box
               // would read as a bug rather than as an answer.
@@ -114,6 +141,10 @@ export const createReactDocumentSpec = () =>
               setTextState(value.trim().length > 0 ? 'ready' : 'empty')
             })
             .catch(() => {
+              if (!mountedRef.current || controller.signal.aborted) return
+              if (fetchControllerRef.current === controller) {
+                fetchControllerRef.current = null
+              }
               setTextState('error')
             })
         }, [attachmentId, textState, url])
@@ -187,7 +218,7 @@ export const createReactDocumentSpec = () =>
             </Group>
             <Modal
               opened={textOpen}
-              onClose={() => setTextOpen(false)}
+              onClose={closeText}
               title={storedName || UI_TEXT.documentUnnamedLabel}
               size="lg"
               centered

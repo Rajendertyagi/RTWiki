@@ -245,8 +245,8 @@ export async function startRestore(
 }
 
 const RestoreUnavailableBodySchema = z.object({
-  detail: z.string().optional(),
-  error: z.string().optional()
+  detail: z.string().optional().catch(undefined),
+  error: z.string().optional().catch(undefined)
 })
 
 export async function fetchRestoreStatus(

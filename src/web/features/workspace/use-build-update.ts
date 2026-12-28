@@ -1,5 +1,6 @@
 import { BUILD_UPDATE_CHECK_INTERVAL_MS } from '@rtwiki/shared/constants'
 import { useEffect, useState } from 'react'
+import { requestRaw } from '../../services/http.js'
 import { isNewerBuild, loadedIndexAsset } from './build-update.js'
 
 /**
@@ -15,16 +16,25 @@ export function useBuildUpdate(): boolean {
   useEffect(() => {
     const loaded = loadedIndexAsset(document)
     if (loaded === null) return
-    let cancelled = false
+    let activeController: AbortController | null = null
 
     const check = async (): Promise<void> => {
+      activeController?.abort()
+      const controller = new AbortController()
+      activeController = controller
       try {
-        const response = await fetch('/', { cache: 'no-store' })
-        if (!response.ok) return
-        const html = await response.text()
-        if (!cancelled && isNewerBuild(loaded, html)) setUpdateAvailable(true)
+        const { response, text, bodyError } = await requestRaw('/', {
+          cache: 'no-store',
+          signal: controller.signal
+        })
+        if (controller.signal.aborted || !response.ok || bodyError !== undefined) return
+        if (isNewerBuild(loaded, text)) setUpdateAvailable(true)
       } catch {
-        // Offline or server restarting: try again on the next check.
+        // Offline, aborted, or server restarting: try again on the next check.
+      } finally {
+        if (activeController === controller) {
+          activeController = null
+        }
       }
     }
 
@@ -38,7 +48,8 @@ export function useBuildUpdate(): boolean {
     const timer = window.setInterval(onVisible, BUILD_UPDATE_CHECK_INTERVAL_MS)
 
     return () => {
-      cancelled = true
+      activeController?.abort()
+      activeController = null
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
       window.removeEventListener('pageshow', onVisible)

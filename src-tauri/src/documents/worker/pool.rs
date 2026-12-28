@@ -1,11 +1,4 @@
-//! Parent side: the bounded worker pool and its process lifecycle.
-//!
-//! Workers are persistent: a parse checks one out of the idle list (spawning
-//! one on demand when none is idle), writes one framed request and reads one
-//! framed response on owned helper threads within one absolute deadline, then
-//! returns the worker to the idle list. One persistent, event-driven reaper
-//! thread is spawned before parser admission opens and owns retirement across
-//! normal operation and shutdown (`F4`).
+//! Parent side: bounded persistent worker pool with event-driven reaper (`F4`).
 
 use crate::documents::trait_api::{
   DocumentFormat, DocumentParseError, ExtractedDocument, ExtractionWants, ParseLimits,
@@ -333,11 +326,14 @@ impl ParserWorkerPool {
           };
         }
         ServeOutcome::Timeout => {
-          // Hard deadline: kill and poll within bounded exit grace; if not yet
-          // settled, retain child, helper I/O threads, and semaphore permit in
-          // the persistent reaper (`F4`). Replacements spawn on demand only.
+          // Hard deadline: kill/poll within exit grace; retain unsettled worker in reaper (`F4`).
           let retiring = active.into_retiring(true);
-          let reaped = self.try_retire_bounded(retiring, Instant::now() + EXIT_GRACE);
+          let (reaped, reclaimed) = self.try_retire_bounded_reclaim_permit(
+            retiring,
+            Instant::now() + EXIT_GRACE,
+            Some(&mut in_flight),
+          );
+          in_flight.restore_permit(reclaimed);
           return WorkerReport {
             result: Err(DocumentParseError::WorkerTimeout),
             pid,
@@ -349,30 +345,23 @@ impl ParserWorkerPool {
         ServeOutcome::Broken { message } => {
           let retiring = active.into_retiring(true);
           let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
-          let (reaped, reclaimed_permit) =
-            self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
-          // Recheck absolute deadline after retirement before retrying (`F4`).
+          let (reaped, reclaimed) =
+            self.try_retire_bounded_reclaim_permit(retiring, retire_deadline, Some(&mut in_flight));
+          in_flight.restore_permit(reclaimed);
           if attempt < 2 && reaped && Instant::now() < deadline_at && !self.is_closed() {
-            in_flight.restore_permit(reclaimed_permit);
             continue;
           }
-          // If `!reaped`, `RetiringState` retains the worker's capacity permit
-          // until settlement; never spawn an over-capacity retry replacement.
-          drop(reclaimed_permit);
-          if Instant::now() >= deadline_at {
-            return WorkerReport {
-              result: Err(DocumentParseError::WorkerTimeout),
-              pid,
-              reaped,
-              timed_out: true,
-              elapsed: started.elapsed(),
-            };
-          }
+          let timed_out = Instant::now() >= deadline_at;
+          let err = if timed_out {
+            DocumentParseError::WorkerTimeout
+          } else {
+            DocumentParseError::WorkerFailed(message)
+          };
           return WorkerReport {
-            result: Err(DocumentParseError::WorkerFailed(message)),
+            result: Err(err),
             pid,
             reaped,
-            timed_out: false,
+            timed_out,
             elapsed: started.elapsed(),
           };
         }
@@ -416,37 +405,47 @@ impl ParserWorkerPool {
                 vec![WorkerIoThread::StderrDrain(handle)],
                 in_flight.take_permit(),
               );
-              let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
-              let (reaped, reclaimed_permit) =
-                self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
-              if reaped {
-                in_flight.restore_permit(reclaimed_permit);
-              } else if Instant::now() >= deadline_at {
-                return Err(CheckoutError::Timeout);
-              } else {
-                return Err(CheckoutError::Failed(
-                  "idle parser worker stderr drain failed to settle".to_string(),
-                ));
-              }
+              self.retire_idle_for_checkout(
+                retiring,
+                in_flight,
+                deadline_at,
+                "idle parser worker stderr drain failed to settle",
+              )?;
             }
           }
         }
         Err(_) => {
           let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
-          let retire_deadline = deadline_at.min(Instant::now() + EXIT_GRACE);
-          let (reaped, reclaimed_permit) =
-            self.try_retire_bounded_reclaim_permit(retiring, retire_deadline);
-          if reaped {
-            in_flight.restore_permit(reclaimed_permit);
-          } else if Instant::now() >= deadline_at {
-            return Err(CheckoutError::Timeout);
-          } else {
-            return Err(CheckoutError::Failed(
-              "idle parser worker failed to retire".to_string(),
-            ));
-          }
+          self.retire_idle_for_checkout(
+            retiring,
+            in_flight,
+            deadline_at,
+            "idle parser worker failed to retire",
+          )?;
         }
       }
+    }
+  }
+
+  fn retire_idle_for_checkout(
+    &self,
+    retiring: RetiringWorker,
+    in_flight: &mut InFlight,
+    deadline_at: Instant,
+    err_msg: &str,
+  ) -> Result<(), CheckoutError> {
+    let (reaped, reclaimed) = self.try_retire_bounded_reclaim_permit(
+      retiring,
+      deadline_at.min(Instant::now() + EXIT_GRACE),
+      Some(in_flight),
+    );
+    if reaped {
+      in_flight.restore_permit(reclaimed);
+      Ok(())
+    } else if Instant::now() >= deadline_at {
+      Err(CheckoutError::Timeout)
+    } else {
+      Err(CheckoutError::Failed(err_msg.to_string()))
     }
   }
 
@@ -460,6 +459,7 @@ impl ParserWorkerPool {
       }
     }
     let retiring = worker.into_retiring(Vec::new(), in_flight.take_permit(), true);
+    in_flight.release_accounting();
     self.enqueue_retiring(vec![retiring]);
   }
 

@@ -1,3 +1,5 @@
+import { requestRaw } from '../../../services/http.js'
+
 /**
  * Spell checking for the Rich editor, backed by a vendored Hunspell dictionary.
  *
@@ -174,11 +176,13 @@ let pendingLoad: Promise<SpellChecker | null> | null = null
 export function loadSpellChecker(
   personal: readonly string[],
   loadNspell: NSpellFactory,
-  fetchText: (url: string, signal?: AbortSignal) => Promise<string> = (url, signal) =>
-    fetch(url, { signal }).then((res) => {
-      if (!res.ok) throw new Error(`Failed to load ${url}: ${res.status}`)
-      return res.text()
-    })
+  fetchText: (url: string, signal?: AbortSignal) => Promise<string> = async (url, signal) => {
+    const { response, text, bodyError } = await requestRaw(url, { signal })
+    if (!response.ok || bodyError !== undefined) {
+      throw new Error(`Failed to load ${url}: ${response.status}`)
+    }
+    return text
+  }
 ): Promise<SpellChecker | null> {
   pendingLoad ??= (async () => {
     try {

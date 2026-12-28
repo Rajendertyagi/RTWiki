@@ -1,5 +1,5 @@
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
-import { requestRaw } from '../../../services/http.js'
+import { requestRaw, UPLOAD_TIMEOUT_MS } from '../../../services/http.js'
 
 /**
  * The per-kind wording for one attachment upload.
@@ -48,10 +48,16 @@ export async function postAttachment(
 
   let response: Response
   let text: string
+  let bodyError: unknown
   try {
-    const raw = await requestRaw('/api/attachments', { method: 'POST', body })
+    const raw = await requestRaw('/api/attachments', {
+      method: 'POST',
+      body,
+      timeoutMs: UPLOAD_TIMEOUT_MS
+    })
     response = raw.response
     text = raw.text
+    bodyError = raw.bodyError
   } catch {
     // A network-level failure says nothing about the file, so it gets the same
     // plain message as a rejection rather than a technical one.
@@ -75,7 +81,7 @@ export async function postAttachment(
     throw new Error(messages.messageForStatus(response.status, code))
   }
 
-  if (!readAttachmentUrl(payload)) throw new Error(messages.failed)
+  if (bodyError !== undefined || !readAttachmentUrl(payload)) throw new Error(messages.failed)
   return payload
 }
 
