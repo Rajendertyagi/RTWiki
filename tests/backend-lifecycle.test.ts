@@ -723,12 +723,15 @@ describe('BackendLifecycleOverlay quit', () => {
   let createRoot: typeof import('react-dom/client').createRoot
   const act = React.act
   const globals = globalThis as unknown as Record<string, unknown>
-  const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
-  const realRaf = globalThis.requestAnimationFrame
-  const realCancelRaf = globalThis.cancelAnimationFrame
+  let realActEnv: unknown
+  let realRaf: typeof globalThis.requestAnimationFrame
+  let realCancelRaf: typeof globalThis.cancelAnimationFrame
 
   beforeAll(async () => {
     dom = sharedDom()
+    realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+    realRaf = globalThis.requestAnimationFrame
+    realCancelRaf = globalThis.cancelAnimationFrame
     globals.IS_REACT_ACT_ENVIRONMENT = true
     globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) =>
       setTimeout(() => cb(Date.now()), 0) as unknown as number) as typeof requestAnimationFrame

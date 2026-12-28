@@ -415,7 +415,6 @@ pub(crate) fn handle_window_close_requested(
 /// non-blocking error dialog, and lets the persistent exit executor settle all
 /// owned resources and await dialog dismissal before calling `app.exit(1)`
 /// (`F1`). Never calls `blocking_show()`, `std::process::exit()`, or `park()`.
-
 pub(crate) fn request_fatal_exit_with_cause(
   app: &AppHandle,
   cause: LifecycleCause,
