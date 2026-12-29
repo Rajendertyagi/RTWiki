@@ -129,13 +129,11 @@ async function pickBranchSort(page: Page, label: string): Promise<void> {
   const target = page.getByTestId('tree-sort-children')
   const option = page.getByRole('menuitem', { name: label })
   await expect(async () => {
-    // Mantine Menu.Sub opens on hover after openDelay (80ms). Hover can be
-    // missed in full-suite CI; ArrowRight is the deterministic keyboard open
-    // for a focused Sub.Item. Retry until the submenu item is mounted.
+    // Mantine Menu.Sub opens on hover after openDelay (80ms). In full-suite
+    // CI hover can be missed; click is a stronger open gesture for a Sub.Item.
     await target.hover()
     if ((await option.count()) === 0) {
-      await target.focus()
-      await page.keyboard.press('ArrowRight')
+      await target.click()
     }
     await expect(option).toBeAttached({ timeout: 2_000 })
   }).toPass({ timeout: 10_000 })
