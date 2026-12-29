@@ -1,12 +1,12 @@
-import { RENDER_COMPILER_WORKER_PATH, RENDER_MAX_CODE_BYTES } from '@rtwiki/shared/constants'
+import { RENDER_COMPILER_WORKER_PATH } from '@rtwiki/shared/constants'
 import type { RenderLanguage, RenderMode } from '@rtwiki/shared/schemas/render-content'
-import type { CompileFailure, CompileResult } from './compiler-core.js'
+import { type CompileResult, renderSourceSizeFailure } from './compiler-validation.js'
 
 export type {
   CompileFailure,
   CompileResult,
   CompileSuccess
-} from './compiler-core.js'
+} from './compiler-validation.js'
 
 /**
  * JSX compilation for Render Notes.
@@ -98,8 +98,8 @@ function resetWorker(): void {
   }
 }
 
-function canUseCompilerWorker(): boolean {
-  return typeof window !== 'undefined' && typeof Worker !== 'undefined'
+function isBrowserEnvironment(): boolean {
+  return typeof window !== 'undefined'
 }
 
 function isWorkerInfraFailure(result: CompileResult): boolean {
@@ -182,12 +182,15 @@ export async function compileRenderSource(
 ): Promise<CompileResult> {
   // Pre-flight the size so an oversized source is never posted to the worker;
   // the pipeline repeats the same guard for its own callers.
-  const tooLarge: CompileFailure | null =
-    source.length > RENDER_MAX_CODE_BYTES
-      ? { ok: false, error: 'The Render source is too large to compile.' }
-      : null
+  const tooLarge = renderSourceSizeFailure(source)
   if (tooLarge !== null) return tooLarge
-  if (canUseCompilerWorker()) {
+  if (isBrowserEnvironment()) {
+    if (typeof Worker === 'undefined') {
+      return {
+        ok: false,
+        error: 'The JSX compiler worker is unavailable in this browser environment.'
+      }
+    }
     if (workerBroken) {
       // A worker failure is never papered over by compiling on the UI thread:
       // the user is told, and a reload retries with a fresh worker.

@@ -45,6 +45,7 @@ import '@mantine/notifications/styles.layer.css'
  */
 import './features/markdown/katex-layered.css'
 import { App } from './App.js'
+import { LazyViewFallback } from './app-lazy-views.js'
 import { AppErrorBoundary } from './diagnostics/app-error-boundary.js'
 import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'
 import { installGlobalErrorReporting } from './diagnostics/error-reporter.js'
@@ -112,7 +113,7 @@ ReactDOM.createRoot(rootElement).render(
     <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>
       <AppErrorBoundary>
         {isThemeShowcase ? (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<LazyViewFallback />}>
             <ThemeShowcase />
           </React.Suspense>
         ) : (

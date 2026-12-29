@@ -297,10 +297,30 @@ async fn html_response(
   response
 }
 
-/// Returns true when the relative path lives under Vite's content-hashed
-/// `assets/` directory and can be cached immutably.
+/// True when `rel` is a Vite content-hashed asset (`assets/.../<name>-<8-char hash>.<ext>`).
+/// Unhashed files inside `assets/` (e.g. `assets/config.js`) fail closed to `no-cache`.
 pub(super) fn is_hashed_asset_path(rel: &str) -> bool {
-  rel.starts_with("assets/")
+  let Some(filename) = rel
+    .strip_prefix("assets/")
+    .and_then(|r| r.rsplit('/').next())
+  else {
+    return false;
+  };
+  let Some((stem, ext)) = filename.rsplit_once('.') else {
+    return false;
+  };
+  let bytes = stem.as_bytes();
+  if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) || bytes.len() < 10 {
+    return false;
+  }
+  let (prefix, hash) = bytes.split_at(bytes.len() - 8);
+  prefix.ends_with(b"-")
+    && hash
+      .iter()
+      .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+    && hash
+      .iter()
+      .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
 }
 
 /// Shared headers for a streamed static asset, whether the body is sent

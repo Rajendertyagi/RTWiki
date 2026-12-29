@@ -282,6 +282,39 @@ describe('compiler worker fallback and init retry (obs 1)', () => {
     }
   })
 
+  it('returns a structured failure in a browser without Worker instead of importing compiler-core', async () => {
+    const mod = await import(
+      `../src/web/features/render-note/compiler.js?browser-no-worker=${Date.now()}`
+    )
+    const globals = globalThis as unknown as { window?: unknown; Worker?: unknown }
+    const prevWindow = globals.window
+    const prevWorker = globals.Worker
+    try {
+      globals.window = globalThis
+      delete globals.Worker
+      const result = await mod.compileRenderSource(
+        'export default function Note(){ return <div>Hello</div>; }',
+        'component',
+        'jsx'
+      )
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.error).toContain('worker is unavailable')
+      }
+    } finally {
+      if (prevWorker === undefined) {
+        delete globals.Worker
+      } else {
+        globals.Worker = prevWorker
+      }
+      if (prevWindow === undefined) {
+        delete globals.window
+      } else {
+        globals.window = prevWindow
+      }
+    }
+  })
+
   it('times out a hung worker, surfaces the error, and retries with a fresh worker', async () => {
     // Fresh module state: no live worker, workerBroken=false. The first fake
     // worker never replies (a hung compile); the deadline must settle the

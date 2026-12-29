@@ -1,8 +1,15 @@
 import { init } from 'oxbox'
-import { RENDER_MAX_CODE_BYTES } from '../../../shared/constants/index.js'
 import type { RenderLanguage, RenderMode } from '../../../shared/schemas/render-content.js'
 import { adaptCompiledModule } from './compiler-adapt.js'
 import { transformRenderSource } from './compiler-transform.js'
+import { type CompileResult, renderSourceSizeFailure } from './compiler-validation.js'
+
+export {
+  type CompileFailure,
+  type CompileResult,
+  type CompileSuccess,
+  renderSourceSizeFailure
+} from './compiler-validation.js'
 
 /**
  * The one compile pipeline shared by the main-thread fallback (`compiler.ts`)
@@ -14,18 +21,6 @@ import { transformRenderSource } from './compiler-transform.js'
  * model (ADR-048) the compiled output runs in the main app by design, gated
  * only by the note's `enabled` switch.
  */
-
-export interface CompileSuccess {
-  ok: true
-  code: string
-}
-
-export interface CompileFailure {
-  ok: false
-  error: string
-}
-
-export type CompileResult = CompileSuccess | CompileFailure
 
 let initPromise: Promise<void> | null = null
 
@@ -39,13 +34,6 @@ function ensureInit(): Promise<void> {
     })
   }
   return initPromise
-}
-
-/** The size guard, shared so the host pre-flight and the pipeline agree. */
-export function renderSourceSizeFailure(source: string): CompileFailure | null {
-  return source.length > RENDER_MAX_CODE_BYTES
-    ? { ok: false, error: 'The Render source is too large to compile.' }
-    : null
 }
 
 /** Compiles a Render Note source. Never throws. */
