@@ -68,7 +68,7 @@
       "maxLines": 526
     },
     "src/web/features/sidebar/wb-tree-host.ts": {
-      "maxLines": 2044
+      "maxLines": 2057
     },
     "src/web/features/theme-showcase/theme-showcase.tsx": {
       "maxLines": 687

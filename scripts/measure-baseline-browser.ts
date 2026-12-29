@@ -13,6 +13,7 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import os from 'node:os'
 import { join } from 'node:path'
 import { chromium } from '@playwright/test'
@@ -23,9 +24,35 @@ const BASE_URL = `http://127.0.0.1:${PORT}`
 const SEED_PAGE_COUNT = 25
 const RUN_COUNT = 3
 
-async function waitForHealth(baseUrl: string, timeoutMs = 45_000): Promise<void> {
+async function assertPortFree(port: number): Promise<void> {
+  const free = await new Promise<boolean>((resolve) => {
+    const probe = createServer()
+    probe.unref()
+    probe.once('error', () => resolve(false))
+    probe.listen({ port, host: '127.0.0.1' }, () => {
+      probe.close(() => resolve(true))
+    })
+  })
+  if (!free) {
+    throw new Error(
+      `Browser baseline aborted: port ${port} is already occupied (refusing to seed an unrelated server)`
+    )
+  }
+}
+
+async function waitForHealth(
+  baseUrl: string,
+  serverProc: ChildProcess,
+  getStderr: () => string,
+  timeoutMs = 45_000
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (serverProc.exitCode !== null) {
+      throw new Error(
+        `Browser baseline server exited early (code ${serverProc.exitCode}): ${getStderr().trim()}`
+      )
+    }
     try {
       const res = await fetch(`${baseUrl}/health`)
       if (res.ok) return
@@ -87,13 +114,19 @@ async function main(): Promise<void> {
   let serverProc: ChildProcess | null = null
 
   try {
+    await assertPortFree(PORT)
+
+    let serverStderr = ''
     serverProc = spawn('bun', ['scripts/serve-browser-tests.ts', dataDir, String(PORT)], {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
+    serverProc.stderr?.on('data', (chunk: Buffer) => {
+      serverStderr += chunk.toString('utf8')
+    })
 
-    await waitForHealth(BASE_URL)
+    await waitForHealth(BASE_URL, serverProc, () => serverStderr)
     await seedPages(BASE_URL, SEED_PAGE_COUNT)
 
     const browser = await chromium.launch({ headless: true })
