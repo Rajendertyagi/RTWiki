@@ -149,6 +149,7 @@ pub(super) struct CloseExecutionMeta {
   pub(super) pending_since: Option<Instant>,
   pub(super) pending_window_op: Option<PendingWindowOp>,
   pub(super) unresponsive_dialog_open: bool,
+  pub(super) shutdown_recheck_needed: bool,
 }
 
 pub(crate) fn is_exit_active(snap: &ShutdownIntentSnapshot) -> bool {

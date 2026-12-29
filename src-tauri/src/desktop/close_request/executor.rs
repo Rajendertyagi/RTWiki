@@ -8,6 +8,7 @@ use super::types::{
 };
 use super::CloseRequestManager;
 use crate::desktop::settings::CloseBehavior;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -19,6 +20,7 @@ struct ExecutorOwnershipGuard<H: CloseHost> {
   revision: u64,
   action: CloseResolveAction,
   committed_pending: Option<PendingCloseRequest>,
+  primary_finalized: bool,
   armed: bool,
 }
 
@@ -37,12 +39,17 @@ impl<H: CloseHost> ExecutorOwnershipGuard<H> {
       revision,
       action,
       committed_pending: None,
+      primary_finalized: false,
       armed: true,
     }
   }
 
   fn mark_committed(&mut self, pending: Option<PendingCloseRequest>) {
     self.committed_pending = pending;
+  }
+
+  fn mark_finalized(&mut self) {
+    self.primary_finalized = true;
   }
 
   fn disarm(&mut self) {
@@ -55,22 +62,47 @@ impl<H: CloseHost> Drop for ExecutorOwnershipGuard<H> {
     if !self.armed {
       return;
     }
-    let snap = self.host.shutdown_snapshot();
+    let Ok(snap) = std::panic::catch_unwind(AssertUnwindSafe(|| self.host.shutdown_snapshot()))
+    else {
+      log::error!(
+        "shutdown_snapshot panicked during ExecutorOwnershipGuard::drop for request {}",
+        self.request_id
+      );
+      let mut meta = self.manager.lock_meta();
+      meta.shutdown_recheck_needed = false;
+      self.manager.state_tx.send_if_modified(|state| {
+        if !self.primary_finalized {
+          record_resolution(
+            state,
+            self.request_id,
+            self.revision,
+            self.action,
+            CloseResolutionStatus::Failed,
+          );
+        }
+        state.resolving = false;
+        state.snapshot_version = state.snapshot_version.saturating_add(1);
+        true
+      });
+      return;
+    };
     let post = {
       let mut meta = self.manager.lock_meta();
       let mut post_action = PostShutdownNativeAction::None;
       self.manager.state_tx.send_if_modified(|state| {
-        let status = if is_exit_active(&snap) {
-          CloseResolutionStatus::Superseded
-        } else {
-          CloseResolutionStatus::Failed
-        };
-        record_resolution(state, self.request_id, self.revision, self.action, status);
-        if state.pending.is_none() && !is_exit_active(&snap) && snap.action.is_none() {
-          if let Some(mut restored) = self.committed_pending.take() {
-            restored.revision = restored.revision.saturating_add(1);
-            state.pending = Some(restored);
-            meta.pending_since = Some(Instant::now());
+        if !self.primary_finalized {
+          let status = if is_exit_active(&snap) {
+            CloseResolutionStatus::Superseded
+          } else {
+            CloseResolutionStatus::Failed
+          };
+          record_resolution(state, self.request_id, self.revision, self.action, status);
+          if state.pending.is_none() && !is_exit_active(&snap) && snap.action.is_none() {
+            if let Some(mut restored) = self.committed_pending.take() {
+              restored.revision = restored.revision.saturating_add(1);
+              state.pending = Some(restored);
+              meta.pending_since = Some(Instant::now());
+            }
           }
         }
         post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap);
@@ -324,6 +356,7 @@ impl CloseRequestManager {
           });
           post_action
         };
+        guard.mark_finalized();
         self.execute_post_shutdown_action(&host, post);
         self.drain_pending_window_ops_and_release_resolving_with_host(&host);
         guard.disarm();
@@ -378,6 +411,7 @@ impl CloseRequestManager {
     };
     match phase_2b {
       Phase2b::Ignored(post) => {
+        guard.mark_finalized();
         self.execute_post_shutdown_action(&host, post);
         self.drain_pending_window_ops_and_release_resolving_with_host(&host);
         guard.disarm();
@@ -387,6 +421,7 @@ impl CloseRequestManager {
         });
       }
       Phase2b::Stale(post) => {
+        guard.mark_finalized();
         self.execute_post_shutdown_action(&host, post);
         self.drain_pending_window_ops_and_release_resolving_with_host(&host);
         guard.disarm();
@@ -446,6 +481,7 @@ impl CloseRequestManager {
       });
       (post_action, outcome)
     };
+    guard.mark_finalized();
     self.execute_post_shutdown_action(&host, post);
     self.drain_pending_window_ops_and_release_resolving_with_host(&host);
     guard.disarm();
