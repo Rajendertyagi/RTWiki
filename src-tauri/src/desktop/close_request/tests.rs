@@ -24,11 +24,13 @@ struct MockHost {
   show_result: Arc<Mutex<Result<(), String>>>,
   hide_result: Arc<Mutex<Result<(), String>>>,
   hide_panic: Arc<AtomicBool>,
+  quit_panic: Arc<AtomicBool>,
   persist_result: Arc<Mutex<Result<(), String>>>,
   persisted_behaviors: Arc<Mutex<Vec<CloseBehavior>>>,
   persist_gate: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
 
   on_hide_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+  on_quit_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
   on_stop_server_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
   on_shutdown_snapshot_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
   unresponsive_dialogs: Arc<Mutex<Vec<(u64, Box<dyn FnOnce(bool) + Send + 'static>)>>>,
@@ -48,11 +50,13 @@ impl MockHost {
       show_result: Arc::new(Mutex::new(Ok(()))),
       hide_result: Arc::new(Mutex::new(Ok(()))),
       hide_panic: Arc::new(AtomicBool::new(false)),
+      quit_panic: Arc::new(AtomicBool::new(false)),
       persist_result: Arc::new(Mutex::new(Ok(()))),
       persisted_behaviors: Arc::new(Mutex::new(Vec::new())),
       persist_gate: Arc::new(Mutex::new(None)),
 
       on_hide_hook: Arc::new(Mutex::new(None)),
+      on_quit_hook: Arc::new(Mutex::new(None)),
       on_stop_server_hook: Arc::new(Mutex::new(None)),
       on_shutdown_snapshot_hook: Arc::new(Mutex::new(None)),
       unresponsive_dialogs: Arc::new(Mutex::new(Vec::new())),
@@ -102,11 +106,16 @@ impl CloseHost for MockHost {
   }
 
   fn quit_with_result(&self) -> ShutdownRequestResult {
+    if self.quit_panic.load(Ordering::Acquire) {
+      panic!("simulated quit_with_result panic");
+    }
+    if let Some(hook) = self.on_quit_hook.lock().unwrap().clone() {
+      hook();
+    }
     self
       .intent
       .request_with_cause_result(ShutdownAction::Quit, LifecycleCause::Exit)
   }
-
   fn stop_server_with_result(&self) -> ShutdownRequestResult {
     let res = self
       .intent
@@ -697,4 +706,83 @@ fn f7_and_f11_window_op_drain_executes_shutdown_followup_and_idle_show_skips_act
     WindowOpOutcome::SkippedExitActive
   );
   assert_eq!(host.show_count.load(Ordering::Acquire), shows_before);
+}
+
+#[test]
+fn f7_ownership_retained_through_post_shutdown_followup_and_panic_cleanup() {
+  // 1. Drain path: resolving stays true during QuitFollowup execution so a concurrent Show
+  //    queues instead of executing immediately, and is discarded once Quit activates exit.
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let shows_before = host.show_count.load(Ordering::Acquire);
+
+  let mgr_hide = Arc::clone(&mgr);
+  let host_hide = host.clone();
+  *host.on_hide_hook.lock().unwrap() = Some(Arc::new(move || {
+    host_hide.intent.request(ShutdownAction::StopServer);
+    mgr_hide.on_external_shutdown_with_host(&host_hide);
+  }));
+
+  let observed_resolving_in_quit = Arc::new(AtomicBool::new(false));
+  let concurrent_show_outcome = Arc::new(Mutex::new(None));
+  let mgr_quit = Arc::clone(&mgr);
+  let host_quit = host.clone();
+  let obs_flag = Arc::clone(&observed_resolving_in_quit);
+  let show_out = Arc::clone(&concurrent_show_outcome);
+  *host.on_quit_hook.lock().unwrap() = Some(Arc::new(move || {
+    obs_flag.store(mgr_quit.get_state_with_host(&host_quit).resolving, Ordering::Release);
+    let outcome = mgr_quit.request_show_main_with_host(&host_quit).unwrap();
+    *show_out.lock().unwrap() = Some(outcome);
+  }));
+
+  assert_eq!(
+    mgr.request_hide_main_with_host(&host, None).unwrap(),
+    WindowOpOutcome::Completed
+  );
+  assert!(observed_resolving_in_quit.load(Ordering::Acquire));
+  assert_eq!(*concurrent_show_outcome.lock().unwrap(), Some(WindowOpOutcome::Queued));
+  assert_eq!(host.show_count.load(Ordering::Acquire), shows_before);
+  let after = mgr.get_state_with_host(&host);
+  assert!(!after.resolving);
+  assert!(after.pending.is_none());
+  assert_eq!(host.intent.action(), Some(ShutdownAction::Quit));
+  assert_eq!(after.last_resolution.unwrap().action, CloseResolveAction::Quit);
+
+  // 2. External shutdown path while idle: claims resolving before running QuitFollowup
+  //    so concurrent Show queues and is discarded once exit activates.
+  let mgr2 = Arc::new(CloseRequestManager::new());
+  let host2 = MockHost::new(CloseBehavior::Ask);
+  mgr2.trigger_native_with_host(&host2, CloseTriggerSource::WindowClose);
+  let shows_before_ext = host2.show_count.load(Ordering::Acquire);
+  let obs2 = Arc::new(AtomicBool::new(false));
+  let show_out2 = Arc::new(Mutex::new(None));
+  let mgr2_q = Arc::clone(&mgr2);
+  let host2_q = host2.clone();
+  let obs2_c = Arc::clone(&obs2);
+  let show_out2_c = Arc::clone(&show_out2);
+  *host2.on_quit_hook.lock().unwrap() = Some(Arc::new(move || {
+    obs2_c.store(mgr2_q.get_state_with_host(&host2_q).resolving, Ordering::Release);
+    let outcome = mgr2_q.request_show_main_with_host(&host2_q).unwrap();
+    *show_out2_c.lock().unwrap() = Some(outcome);
+  }));
+  host2.intent.request(ShutdownAction::StopServer);
+  mgr2.on_external_shutdown_with_host(&host2);
+  assert!(obs2.load(Ordering::Acquire));
+  assert_eq!(*show_out2.lock().unwrap(), Some(WindowOpOutcome::Queued));
+  assert_eq!(host2.show_count.load(Ordering::Acquire), shows_before_ext);
+  assert!(!mgr2.get_state_with_host(&host2).resolving);
+  assert_eq!(host2.intent.action(), Some(ShutdownAction::Quit));
+
+  // 3. Panic inside post-shutdown QuitFollowup unwinds WindowOpOwnershipGuard and releases resolving.
+  let mgr3 = Arc::new(CloseRequestManager::new());
+  let host3 = MockHost::new(CloseBehavior::Ask);
+  mgr3.trigger_native_with_host(&host3, CloseTriggerSource::WindowClose);
+  host3.quit_panic.store(true, Ordering::Release);
+  host3.intent.request(ShutdownAction::StopServer);
+  let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    mgr3.on_external_shutdown_with_host(&host3);
+  }));
+  assert!(panic_res.is_err());
+  assert!(!mgr3.get_state_with_host(&host3).resolving);
 }

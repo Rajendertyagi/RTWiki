@@ -73,7 +73,7 @@ impl<H: CloseHost> Drop for ExecutorOwnershipGuard<H> {
             meta.pending_since = Some(Instant::now());
           }
         }
-        post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap, true);
+        post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap);
         state.snapshot_version = state.snapshot_version.saturating_add(1);
         true
       });
@@ -114,10 +114,9 @@ impl CloseRequestManager {
     let remember = remember_choice == Some(true);
 
     enum Phase1Decision {
-      Immediate(Result<ResolveCloseOutcome, String>, bool, PostShutdownNativeAction),
+      Immediate(Result<ResolveCloseOutcome, String>, bool, PostShutdownNativeAction, bool),
       Spawn,
     }
-
     let decision = {
       let mut meta = self.lock_meta();
       let current = self.state_rx.borrow().clone();
@@ -129,6 +128,7 @@ impl CloseRequestManager {
           }),
           false,
           PostShutdownNativeAction::None,
+          false,
         )
       } else {
         let Some(p) = current.pending.as_ref() else {
@@ -196,12 +196,18 @@ impl CloseRequestManager {
             }),
             true,
             PostShutdownNativeAction::None,
+            false,
           )
         } else if !can_commit(action, &snap) {
           let mut post = PostShutdownNativeAction::None;
+          let mut claimed = false;
           self.state_tx.send_if_modified(|state| {
             record_resolution(state, request_id, revision, action, CloseResolutionStatus::Superseded);
-            post = take_post_shutdown_followup_locked(&mut meta, state, &snap, false);
+            post = take_post_shutdown_followup_locked(&mut meta, state, &snap);
+            if !matches!(post, PostShutdownNativeAction::None) || meta.pending_window_op.is_some() {
+              state.resolving = true;
+              claimed = true;
+            }
             state.snapshot_version = state.snapshot_version.saturating_add(1);
             true
           });
@@ -212,6 +218,7 @@ impl CloseRequestManager {
             }),
             true,
             post,
+            claimed,
           )
         } else {
           self.state_tx.send_if_modified(|state| {
@@ -225,9 +232,10 @@ impl CloseRequestManager {
     };
 
     match decision {
-      Phase1Decision::Immediate(mut outcome, emit, post) => {
-        self.execute_post_shutdown_action(&host, post);
-        if emit {
+      Phase1Decision::Immediate(mut outcome, emit, post, claimed) => {
+        if claimed {
+          self.finish_owned_post_shutdown_with_host(&host, post);
+        } else if emit {
           let _ = host.emit_close_request();
         }
         if let Ok(ref mut out) = outcome {
@@ -274,7 +282,7 @@ impl CloseRequestManager {
           let mut post_action = PostShutdownNativeAction::None;
           self.state_tx.send_if_modified(|state| {
             record_resolution(state, request_id, revision, action, CloseResolutionStatus::Failed);
-            post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap, true);
+            post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap);
             state.snapshot_version = state.snapshot_version.saturating_add(1);
             true
           });
@@ -300,7 +308,7 @@ impl CloseRequestManager {
       self.state_tx.send_if_modified(|state| {
         if !can_commit(action, &snap_2b) {
           record_resolution(state, request_id, revision, action, CloseResolutionStatus::Superseded);
-          let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b, true);
+          let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b);
           state.snapshot_version = state.snapshot_version.saturating_add(1);
           result = Phase2b::Ignored(post);
           return true;
@@ -310,7 +318,7 @@ impl CloseRequestManager {
           .as_ref()
           .is_some_and(|p| p.request_id == request_id && p.revision == revision);
         if !matches {
-          let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b, true);
+          let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b);
           let modified = !matches!(post, PostShutdownNativeAction::None)
             || state.pending.is_none();
           if modified {
@@ -391,7 +399,7 @@ impl CloseRequestManager {
             meta.pending_since = Some(Instant::now());
           }
         }
-        post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap_3, true);
+        post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap_3);
         state.snapshot_version = state.snapshot_version.saturating_add(1);
         true
       });

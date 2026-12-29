@@ -142,7 +142,6 @@ pub(super) enum PendingWindowOp {
 pub(super) enum PostShutdownNativeAction {
   None,
   QuitFollowup { request_id: u64, revision: u64 },
-  HideFollowup { request_id: u64, revision: u64 },
 }
 
 #[derive(Default)]
@@ -211,7 +210,6 @@ pub(super) fn take_post_shutdown_followup_locked(
   meta: &mut CloseExecutionMeta,
   state: &mut CloseRequestState,
   snap: &ShutdownIntentSnapshot,
-  caller_owns_resolving: bool,
 ) -> PostShutdownNativeAction {
   if is_exit_active(snap) {
     if let Some(p) = state.pending.take() {
@@ -263,44 +261,37 @@ pub(super) fn take_post_shutdown_followup_locked(
         }
       }
       CloseEffectiveAction::Minimize => {
-        if caller_owns_resolving {
-          match meta.pending_window_op {
-            None => {
-              meta.pending_window_op = Some(PendingWindowOp::Hide {
-                followup: Some((followup.request_id, followup.revision)),
-              });
-            }
-            Some(PendingWindowOp::Show) => {
+        match meta.pending_window_op {
+          None => {
+            meta.pending_window_op = Some(PendingWindowOp::Hide {
+              followup: Some((followup.request_id, followup.revision)),
+            });
+          }
+          Some(PendingWindowOp::Show) => {
+            record_resolution(
+              state,
+              followup.request_id,
+              followup.revision,
+              CloseResolveAction::Minimize,
+              CloseResolutionStatus::Superseded,
+            );
+          }
+          Some(PendingWindowOp::Hide { followup: prev }) => {
+            if let Some((prev_id, prev_rev)) = prev {
               record_resolution(
                 state,
-                followup.request_id,
-                followup.revision,
+                prev_id,
+                prev_rev,
                 CloseResolveAction::Minimize,
                 CloseResolutionStatus::Superseded,
               );
             }
-            Some(PendingWindowOp::Hide { followup: prev }) => {
-              if let Some((prev_id, prev_rev)) = prev {
-                record_resolution(
-                  state,
-                  prev_id,
-                  prev_rev,
-                  CloseResolveAction::Minimize,
-                  CloseResolutionStatus::Superseded,
-                );
-              }
-              meta.pending_window_op = Some(PendingWindowOp::Hide {
-                followup: Some((followup.request_id, followup.revision)),
-              });
-            }
-          }
-          PostShutdownNativeAction::None
-        } else {
-          PostShutdownNativeAction::HideFollowup {
-            request_id: followup.request_id,
-            revision: followup.revision,
+            meta.pending_window_op = Some(PendingWindowOp::Hide {
+              followup: Some((followup.request_id, followup.revision)),
+            });
           }
         }
+        PostShutdownNativeAction::None
       }
     };
   }
