@@ -190,6 +190,13 @@ describe('P2-6 close-quiesce & attachment mutation tracker', () => {
       revision: 1
     }
     let flushCalls = 0
+    const handle = {
+      setPaused: () => {},
+      waitForIdle: async () => {},
+      acknowledgeOrDiscardRevision: () => true,
+      getCurrentRevision: () => rev,
+      getPendingSnapshot: () => pending
+    }
     const result = await runDualSurfaceFlushAndVerify([
       {
         flush: async () => {
@@ -205,13 +212,7 @@ describe('P2-6 close-quiesce & attachment mutation tracker', () => {
         getSettlementSnapshot: () => ({
           kind: 'autosave',
           pageId: 'p1',
-          handle: {
-            setPaused: () => {},
-            waitForIdle: async () => {},
-            acknowledgeOrDiscardRevision: () => true,
-            getCurrentRevision: () => rev,
-            getPendingSnapshot: () => pending
-          }
+          handle
         })
       }
     ])
@@ -959,6 +960,82 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     expect(captured?.errorKind).toBe('reconcile')
     expect(closeReads).toBeGreaterThan(readsBeforeCancel)
   })
+
+  it('F14: forceQuit recovers after failed or overlapping reconciliation once a subsequent reconcile succeeds', async () => {
+    let failCloseRead = false
+    let blockCloseRead = false
+    let closeGate = deferred<CloseRequestSnapshot>()
+    let emitWakeup: (() => void) | null = null
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      forceQuitReenableMs: 10,
+      retryDelaysMs: [20, 40],
+      listen: async (event, handler) => {
+        if (event === 'close-request:changed') {
+          emitWakeup = () => handler()
+        }
+        return () => {}
+      },
+      invoke: async (cmd) => {
+        if (cmd === 'quit_application') return null
+        if (cmd === 'get_close_request_state') {
+          if (failCloseRead) throw new Error('transient failure')
+          if (blockCloseRead) return closeGate.promise
+          return closeSnap({ snapshotVersion: 3, shutdownSequence: 0, pending: null })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+
+    // Case 1: Initial reconciliation fails after forceQuit reset timer; button stays disabled until retry succeeds.
+    failCloseRead = true
+    await act(async () => {
+      await captured?.forceQuit()
+    })
+    expect(captured?.forceQuitting).toBe(true)
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(true)
+
+    failCloseRead = false
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 55))
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(false)
+
+    // Case 2: Overlapping reconciliation when forceQuit reset timer fires; trailing reconcile recovers forceQuitting.
+    blockCloseRead = true
+    closeGate = deferred<CloseRequestSnapshot>()
+    await act(async () => {
+      emitWakeup?.()
+      await flushMicrotasks()
+    })
+    await act(async () => {
+      await captured?.forceQuit()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(true)
+
+    // Release the in-flight read; trailing reconcile completes cleanly with shutdown inactive.
+    blockCloseRead = false
+    await act(async () => {
+      closeGate.resolve(closeSnap({ snapshotVersion: 4, shutdownSequence: 0, pending: null }))
+      await new Promise((r) => setTimeout(r, 30))
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(false)
+  })
 })
 
 describe('F12 & F13 regressions', () => {
@@ -1074,6 +1151,64 @@ describe('F12 & F13 regressions', () => {
     expect(thrashResult).toEqual({ ok: false, reason: 'unsettled' })
     expect(thrashFlushes).toBe(2)
     expect(thrashIdx).toBe(2)
+
+    // Case 3: same pageId, autosave handle replaced with EQUAL revision -> must re-drain.
+    let samePageHandle = makeHandle(3)
+    let equalRevFlushes = 0
+    const equalRevResult = await runDualSurfaceFlushAndVerify([
+      {
+        flush: async () => {
+          equalRevFlushes += 1
+          if (equalRevFlushes === 1) samePageHandle = makeHandle(3)
+          return true
+        },
+        getSettlementSnapshot: () => ({
+          kind: 'autosave',
+          pageId: 'same-page',
+          handle: samePageHandle
+        })
+      }
+    ])
+    expect(equalRevResult).toEqual({ ok: true })
+    expect(equalRevFlushes).toBe(2)
+
+    // Case 4: same pageId, autosave handle replaced with LOWER revision -> must re-drain.
+    let lowerRevHandle = makeHandle(5)
+    let lowerRevFlushes = 0
+    const lowerRevResult = await runDualSurfaceFlushAndVerify([
+      {
+        flush: async () => {
+          lowerRevFlushes += 1
+          if (lowerRevFlushes === 1) lowerRevHandle = makeHandle(1)
+          return true
+        },
+        getSettlementSnapshot: () => ({
+          kind: 'autosave',
+          pageId: 'same-page',
+          handle: lowerRevHandle
+        })
+      }
+    ])
+    expect(lowerRevResult).toEqual({ ok: true })
+    expect(lowerRevFlushes).toBe(2)
+
+    // Case 5: same pageId, handle replaced on BOTH passes with equal revision -> fails closed.
+    let persistentFlushes = 0
+    const persistentResult = await runDualSurfaceFlushAndVerify([
+      {
+        flush: async () => {
+          persistentFlushes += 1
+          return true
+        },
+        getSettlementSnapshot: () => ({
+          kind: 'autosave',
+          pageId: 'same-page',
+          handle: makeHandle(2)
+        })
+      }
+    ])
+    expect(persistentResult).toEqual({ ok: false, reason: 'unsettled' })
+    expect(persistentFlushes).toBe(2)
   })
 
   it('F13: buildDualCloseSurfaces reads updated editor refs live instead of capturing stale callbacks', async () => {

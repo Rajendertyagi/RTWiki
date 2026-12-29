@@ -234,7 +234,7 @@ export function resetCloseQuiesceForTests(): void {
 interface CapturedSurfaceState {
   readonly kind: 'autosave' | 'file'
   readonly pageId: string
-  readonly hasHandle: boolean
+  readonly handle: AutosaveConflictHandle | null
   readonly revision: number | null
 }
 
@@ -248,14 +248,14 @@ function captureSurfaceStates(
       return {
         kind: 'autosave',
         pageId: snap.pageId,
-        hasHandle: snap.handle !== null,
+        handle: snap.handle,
         revision: snap.handle ? snap.handle.getCurrentRevision() : null
       }
     }
     return {
       kind: 'file',
       pageId: snap.pageId,
-      hasHandle: false,
+      handle: null,
       revision: null
     }
   })
@@ -272,8 +272,7 @@ function didAnySurfaceChange(
     if (prev === null || snap === null) return true
     if (prev.kind !== snap.kind || prev.pageId !== snap.pageId) return true
     if (snap.kind === 'autosave') {
-      const hasHandle = snap.handle !== null
-      if (prev.hasHandle !== hasHandle) return true
+      if (prev.handle !== snap.handle) return true
       if (
         snap.handle &&
         prev.revision !== null &&
