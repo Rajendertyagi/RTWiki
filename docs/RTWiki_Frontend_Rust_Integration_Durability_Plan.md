@@ -1090,10 +1090,54 @@ Replace custom code **only** where full behavioral parity and real maintenance r
 
 **Execution cadence:** Execute Phase 3 in clean, individually tested work-package checkpoints rather than one combined pass. Once `P2-6` acceptance is complete, execute **`WP-3A` only** and **stop for independent audit** before starting `WP-3B`. Thereafter execute `WP-3B` → `WP-3C` → `WP-3D` → `WP-3E + Phase 3 Close Gate` as separate verified commits.
 
-1. **WP-3A — Reproducible Baseline Measurement Harness (Stop for independent audit before `WP-3B`):**
-   - Extend `scripts/measure-bundle.ts` to report entry JS, lazy JS chunks, entry CSS, lazy CSS, and worker/WASM asset sizes (`diagram-runtime.js`, `render-compiler-worker.js`, `graphviz-worker-*.js`, `viz-*.js`, `pdf-assets/*`).
-   - Record pre-Phase-3 baseline on the same machine: initial JS/CSS bytes, navigation-to-first-tree-render timing, approximate WebView2 JS heap (`performance.memory`), packaged Windows working set & private bytes (`windows-smoke-desktop.ps1` / `Write-RamMetrics`), and Rust SQLite `EXPLAIN QUERY PLAN` + warm timings.
-   - *Independent Gate (WP-3A):* Baseline table recorded; `bun run typecheck && bun test`; **stop here for independent audit before beginning `WP-3B`.**
+1. **WP-3A — Reproducible Baseline Measurement Harness (COMPLETE — stopped here for independent audit before `WP-3B`):**
+   - Extended `scripts/measure-bundle.ts` (+ unit tests in `tests/measure-bundle.test.ts`) to report entry JS, lazy JS chunks, entry CSS, lazy CSS, and worker/WASM/runtime asset sizes (`diagram-runtime.js`, `render-compiler-worker.js`, `graphviz-worker-*.js`, `viz-*.js`, `pdf.worker*.mjs`, `office-engine.worker*.js`, `*.wasm`, `pdf-assets/*`), plus `--json` machine-readable output while preserving `JS TOTAL` and GitHub Actions annotations/summary compatibility.
+   - Recorded pre-Phase-3 baseline on the same Windows x64 machine after `P2-6` completion (`f7a48e3`, 2026-12-30, Bun `1.5.0`, Vite `8.4.1`):
+
+   #### Recorded Pre-Phase-3 (`WP-3A`) Baseline (2026-12-30, commit `f7a48e3`, Windows x64)
+
+   **Web Bundle (`bun run build:web && bun scripts/measure-bundle.ts`):**
+
+   | Category | Files | Raw bytes | Gzip bytes |
+   |---|---:|---:|---:|
+   | Entry JS (`index.html` `<script>` + `modulepreload`) | 59 | 2,797,805 (2.67 MiB) | 863,978 (843.7 KiB) |
+   | Lazy JS (remaining non-worker `.js`/`.mjs`) | 220 | 23,474,314 (22.39 MiB) | 7,809,339 (7.45 MiB) |
+   | **JS TOTAL** | **279** | **26,272,119 (25.06 MiB)** | **8,673,317 (8.27 MiB)** |
+   | Entry CSS (`index.html` stylesheets) | 5 | 499,614 (487.9 KiB) | 73,832 (72.1 KiB) |
+   | Lazy CSS (remaining `.css`) | 16 | 363,767 (355.2 KiB) | 62,526 (61.1 KiB) |
+   | **CSS TOTAL** | **21** | **863,381 (843.1 KiB)** | **136,358 (133.2 KiB)** |
+   | Workers / WASM / Runtime Assets (`assets/*` workers + top-level runtimes + `pdf-assets/*`) | 208 | 10,797,635 (10.30 MiB) | 5,167,367 (4.93 MiB) |
+
+   - **Worker / WASM / runtime breakdown:** `assets/graphviz-worker-BiHrqDyi.js` (1,365,092 B raw / 488,918 B gzip), `assets/office-engine.worker-BdqQyp3V.js` (1,972,553 B / 620,874 B), `assets/pdf.worker.min-CIqJB0yW.mjs` (1,271,915 B / 375,954 B), `assets/viz-DliqpWAb.js` (1,364,545 B / 488,676 B), `diagram-runtime.js` (121,166 B / 44,596 B), `render-compiler-worker.js` (1,333,067 B / 1,095,049 B), `pdf-assets/*` (202 files, 3,369,297 B / 2,053,300 B).
+   - **`oxbox` presence in browser chunks (pre-`WP-3B`):** present in `assets/html-DMnBrAcs.js` (163,603 B) and `assets/render-note-workspace-DQi1Kv0G.js` (1,346,045 B).
+
+   **Packaged Windows Desktop Startup & RAM (`scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1`):**
+
+   | Metric | Value | Notes |
+   |---|---|---|
+   | Staged desktop package size | 68.9 MB | `RTWiki.exe` (32,233,984 B) + 604 web files (`web/assets`: 381 files, `web/index.html`: 5,459 B) |
+   | Cold startup `time_to_health_ms` | 3,341 ms | `private_working_set_shell_mib = 9.45 MiB` (1 process) |
+   | Warm startup `time_to_health_ms` | 3,017 ms | `private_working_set_shell_mib = 9.36 MiB` (1 process) |
+   | Smoke checks | PASS | `A1 SUBSYSTEM OK`, `A2 READY/DIALOG OK`, `SINGLE-INSTANCE OK`, `SHUTDOWN OK`, `SHELL SURVIVES OK`, `LOG FINAL OK`, `A3 OWNER/IN-PROCESS OK` |
+
+   **Browser Render Timing & Approximate JS Heap (Chromium headless, 1440×900, 25 seeded pages against staged `RTWiki.exe --browser`, 3 runs):**
+
+   | Metric | Measured Value |
+   |---|---|
+   | Navigation to first tree render (`NAV_TO_TREE_MS`) | Runs: `637.3 ms`, `323.0 ms`, `316.6 ms` — **median: `323.0 ms`** |
+   | Approximate JS heap (`performance.memory`, run 3) | **Used: `16.39 MB`** / **Total: `25.64 MB`** |
+
+   **SQLite `EXPLAIN QUERY PLAN` & Warm Timings (`001_initial.sql`, 500 active pages, 1,500 revisions, 100-run warm average):**
+
+   | Query | Rows | Warm Avg | `EXPLAIN QUERY PLAN` |
+   |---|---:|---:|---|
+   | `list_active_pages_tree` | 500 | 0.331 ms | `SCAN pages USING INDEX idx_pages_parent_position \| USE TEMP B-TREE FOR LAST TERM OF ORDER BY` |
+   | `list_children_by_parent` | 24 | 0.020 ms | `SEARCH pages USING INDEX idx_pages_parent_position (parent_id=?) \| USE TEMP B-TREE FOR LAST TERM OF ORDER BY` |
+   | `list_page_revisions` | 3 | 0.006 ms | `SEARCH page_revisions USING INDEX idx_page_revisions_page_version (page_id=?)` |
+   | `list_trash_pages` | 0 | 0.016 ms | `SCAN pages \| USE TEMP B-TREE FOR ORDER BY` |
+   | `like_search_pages` | 50 | 0.363 ms | `SCAN p USING INDEX idx_pages_parent_position \| SEARCH s USING INDEX sqlite_autoindex_search_index_1 (page_id=?) \| USE TEMP B-TREE FOR ORDER BY` |
+
+   - *Independent Gate (WP-3A):* Baseline table recorded; `bun run format:check && bun run lint && bun run typecheck && bun test && bun scripts/ci/check-file-sizes.ts && bun scripts/verify-docs.ts`; **stop here for independent audit before beginning `WP-3B`.**
 2. **WP-3B — Lazy Loading, Vite 8 Rolldown Build, CSS Layer Order & Asset/Resource Lifecycle:**
    - Lazy-load `ThemeShowcase` (`main.tsx:53`), secondary workspaces/modals (`App.tsx:22-61`), and `@mantine/dates` (36,464 B) / `@mantine/schedule` (110,307 B) CSS while keeping the explicit `@layer` precedence declaration in entry CSS.
    - Strip `oxbox` from browser chunks (`render-note/compiler.ts:3-7,209`); migrate deprecated `rollupOptions` to `build.rolldownOptions` (`vite.config.ts:32`); scope `Cache-Control: immutable` strictly to `assets/*` (`serving.rs:302-315`); verify all worker and WASM assets in actual `build/web` output.
