@@ -1803,3 +1803,16 @@ Mapped into Phase 3, without new dependencies:
 - Seed the initial CodeMirror compartments with the options instead of dispatching reconfigure transactions on mount.
 - Both Graphviz packages are live today: `@viz-js/viz` in the host worker and `@p10node/graphviz` in the sandboxed iframe. They are not duplicates by accident; only unify if one package can serve both contexts with equal rendering (the sandbox's opaque origin cannot share the host worker), and otherwise record why both stay.
 - Render Note: dynamic-import `oxbox` inside `ensureInit()` (verified `compiler.ts:3`) so its JS glue leaves the main-thread workspace chunk.
+
+---
+
+## 19. Post-migration Wunderbaum replacement (future phase)
+
+This phase is post-migration and separate from Phases 3, 3P-1..3, and 4-6 (see section 16 and the execution order).
+
+### Temporary coverage gap (tree sorting / Mantine submenu)
+
+- **Skipped test:** `tests/browser/tree-sorting.pwspec.ts` - "per-branch override wins over the global sort" (`test.fixme`).
+- **Reason:** full-shard Playwright runs can leave the Mantine `Menu.Sub` "Sort children by" dropdown unmounted or mounted-but-not-visible, causing a flaky submenu interaction unrelated to sort correctness.
+- **Coverage gap:** no automated browser assertion currently verifies per-branch tree sort override selection through the context-menu submenu.
+- **Restore when:** React Arborist is integrated in the Wunderbaum replacement phase; restore equivalent per-branch sort override coverage against the new tree UI.
