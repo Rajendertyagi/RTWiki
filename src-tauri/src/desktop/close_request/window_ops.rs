@@ -122,11 +122,15 @@ impl CloseRequestManager {
     host: &H,
     followup: Option<(u64, u64)>,
   ) -> Result<WindowOpOutcome, String> {
-    if is_exit_active(&host.shutdown_snapshot()) {
-      if let Some((req_id, rev)) = followup {
-        {
-          let _meta = self.lock_meta();
-          self.state_tx.send_if_modified(|state| {
+    let (claimed, skipped_exit, superseded_emit) = {
+      let mut meta = self.lock_meta();
+      let mut did_claim = false;
+      let mut did_skip_exit = false;
+      let mut did_supersede = false;
+      self.state_tx.send_if_modified(|state| {
+        if is_exit_active(&host.shutdown_snapshot()) {
+          did_skip_exit = true;
+          if let Some((req_id, rev)) = followup {
             record_resolution(
               state,
               req_id,
@@ -135,18 +139,11 @@ impl CloseRequestManager {
               CloseResolutionStatus::Superseded,
             );
             state.snapshot_version = state.snapshot_version.saturating_add(1);
-            true
-          });
+            did_supersede = true;
+            return true;
+          }
+          return false;
         }
-        let _ = host.emit_close_request();
-      }
-      return Ok(WindowOpOutcome::SkippedExitActive);
-    }
-    let (claimed, superseded_emit) = {
-      let mut meta = self.lock_meta();
-      let mut did_claim = false;
-      let mut did_supersede = false;
-      self.state_tx.send_if_modified(|state| {
         if state.resolving {
           match meta.pending_window_op {
             None => {
@@ -194,8 +191,14 @@ impl CloseRequestManager {
           true
         }
       });
-      (did_claim, did_supersede)
+      (did_claim, did_skip_exit, did_supersede)
     };
+    if skipped_exit {
+      if superseded_emit {
+        let _ = host.emit_close_request();
+      }
+      return Ok(WindowOpOutcome::SkippedExitActive);
+    }
     if !claimed {
       if superseded_emit {
         let _ = host.emit_close_request();

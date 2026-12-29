@@ -81,6 +81,7 @@ export interface CloseRequestController {
   readonly showHeadlessSaving: boolean
   readonly pendingLostReplyReconcile: boolean
   readonly reconcileExhausted: boolean
+  readonly lifecycleReconcileFailed: boolean
   readonly isEditingLocked: boolean
   readonly beginStopServer: () => Promise<boolean>
   readonly resolveChoice: (
@@ -137,6 +138,8 @@ export function errorMessageForFlush(
     case 'attachment-commit-timeout':
     case 'attachment-upload-timeout':
       return 'An attachment upload is still finishing. Retry saving or quit without saving.'
+    case 'flush-timeout':
+      return 'Saving timed out before finishing. Retry saving, cancel, or quit without saving.'
     case 'cancelled':
       return 'Save was cancelled. Choose an action below or cancel.'
     default:
@@ -152,17 +155,27 @@ export async function invokeCloseCommand(
   return withTimeout(adapter.invoke(command, args), adapter.timeoutMs, adapter.timer)
 }
 
-export async function fetchCloseAndLifecycle(adapter: CloseRequestAdapter): Promise<{
-  close: CloseRequestSnapshot | null
-  lifecycle: BackendLifecycleSnapshot | null
-}> {
+export interface CloseAndLifecycleFetchResult {
+  readonly close: CloseRequestSnapshot | null
+  readonly closeOk: boolean
+  readonly lifecycle: BackendLifecycleSnapshot | null
+  readonly lifecycleOk: boolean
+}
+
+export async function fetchCloseAndLifecycle(
+  adapter: CloseRequestAdapter
+): Promise<CloseAndLifecycleFetchResult> {
   const [closeRaw, lifecycleRaw] = await Promise.all([
-    invokeCloseCommand(adapter, 'get_close_request_state'),
+    invokeCloseCommand(adapter, 'get_close_request_state').catch(() => null),
     invokeCloseCommand(adapter, 'get_backend_lifecycle').catch(() => null)
   ])
+  const close = closeRaw !== null ? parseCloseRequestSnapshot(closeRaw) : null
+  const lifecycle = lifecycleRaw !== null ? parseBackendLifecycleSnapshot(lifecycleRaw) : null
   return {
-    close: parseCloseRequestSnapshot(closeRaw),
-    lifecycle: lifecycleRaw !== null ? parseBackendLifecycleSnapshot(lifecycleRaw) : null
+    close,
+    closeOk: close !== null,
+    lifecycle,
+    lifecycleOk: lifecycle !== null
   }
 }
 
@@ -179,43 +192,74 @@ export async function invokeResolveClose(
   return parseResolveCloseOutcome(raw)
 }
 
+export interface CloseRequestWakeupSubscription {
+  readonly ensureListeners: () => Promise<boolean>
+  readonly areListenersReady: () => boolean
+  readonly dispose: () => void
+}
+
 export function subscribeCloseRequestWakeups(
   adapter: CloseRequestAdapter,
-  onWake: () => void,
-  onListenError: () => void
-): () => void {
+  onWake: () => void
+): CloseRequestWakeupSubscription {
   let disposed = false
   let unlistenClose: (() => void) | null = null
   let unlistenLifecycle: (() => void) | null = null
+  let attachInFlight: Promise<boolean> | null = null
+
   const wake = (): void => {
     if (!disposed) onWake()
   }
-  wake()
-  void Promise.all([
-    adapter.listen(CLOSE_REQUEST_EVENT, wake).then((fn) => {
-      if (disposed) fn()
-      else unlistenClose = fn
-    }),
-    adapter.listen(BACKEND_LIFECYCLE_EVENT, wake).then((fn) => {
-      if (disposed) fn()
-      else unlistenLifecycle = fn
-    })
-  ])
-    .then(() => wake())
-    .catch(() => {
-      if (!disposed) onListenError()
-    })
+
+  const areListenersReady = (): boolean => unlistenClose !== null && unlistenLifecycle !== null
+
+  const ensureListeners = async (): Promise<boolean> => {
+    if (disposed) return false
+    if (areListenersReady()) return true
+    if (attachInFlight !== null) return attachInFlight
+    const tasks: Array<Promise<void>> = []
+    if (unlistenClose === null) {
+      tasks.push(
+        adapter.listen(CLOSE_REQUEST_EVENT, wake).then((fn) => {
+          if (disposed) fn()
+          else unlistenClose = fn
+        })
+      )
+    }
+    if (unlistenLifecycle === null) {
+      tasks.push(
+        adapter.listen(BACKEND_LIFECYCLE_EVENT, wake).then((fn) => {
+          if (disposed) fn()
+          else unlistenLifecycle = fn
+        })
+      )
+    }
+    attachInFlight = Promise.allSettled(tasks)
+      .then(() => !disposed && areListenersReady())
+      .finally(() => {
+        attachInFlight = null
+      })
+    return attachInFlight
+  }
+
   const onFocus = (): void => wake()
   const onVisibility = (): void => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') wake()
   }
   if (typeof window !== 'undefined') window.addEventListener('focus', onFocus)
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
-  return () => {
-    disposed = true
-    unlistenClose?.()
-    unlistenLifecycle?.()
-    if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+
+  return {
+    ensureListeners,
+    areListenersReady,
+    dispose: () => {
+      disposed = true
+      unlistenClose?.()
+      unlistenLifecycle?.()
+      unlistenClose = null
+      unlistenLifecycle = null
+      if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
   }
 }

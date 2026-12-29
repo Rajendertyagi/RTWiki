@@ -13,6 +13,7 @@ import {
   CLOSE_REQUEST_HEADLESS_DELAY_MS,
   CLOSE_REQUEST_RETRY_DELAYS_MS,
   type CloseRequestController,
+  type CloseRequestWakeupSubscription,
   computeEditingLocked,
   errorMessageForFlush,
   fetchCloseAndLifecycle,
@@ -27,16 +28,10 @@ import {
 } from './close-request-adapter.js'
 
 export {
-  CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
-  CLOSE_REQUEST_HEADLESS_DELAY_MS,
-  CLOSE_REQUEST_IPC_TIMEOUT_MS,
-  CLOSE_REQUEST_RETRY_DELAYS_MS,
-  type CloseRequestAdapter,
-  type CloseRequestController,
-  computeEditingLocked,
-  resetCloseRequestAdapterForTests,
-  setCloseRequestAdapterForTests,
-  type UseCloseRequestOptions
+  CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS, CLOSE_REQUEST_HEADLESS_DELAY_MS,
+  CLOSE_REQUEST_IPC_TIMEOUT_MS, CLOSE_REQUEST_RETRY_DELAYS_MS,
+  type CloseRequestAdapter, type CloseRequestController, computeEditingLocked,
+  resetCloseRequestAdapterForTests, setCloseRequestAdapterForTests, type UseCloseRequestOptions
 } from './close-request-adapter.js'
 
 export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestController {
@@ -52,6 +47,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const [showHeadlessSaving, setShowHeadlessSaving] = useState(false)
   const [pendingLostReplyReconcile, setPendingLostReplyReconcile] = useState(false)
   const [reconcileExhausted, setReconcileExhausted] = useState(false)
+  const [lifecycleReconcileFailed, setLifecycleReconcileFailed] = useState(false)
 
   const mountedRef = useRef(true)
   const snapshotRef = useRef<CloseRequestSnapshot | null>(null)
@@ -72,8 +68,8 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const retryTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
   const headlessTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
   const quitResetTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
+  const wakeupsRef = useRef<CloseRequestWakeupSubscription | null>(null)
   const reconcileFnRef = useRef<() => Promise<void>>(async () => {})
-
   const syncQuiescenceLock = useCallback((): void => {
     const locked = computeEditingLocked({
       localInFlight: localInFlightRef.current,
@@ -107,17 +103,10 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     [syncQuiescenceLock]
   )
 
-  const clearHeadlessTimer = useCallback((): void => {
-    if (headlessTimerRef.current !== null) {
-      getCloseRequestAdapter().timer.clearTimeout(headlessTimerRef.current)
-      headlessTimerRef.current = null
-    }
-  }, [])
-
-  const clearRetryTimer = useCallback((): void => {
-    if (retryTimerRef.current !== null) {
-      getCloseRequestAdapter().timer.clearTimeout(retryTimerRef.current)
-      retryTimerRef.current = null
+  const clearTimer = useCallback((ref: { current: ReturnType<TimerAdapter['setTimeout']> | null }): void => {
+    if (ref.current !== null) {
+      getCloseRequestAdapter().timer.clearTimeout(ref.current)
+      ref.current = null
     }
   }, [])
 
@@ -230,19 +219,27 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     reconcileGenRef.current += 1
     const myGen = reconcileGenRef.current
     try {
-      const { close: parsedClose, lifecycle: parsedLifecycle } = await fetchCloseAndLifecycle(adapter)
+      const wakeups = wakeupsRef.current
+      const listenersOk = wakeups ? await wakeups.ensureListeners() : true
       if (!mountedRef.current || myGen !== reconcileGenRef.current) return
-      if (!parsedClose || (pendingLostReplyRef.current && !parsedLifecycle)) {
-        scheduleBoundedRetry()
-        return
-      }
-      const mergedClose = applySnapshot(parsedClose)
-      const mergedLifecycle = parsedLifecycle ? applyBackendLifecycle(parsedLifecycle) : lifecycleRef.current
+      const { close, closeOk, lifecycle, lifecycleOk } = await fetchCloseAndLifecycle(adapter)
+      if (!mountedRef.current || myGen !== reconcileGenRef.current) return
+      const mergedClose = close ? applySnapshot(close) : snapshotRef.current
+      const mergedLifecycle = lifecycle ? applyBackendLifecycle(lifecycle) : lifecycleRef.current
+      setLifecycleReconcileFailed(!lifecycleOk)
       if (pendingLostReplyRef.current) {
+        if (!closeOk || !lifecycleOk || !mergedClose) {
+          scheduleBoundedRetry()
+          return
+        }
         await evaluateLostReplyAfterReconcile(mergedClose, mergedLifecycle, myGen)
+        if (!listenersOk && !pendingLostReplyRef.current) scheduleBoundedRetry()
+      } else if (!closeOk || !lifecycleOk || !listenersOk) {
+        scheduleBoundedRetry()
       } else {
         retryIndexRef.current = 0
-        clearRetryTimer()
+        clearTimer(retryTimerRef)
+        setReconcileExhausted(false)
       }
     } catch {
       if (mountedRef.current) scheduleBoundedRetry()
@@ -253,7 +250,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         void reconcileFnRef.current()
       }
     }
-  }, [applyBackendLifecycle, applySnapshot, clearRetryTimer, evaluateLostReplyAfterReconcile, scheduleBoundedRetry])
+  }, [applyBackendLifecycle, applySnapshot, clearTimer, evaluateLostReplyAfterReconcile, scheduleBoundedRetry])
 
   reconcileFnRef.current = reconcile
 
@@ -265,23 +262,19 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         mountedRef.current = false
       }
     }
-    const unsubscribe = subscribeCloseRequestWakeups(
-      adapter,
-      () => void reconcileFnRef.current(),
-      () => scheduleBoundedRetry()
-    )
+    const wakeups = subscribeCloseRequestWakeups(adapter, () => void reconcileFnRef.current())
+    wakeupsRef.current = wakeups
+    void reconcileFnRef.current()
     return () => {
       mountedRef.current = false
-      unsubscribe()
-      clearRetryTimer()
-      clearHeadlessTimer()
-      if (quitResetTimerRef.current !== null) {
-        adapter.timer.clearTimeout(quitResetTimerRef.current)
-        quitResetTimerRef.current = null
-      }
+      wakeupsRef.current = null
+      wakeups.dispose()
+      clearTimer(retryTimerRef)
+      clearTimer(headlessTimerRef)
+      clearTimer(quitResetTimerRef)
       releaseCloseQuiescence()
     }
-  }, [clearHeadlessTimer, clearRetryTimer, scheduleBoundedRetry])
+  }, [clearTimer])
 
   const executeResolve = useCallback(
     async (
@@ -302,7 +295,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       setErrorKind(null)
       setReconcileExhausted(false)
       if (headless) {
-        clearHeadlessTimer()
+        clearTimer(headlessTimerRef)
         headlessTimerRef.current = adapter.timer.setTimeout(() => {
           headlessTimerRef.current = null
           if (mountedRef.current && localInFlightRef.current && flushGenRef.current === myFlushGen) {
@@ -312,7 +305,12 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       }
       syncQuiescenceLock()
       try {
-        const flushResult = await flushAndVerifyRef.current()
+        let flushResult: Awaited<ReturnType<typeof flushAndVerifyRef.current>>
+        try {
+          flushResult = await flushAndVerifyRef.current()
+        } catch {
+          flushResult = { ok: false, reason: 'flush-failed' }
+        }
         if (!mountedRef.current || flushGenRef.current !== myFlushGen) return
         if (!flushResult.ok) {
           setError(errorMessageForFlush(flushResult.reason))
@@ -326,6 +324,17 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         resolveGenRef.current += 1
         const myResolveGen = resolveGenRef.current
         let outcome: Awaited<ReturnType<typeof invokeResolveClose>>
+        const enterLostReply = (message: string): void => {
+          lostReplyTargetRef.current = { requestId: targetRequestId, revision: targetRevision }
+          pendingLostReplyRef.current = true
+          retryIndexRef.current = 0
+          clearTimer(retryTimerRef)
+          setPendingLostReplyReconcile(true)
+          setError(message)
+          setErrorKind('reconcile')
+          syncQuiescenceLock()
+          void reconcileFnRef.current()
+        }
         try {
           outcome = await invokeResolveClose(adapter, targetRequestId, targetRevision, action, rememberChoice)
         } catch (err) {
@@ -336,21 +345,12 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
             void reconcileFnRef.current()
             return
           }
-          lostReplyTargetRef.current = { requestId: targetRequestId, revision: targetRevision }
-          pendingLostReplyRef.current = true
-          retryIndexRef.current = 0
-          setPendingLostReplyReconcile(true)
-          setError(err instanceof Error ? err.message : 'Close action timed out. Checking state…')
-          setErrorKind('reconcile')
-          syncQuiescenceLock()
-          void reconcileFnRef.current()
+          enterLostReply(err instanceof Error ? err.message : 'Close action timed out. Checking state…')
           return
         }
         if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
         if (!outcome) {
-          setError('Unexpected response from desktop shell.')
-          setErrorKind('ipc')
-          void reconcileFnRef.current()
+          enterLostReply('Unexpected response from desktop shell. Checking state…')
           return
         }
         applySnapshot(outcome.snapshot)
@@ -362,7 +362,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
           setErrorKind(null)
         }
       } finally {
-        clearHeadlessTimer()
+        clearTimer(headlessTimerRef)
         if (mountedRef.current) {
           setShowHeadlessSaving(false)
           setBusy(false)
@@ -373,7 +373,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         }
       }
     },
-    [applySnapshot, clearHeadlessTimer, syncQuiescenceLock]
+    [applySnapshot, clearTimer, syncQuiescenceLock]
   )
 
   useEffect(() => {
@@ -453,6 +453,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const retry = useCallback(async (): Promise<void> => {
     if (pendingLostReplyRef.current) {
       retryIndexRef.current = 0
+      clearTimer(retryTimerRef)
       setReconcileExhausted(false)
       setError(null)
       setErrorKind(null)
@@ -467,17 +468,14 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       autoFlushKeyRef.current = `${pending.requestId}:${pending.revision}:${pending.effectiveAction}`
       await executeResolve(pending.effectiveAction, undefined, false)
     }
-  }, [executeResolve])
+  }, [clearTimer, executeResolve])
 
   const forceQuit = useCallback(async (): Promise<void> => {
     const adapter = getCloseRequestAdapter()
     if (!adapter.isNative()) return
     quitGenRef.current += 1
     const myQuitGen = quitGenRef.current
-    if (quitResetTimerRef.current !== null) {
-      adapter.timer.clearTimeout(quitResetTimerRef.current)
-      quitResetTimerRef.current = null
-    }
+    clearTimer(quitResetTimerRef)
     setForceQuitting(true)
     try {
       await invokeCloseCommand(adapter, 'quit_application')
@@ -496,7 +494,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       setError('Could not quit RTWiki. Please close the window manually.')
       setErrorKind('ipc')
     }
-  }, [])
+  }, [clearTimer])
 
   const isEditingLocked = computeEditingLocked({
     localInFlight: localInFlightRef.current || busy,
@@ -515,6 +513,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     showHeadlessSaving,
     pendingLostReplyReconcile,
     reconcileExhausted,
+    lifecycleReconcileFailed,
     isEditingLocked,
     beginStopServer,
     resolveChoice,

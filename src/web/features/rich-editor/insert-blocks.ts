@@ -652,13 +652,13 @@ function imageEntry(): InsertEntry {
             const block = { type: 'image', props: { url } } as never
             if (replaceAnchor) editor.updateBlock(anchor, block)
             else editor.insertBlocks([block], anchor, 'after')
-            editor.focus()
+            if (!isCloseQuiesced()) editor.focus()
           } finally {
             endAttachmentMutation(token)
           }
         })
         .catch(() => {
-          editor.focus()
+          if (!isCloseQuiesced()) editor.focus()
         })
     }
   }
@@ -700,13 +700,13 @@ function documentEntry(): InsertEntry {
             const block = { type: 'documentBlock', props: { url, name: file.name } } as never
             if (replaceAnchor) editor.updateBlock(anchor, block)
             else editor.insertBlocks([block], anchor, 'after')
-            editor.focus()
+            if (!isCloseQuiesced()) editor.focus()
           } finally {
             endAttachmentMutation(token)
           }
         })
         .catch(() => {
-          editor.focus()
+          if (!isCloseQuiesced()) editor.focus()
         })
     }
   }

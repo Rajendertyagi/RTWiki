@@ -180,6 +180,7 @@ export function App(): JSX.Element {
   }, [])
   const closeRequest = useCloseRequest({ flushAndVerify: flushAndVerifyForClose })
   const flushQuietly = useCallback(async (): Promise<boolean> => {
+    if (isCloseQuiesced()) return false
     if (quickEditHandleRef.current?.isDirty()) {
       const qeOk = await quickEditHandleRef.current.flush()
       if (!qeOk) {
@@ -483,6 +484,7 @@ export function App(): JSX.Element {
   // writes race optimistic version concurrency; desktop closes use P2-6 close_request.
 
   const handleStop = useCallback((): void => {
+    if (isCloseQuiesced()) return
     setStopDialogOpen(true)
   }, [])
 
@@ -798,6 +800,7 @@ export function App(): JSX.Element {
   const [finderOpen, setFinderOpen] = useState(false)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (isCloseQuiesced()) return
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setFinderOpen((open) => !open)
@@ -858,6 +861,7 @@ export function App(): JSX.Element {
     template?: RichTemplateKey,
     templateId?: string
   ): Promise<void> => {
+    if (isCloseQuiesced()) return
     // A user template is copied server-side verbatim (content, type, icon and
     // colour); built-in rich presets keep the client-side content path.
     const content =
@@ -881,6 +885,7 @@ export function App(): JSX.Element {
    */
   const handleCreateBlank = useCallback(
     async (kind: BlankOfficeKind, title: string): Promise<void> => {
+      if (isCloseQuiesced()) return
       try {
         const name = blankOfficeDisplayName(kind)
         const file = new File([buildBlankOfficeFile(kind)], name, {
@@ -1004,6 +1009,7 @@ export function App(): JSX.Element {
   }
 
   const handleTabClose = async (pageId: string): Promise<void> => {
+    if (isCloseQuiesced()) return
     const isActive = controller.selectedPage?.id === pageId
     if (isActive && !(await flushQuietly())) return
     debugLog('navigation', 'nav_tab_closed', { pageId })
@@ -1048,6 +1054,7 @@ export function App(): JSX.Element {
       expectedVersion?: number,
       source: 'main' | 'quick-edit' = 'main'
     ): Promise<Page | null> => {
+      if (isCloseQuiesced()) return null
       const updated = await controller.renamePage(id, title, expectedVersion, source)
       if (updated) {
         setOpenTabs((prev) => renameInTabs(prev, id, updated.title, UI_TEXT.untitledPage))
@@ -1187,7 +1194,7 @@ export function App(): JSX.Element {
             onSelect={handleSelectPage}
             searchInputRef={searchInputRef}
             onRename={async (id, title) => (await handleRenamePage(id, title)) !== null}
-            onDuplicate={(id) => void controller.duplicatePage(id)}
+            onDuplicate={(id) => void handleDuplicate(id)}
             onToggleTemplate={(id, next) => void controller.savePageFlags(id, { isTemplate: next })}
             onToggleSnippet={(id, next) => void controller.savePageFlags(id, { isSnippet: next })}
             onDelete={handleDeleteRequest}

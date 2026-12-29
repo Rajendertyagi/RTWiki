@@ -292,7 +292,7 @@ impl CloseRequestManager {
     enum Phase2b {
       Commit,
       Ignored(PostShutdownNativeAction),
-      Stale,
+      Stale(PostShutdownNativeAction),
     }
     let phase_2b = {
       let mut meta = self.lock_meta();
@@ -310,8 +310,14 @@ impl CloseRequestManager {
           .as_ref()
           .is_some_and(|p| p.request_id == request_id && p.revision == revision);
         if !matches {
-          result = Phase2b::Stale;
-          return false;
+          let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b, true);
+          let modified = !matches!(post, PostShutdownNativeAction::None)
+            || state.pending.is_none();
+          if modified {
+            state.snapshot_version = state.snapshot_version.saturating_add(1);
+          }
+          result = Phase2b::Stale(post);
+          return modified;
         }
         let committed = state.pending.take();
         meta.pending_since = None;
@@ -331,7 +337,8 @@ impl CloseRequestManager {
           snapshot: self.snapshot_with_shutdown(host.shutdown_snapshot()),
         });
       }
-      Phase2b::Stale => {
+      Phase2b::Stale(post) => {
+        self.execute_post_shutdown_action(&host, post);
         self.drain_pending_window_ops_and_release_resolving_with_host(&host);
         guard.disarm();
         return Ok(ResolveCloseOutcome {

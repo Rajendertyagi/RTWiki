@@ -28,7 +28,7 @@
 //! Settings changes apply without restart and the close handler never opens
 //! the database.
 //!
-//! The Rust-side `on_close_request` handler acts as a safety net: it fires
+//! The Rust-side `handle_window_close_requested` handler acts as a safety net: it fires
 //! whenever `win.close()` is called (including from the JS chrome), so the
 //! behaviour is always honoured even if the JS component fails to load.
 /// Phase 2 backend foundation (plan §2.2 `core/`): config/paths, logger,

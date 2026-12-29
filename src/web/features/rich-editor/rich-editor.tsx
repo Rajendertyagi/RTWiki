@@ -13,7 +13,7 @@ import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
-import { registerCompositionProbe } from '../../services/close-quiesce.js'
+import { isCloseQuiesced, registerCompositionProbe } from '../../services/close-quiesce.js'
 import { updatePage } from '../../services/pages-api.js'
 import { getTheme, RTWIKI_SCROLL } from '../../theme/registry.js'
 import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
@@ -429,7 +429,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     let cancelled = false
     const startedAt = Date.now()
     const tick = (): void => {
-      if (cancelled) return
+      if (cancelled || isCloseQuiesced()) return
       const editorEl = document.querySelector('.bn-editor')
       const active = document.activeElement as HTMLElement | null
       const editorHasFocus = editorEl !== null && active !== null && editorEl.contains(active)

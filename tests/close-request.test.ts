@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import React from 'react'
+import { CLOSE_REQUEST_EVENT } from '@rtwiki/shared/constants'
 import { createRoot, type Root } from 'react-dom/client'
 import type { BackendLifecycleSnapshot } from '../src/shared/schemas/backend-lifecycle.js'
+import { BACKEND_LIFECYCLE_EVENT } from '../src/web/hooks/use-backend-lifecycle.js'
 import {
   type CloseRequestSnapshot,
   mergeCloseRequestSnapshot,
@@ -246,6 +248,94 @@ describe('P2-6 close-quiesce & attachment mutation tracker', () => {
     endAttachmentMutation(manual)
     expect(hasPendingAttachmentMutations()).toBe(false)
   })
+
+  it('F1: enforces overall flush budget across stalled surface.flush() and waitForIdle()', async () => {
+    const neverFlush = deferred<boolean>()
+    const stalledFlushResult = await runDualSurfaceFlushAndVerify(
+      [{ flush: () => neverFlush.promise }],
+      30
+    )
+    expect(stalledFlushResult).toEqual({ ok: false, reason: 'flush-timeout' })
+
+    const neverIdle = deferred<void>()
+    const stalledIdleResult = await runDualSurfaceFlushAndVerify(
+      [
+        {
+          flush: async () => true,
+          getSettlementSnapshot: () => ({
+            kind: 'autosave',
+            pageId: 'p-idle',
+            handle: {
+              setPaused: () => {},
+              waitForIdle: () => neverIdle.promise,
+              acknowledgeOrDiscardRevision: () => true,
+              getCurrentRevision: () => 1,
+              getPendingSnapshot: () => null
+            }
+          })
+        }
+      ],
+      30
+    )
+    expect(stalledIdleResult).toEqual({ ok: false, reason: 'flush-timeout' })
+
+    let pass = 0
+    const neverSecondFlush = deferred<boolean>()
+    let rev = 1
+    const stalledSecondPass = await runDualSurfaceFlushAndVerify(
+      [
+        {
+          flush: () => {
+            pass += 1
+            if (pass === 1) {
+              rev = 2
+              return Promise.resolve(true)
+            }
+            return neverSecondFlush.promise
+          },
+          getSettlementSnapshot: () => ({
+            kind: 'autosave',
+            pageId: 'p-pass2',
+            handle: {
+              setPaused: () => {},
+              waitForIdle: async () => {},
+              acknowledgeOrDiscardRevision: () => true,
+              getCurrentRevision: () => rev,
+              getPendingSnapshot: () => null
+            }
+          })
+        }
+      ],
+      30
+    )
+    expect(stalledSecondPass).toEqual({ ok: false, reason: 'flush-timeout' })
+  })
+
+  it('F4: bounds post-compositionend animation-frame wait within the IME settlement deadline', async () => {
+    const el = dom.window.document.createElement('div')
+    registerQuiesceContainer('main', el)
+    let composing = true
+    const unregister = registerCompositionProbe('test-ime-raf', () => composing)
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    const cancelledIds: number[] = []
+    globalThis.requestAnimationFrame = () => 777
+    globalThis.cancelAnimationFrame = (id: number) => {
+      cancelledIds.push(id)
+    }
+    try {
+      const engagePromise = engageCloseQuiescence(35)
+      composing = false
+      const result = await engagePromise
+      expect(result).toEqual({ ok: false, reason: 'ime-timeout' })
+      expect(Boolean(el.inert)).toBe(false)
+      expect(cancelledIds).toEqual([777])
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancelRaf
+      unregister()
+    }
+  })
 })
 
 function CloseRequestHarness({
@@ -451,5 +541,201 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
       await captured?.forceQuit()
     })
     expect(calls.some((c) => c.cmd === 'quit_application')).toBe(true)
+  })
+
+  it('F2: treats malformed resolve_close_request response as lost reply and preserves editing lock until invalidation', async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+    let state = closeSnap({
+      snapshotVersion: 2,
+      lastRequestId: 12,
+      pending: { requestId: 12, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+    })
+    const reconcileGate = deferred<CloseRequestSnapshot>()
+    let firstResolve = true
+    let blockReconcile = false
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [10, 20],
+      listen: async () => () => {},
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args })
+        if (cmd === 'get_close_request_state') {
+          if (blockReconcile) return reconcileGate.promise
+          return state
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        if (cmd === 'resolve_close_request') {
+          if (firstResolve) {
+            firstResolve = false
+            blockReconcile = true
+            return { status: 'bogus-malformed' }
+          }
+          state = closeSnap({ snapshotVersion: 3, pending: null })
+          return { status: 'accepted', snapshot: state }
+        }
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await captured?.resolveChoice('minimize', false)
+    })
+
+    // While reconciliation is still pending, editing MUST remain locked (D2 invariant).
+    expect(captured?.pendingLostReplyReconcile).toBe(true)
+    expect(captured?.isEditingLocked).toBe(true)
+    expect(isCloseQuiesced()).toBe(true)
+
+    blockReconcile = false
+    reconcileGate.resolve(state)
+    await flushMicrotasks()
+
+    const resolveCalls = calls.filter((c) => c.cmd === 'resolve_close_request')
+    expect(resolveCalls.length).toBe(2)
+    expect(resolveCalls[1]?.args).toEqual({ requestId: 12, revision: 1, action: 'cancel' })
+    expect(captured?.pendingLostReplyReconcile).toBe(false)
+    expect(captured?.isEditingLocked).toBe(false)
+  })
+
+  it('F3: tracks failed lifecycle reconciliation independently and retries instead of treating as healthy', async () => {
+    let lifecycleCalls = 0
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [15, 30],
+      listen: async () => () => {},
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') return closeSnap({ snapshotVersion: 2 })
+        if (cmd === 'get_backend_lifecycle') {
+          lifecycleCalls += 1
+          if (lifecycleCalls === 1) throw new Error('lifecycle IPC unavailable')
+          return lifecycleSnap({ transitionId: 2, state: 'running' })
+        }
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    expect(lifecycleCalls).toBe(1)
+    expect(captured?.lifecycleReconcileFailed).toBe(true)
+
+    // Bounded retry should re-run reconciliation and recover lifecycle state.
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 40))
+    })
+    expect(lifecycleCalls).toBeGreaterThanOrEqual(2)
+    expect(captured?.lifecycleReconcileFailed).toBe(false)
+    expect(captured?.backendLifecycle?.transitionId).toBe(2)
+  })
+
+  it('F5: retries failed event-listener registration via bounded reconciliation and receives later wake-ups', async () => {
+    const listenAttempts: Record<string, number> = {}
+    const handlers = new Map<string, () => void>()
+    let closeReads = 0
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [15, 30],
+      listen: async (event, handler) => {
+        listenAttempts[event] = (listenAttempts[event] ?? 0) + 1
+        if (event === CLOSE_REQUEST_EVENT && listenAttempts[event] === 1) {
+          throw new Error('listen registration failed')
+        }
+        handlers.set(event, handler)
+        return () => {
+          handlers.delete(event)
+        }
+      },
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') {
+          closeReads += 1
+          return closeSnap({ snapshotVersion: closeReads })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    expect(listenAttempts[CLOSE_REQUEST_EVENT]).toBe(1)
+    expect(listenAttempts[BACKEND_LIFECYCLE_EVENT]).toBe(1)
+
+    // Wait for bounded retry to re-register only the failed listener.
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 45))
+    })
+    expect(listenAttempts[CLOSE_REQUEST_EVENT]).toBe(2)
+    expect(listenAttempts[BACKEND_LIFECYCLE_EVENT]).toBe(1)
+
+    const readsBeforePush = closeReads
+    await act(async () => {
+      handlers.get(CLOSE_REQUEST_EVENT)?.()
+      await new Promise<void>((r) => setTimeout(r, 5))
+    })
+    expect(closeReads).toBeGreaterThan(readsBeforePush)
+  })
+
+  it('catches rejected surface.flush() and waitForIdle() as flush-failed instead of throwing', async () => {
+    const flushErr = await runDualSurfaceFlushAndVerify(
+      [{ flush: () => Promise.reject(new Error('network down')) }],
+      1_000
+    )
+    expect(flushErr).toEqual({ ok: false, reason: 'flush-failed' })
+
+    const idleErr = await runDualSurfaceFlushAndVerify(
+      [
+        {
+          flush: () => Promise.resolve(true),
+          getSettlementSnapshot: () => ({
+            kind: 'autosave',
+            pageId: 'p1',
+            handle: {
+              waitForIdle: () => Promise.reject(new Error('idle failure')),
+              getPendingSnapshot: () => null,
+              getCurrentRevision: () => 1
+            } as unknown as import('../src/web/features/pages/use-workspace-conflict.js').AutosaveConflictHandle
+          })
+        }
+      ],
+      1_000
+    )
+    expect(idleErr).toEqual({ ok: false, reason: 'flush-failed' })
+  })
+
+  it('surfaces flush error cleanly if flushAndVerify throws unexpectedly', async () => {
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      listen: async () => () => {},
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') {
+          return closeSnap({
+            snapshotVersion: 2,
+            lastRequestId: 13,
+            pending: {
+              requestId: 13,
+              revision: 1,
+              sources: ['window-close'],
+              effectiveAction: 'ask'
+            }
+          })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    await mountHook(async () => {
+      throw new Error('unexpected flush boom')
+    })
+
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await captured?.resolveChoice('quit', false)
+    })
+    expect(captured?.errorKind).toBe('flush')
+    expect(captured?.error).toBeTruthy()
+    expect(captured?.busy).toBe(false)
   })
 })

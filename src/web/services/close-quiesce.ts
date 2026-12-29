@@ -42,6 +42,7 @@ export type DualFlushResult =
         | 'ime-timeout'
         | 'attachment-commit-timeout'
         | 'attachment-upload-timeout'
+        | 'flush-timeout'
         | 'flush-failed'
         | 'cancelled'
         | 'unsettled'
@@ -122,14 +123,33 @@ function blurActiveElement(): void {
   }
 }
 
-function nextAnimationFrame(): Promise<void> {
-  if (typeof requestAnimationFrame === 'function') {
-    return new Promise((resolve) => {
-      requestAnimationFrame(() => resolve())
-    })
-  }
+function nextAnimationFrameWithDeadline(deadlineMs: number): Promise<boolean> {
+  const remaining = deadlineMs - Date.now()
+  if (remaining <= 0) return Promise.resolve(false)
   return new Promise((resolve) => {
-    setTimeout(resolve, 0)
+    let done = false
+    let rafId: number | null = null
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+    const timeoutTimer = setTimeout(() => {
+      if (done) return
+      done = true
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer)
+      resolve(false)
+    }, remaining)
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timeoutTimer)
+      resolve(true)
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(finish)
+    } else {
+      fallbackTimer = setTimeout(finish, 0)
+    }
   })
 }
 
@@ -149,6 +169,7 @@ export async function engageCloseQuiescence(budgetMs: number): Promise<QuiesceEn
 
   // Do NOT set inert before compositionend so the browser commits IME text.
   const limitMs = Math.min(IME_SETTLE_MAX_MS, Math.max(0, budgetMs))
+  const deadline = Date.now() + limitMs
   const settled = await new Promise<boolean>((resolve) => {
     let done = false
     let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -168,15 +189,15 @@ export async function engageCloseQuiescence(budgetMs: number): Promise<QuiesceEn
     }
 
     compositionEndWaiters.add(check)
-    timeoutTimer = setTimeout(() => finish(!isAnyCompositionActive()), limitMs)
+    timeoutTimer = setTimeout(() => finish(!isAnyCompositionActive()), Math.max(0, deadline - Date.now()))
     pollTimer = setInterval(check, 16)
     blurActiveElement()
     check()
   })
 
   if (!settled) return { ok: false, reason: 'ime-timeout' }
-  await nextAnimationFrame()
-  if (isAnyCompositionActive()) return { ok: false, reason: 'ime-timeout' }
+  const frameSettled = await nextAnimationFrameWithDeadline(deadline)
+  if (!frameSettled || isAnyCompositionActive()) return { ok: false, reason: 'ime-timeout' }
   setContainersInert(true)
   return { ok: true }
 }
@@ -234,20 +255,70 @@ function didAnyRevisionAdvance(
   return false
 }
 
+function awaitWithDeadline<T>(
+  promise: Promise<T>,
+  deadlineMs: number
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  const remaining = deadlineMs - Date.now()
+  if (remaining <= 0) {
+    void promise.catch(() => {})
+    return Promise.resolve({ timedOut: true })
+  }
+  return new Promise((resolve, reject) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      resolve({ timedOut: true })
+    }, remaining)
+    promise.then(
+      (value) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ timedOut: false, value })
+      },
+      (err) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+}
+
 async function flushAndWaitIdle(
-  surfaces: readonly FlushableSurface[]
-): Promise<{ ok: true } | { ok: false; reason: 'flush-failed' | 'cancelled' }> {
+  surfaces: readonly FlushableSurface[],
+  deadlineMs: number
+): Promise<{ ok: true } | { ok: false; reason: 'flush-failed' | 'cancelled' | 'flush-timeout' }> {
   let anyFailed = false
   let anyCancelled = false
   for (const surface of surfaces) {
-    const res = await surface.flush()
-    if (res === 'cancelled') anyCancelled = true
-    else if (res === false) anyFailed = true
+    if (deadlineMs - Date.now() <= 0) return { ok: false, reason: 'flush-timeout' }
+    let res: { timedOut: true } | { timedOut: false; value: boolean | 'cancelled' }
+    try {
+      res = await awaitWithDeadline(surface.flush(), deadlineMs)
+    } catch {
+      anyFailed = true
+      continue
+    }
+    if (res.timedOut) return { ok: false, reason: 'flush-timeout' }
+    if (res.value === 'cancelled') anyCancelled = true
+    else if (res.value === false) anyFailed = true
   }
   for (const surface of surfaces) {
     const snap = surface.getSettlementSnapshot?.()
     if (snap?.kind === 'autosave' && snap.handle) {
-      await snap.handle.waitForIdle()
+      if (deadlineMs - Date.now() <= 0) return { ok: false, reason: 'flush-timeout' }
+      let idle: { timedOut: true } | { timedOut: false; value: unknown }
+      try {
+        idle = await awaitWithDeadline(snap.handle.waitForIdle(), deadlineMs)
+      } catch {
+        anyFailed = true
+        continue
+      }
+      if (idle.timedOut) return { ok: false, reason: 'flush-timeout' }
     }
   }
   if (anyFailed) return { ok: false, reason: 'flush-failed' }
@@ -282,23 +353,28 @@ export async function runDualSurfaceFlushAndVerify(
   surfaces: readonly FlushableSurface[],
   budgetMs = 15_000
 ): Promise<DualFlushResult> {
-  const startedAt = Date.now()
-  const quiesce = await engageCloseQuiescence(budgetMs)
+  const deadline = Date.now() + Math.max(0, budgetMs)
+  const remainingMs = (): number => Math.max(0, deadline - Date.now())
+
+  const quiesce = await engageCloseQuiescence(remainingMs())
   if (!quiesce.ok) return { ok: false, reason: quiesce.reason }
 
-  const remainingMs = Math.max(0, budgetMs - (Date.now() - startedAt))
-  const attachResult = await waitForPendingAttachmentMutations(remainingMs)
+  const attachResult = await waitForPendingAttachmentMutations(remainingMs())
   if (!attachResult.settled) {
     return { ok: false, reason: attachResult.reason }
   }
 
   const beforeRevisions = captureRevisions(surfaces)
-  const firstPass = await flushAndWaitIdle(surfaces)
+  const firstPass = await flushAndWaitIdle(surfaces, deadline)
   if (!firstPass.ok) return firstPass
 
   if (didAnyRevisionAdvance(beforeRevisions, surfaces) || !areSurfacesSettled(surfaces)) {
+    if (hasPendingAttachmentMutations() || hasPendingMarkdownUploadWidgets()) {
+      const attachPass2 = await waitForPendingAttachmentMutations(remainingMs())
+      if (!attachPass2.settled) return { ok: false, reason: attachPass2.reason }
+    }
     const secondRevisions = captureRevisions(surfaces)
-    const secondPass = await flushAndWaitIdle(surfaces)
+    const secondPass = await flushAndWaitIdle(surfaces, deadline)
     if (!secondPass.ok) return secondPass
     if (didAnyRevisionAdvance(secondRevisions, surfaces) || !areSurfacesSettled(surfaces)) {
       return { ok: false, reason: 'unsettled' }

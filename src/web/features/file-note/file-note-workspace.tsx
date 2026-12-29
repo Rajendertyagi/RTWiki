@@ -516,38 +516,37 @@ export default function FileNoteWorkspace({
   }, [])
 
   const flush = useCallback((): Promise<boolean | 'cancelled'> => {
-    if (flushPromiseRef.current) return flushPromiseRef.current
-    if (
-      savingRef.current ||
-      convertingRef.current ||
-      readOnly ||
-      pendingRetryRef.current !== null
-    ) {
+    if (flushPromiseRef.current) {
+      if (isCloseQuiesced() && flushResolverRef.current) resolveFlush('save')
+      return flushPromiseRef.current
+    }
+    if (savingRef.current || convertingRef.current || readOnly || pendingRetryRef.current !== null) {
       return Promise.resolve(false)
     }
     if (!dirtyRef.current) return Promise.resolve(true)
-    const promise = (async (): Promise<boolean | 'cancelled'> => {
-      const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
-        flushResolverRef.current = resolve
-        setFlushPromptOpen(true)
-      })
-      if (choice === 'cancel') return 'cancelled'
-      if (choice === 'discard') {
-        dirtyRef.current = false
-        saveFailedRef.current = false
-        setPendingRetryPayload(null)
-        setDirty(false)
-        return true
-      }
-      return saveViaController()
-    })()
+    const promise = isCloseQuiesced() ? saveViaController()
+      : (async (): Promise<boolean | 'cancelled'> => {
+          const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
+            flushResolverRef.current = resolve
+            setFlushPromptOpen(true)
+          })
+          if (choice === 'cancel') return 'cancelled'
+          if (choice === 'discard') {
+            dirtyRef.current = false
+            saveFailedRef.current = false
+            setPendingRetryPayload(null)
+            setDirty(false)
+            return true
+          }
+          return saveViaController()
+        })()
     flushPromiseRef.current = promise
     const clear = (): void => {
       if (flushPromiseRef.current === promise) flushPromiseRef.current = null
     }
     void promise.then(clear, clear)
     return promise
-  }, [readOnly, saveViaController, setPendingRetryPayload])
+  }, [readOnly, resolveFlush, saveViaController, setPendingRetryPayload])
 
   useEffect(() => {
     onFlushRef?.(flush)
@@ -570,6 +569,7 @@ export default function FileNoteWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return
+      if (isCloseQuiesced()) { event.preventDefault(); event.stopPropagation(); return }
       if (!dirtyRef.current || readOnly) return
       event.preventDefault()
       event.stopPropagation()
