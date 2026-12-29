@@ -107,7 +107,10 @@ impl CloseRequestManager {
     self.meta.try_lock().is_err()
   }
 
-  pub(crate) fn snapshot_with_shutdown(&self, snap: ShutdownIntentSnapshot) -> CloseRequestSnapshot {
+  pub(crate) fn snapshot_with_shutdown(
+    &self,
+    snap: ShutdownIntentSnapshot,
+  ) -> CloseRequestSnapshot {
     let state = self.state_rx.borrow().clone();
     CloseRequestSnapshot {
       pending: state.pending,
@@ -162,7 +165,8 @@ impl CloseRequestManager {
               emit = true;
               let stale_activity = meta.pending_since.is_some_and(|since| {
                 now.saturating_duration_since(since) >= UNRESPONSIVE_HINT_THRESHOLD
-                  && self.last_frontend_activity_ms.load(Ordering::Acquire) <= self.elapsed_ms(since)
+                  && self.last_frontend_activity_ms.load(Ordering::Acquire)
+                    <= self.elapsed_ms(since)
               });
               if was_pending && stale_activity && !meta.unresponsive_dialog_open {
                 meta.unresponsive_dialog_open = true;
@@ -197,7 +201,11 @@ impl CloseRequestManager {
         state.snapshot_version = state.snapshot_version.saturating_add(1);
         true
       });
-      (emit, reveal && !self.state_rx.borrow().resolving, dialog_req)
+      (
+        emit,
+        reveal && !self.state_rx.borrow().resolving,
+        dialog_req,
+      )
     };
     if should_reveal {
       let _ = self.request_show_main_with_host(host);
@@ -250,7 +258,11 @@ impl CloseRequestManager {
       let mut meta = self.lock_meta();
       meta.unresponsive_dialog_open = false;
       let state = self.state_rx.borrow();
-      match state.pending.as_ref().filter(|p| p.request_id == request_id) {
+      match state
+        .pending
+        .as_ref()
+        .filter(|p| p.request_id == request_id)
+      {
         Some(p) if !is_exit_active(&snap) => {
           if quit_without_saving {
             Action::Quit { rev: p.revision }

@@ -43,7 +43,9 @@ pub(crate) fn reveal_main_window(app: &AppHandle) {
     }
     Ok(WindowOpOutcome::Queued | WindowOpOutcome::SkippedExitActive) => {}
     Err(err) => {
-      log::warn!("reveal_main_window failed; leaving window_revealed=false for fallback retry: {err}");
+      log::warn!(
+        "reveal_main_window failed; leaving window_revealed=false for fallback retry: {err}"
+      );
     }
   }
 }
@@ -121,7 +123,6 @@ pub(crate) async fn refresh_close_behavior_from(
   refreshed
 }
 
-
 /// Called by the frontend once React has actually mounted and rendered. This
 /// is the authoritative "the app is on screen" signal: WebView2 fires
 /// `PageLoadEvent::Finished` even for an `ERR_CONNECTION_REFUSED` error page,
@@ -133,7 +134,6 @@ pub(crate) fn app_ready(app: AppHandle) {
   log::info!("app_ready invoked");
   reveal_main_window(&app);
 }
-
 
 #[cfg(test)]
 mod tests {

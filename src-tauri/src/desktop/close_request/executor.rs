@@ -114,7 +114,12 @@ impl CloseRequestManager {
     let remember = remember_choice == Some(true);
 
     enum Phase1Decision {
-      Immediate(Result<ResolveCloseOutcome, String>, bool, PostShutdownNativeAction, bool),
+      Immediate(
+        Result<ResolveCloseOutcome, String>,
+        bool,
+        PostShutdownNativeAction,
+        bool,
+      ),
       Spawn,
     }
     let decision = {
@@ -154,7 +159,10 @@ impl CloseRequestManager {
                 (eff, action),
                 (CloseEffectiveAction::Minimize, CloseResolveAction::Minimize)
                   | (CloseEffectiveAction::Quit, CloseResolveAction::Quit)
-                  | (CloseEffectiveAction::StopServer, CloseResolveAction::StopServer)
+                  | (
+                    CloseEffectiveAction::StopServer,
+                    CloseResolveAction::StopServer
+                  )
               )
           }
         };
@@ -167,9 +175,14 @@ impl CloseRequestManager {
         if remember {
           let pure_window_close = p.sources.len() == 1
             && p.sources[0] == CloseTriggerSource::WindowClose
-            && matches!(action, CloseResolveAction::Minimize | CloseResolveAction::Quit);
+            && matches!(
+              action,
+              CloseResolveAction::Minimize | CloseResolveAction::Quit
+            );
           if !pure_window_close {
-            return Err("rememberChoice is only valid for window-close minimize or quit".to_string());
+            return Err(
+              "rememberChoice is only valid for window-close minimize or quit".to_string(),
+            );
           }
           if !owned_running {
             return Err(
@@ -185,7 +198,13 @@ impl CloseRequestManager {
           self.state_tx.send_if_modified(|state| {
             state.pending = None;
             meta.pending_since = None;
-            record_resolution(state, request_id, revision, action, CloseResolutionStatus::Cancelled);
+            record_resolution(
+              state,
+              request_id,
+              revision,
+              action,
+              CloseResolutionStatus::Cancelled,
+            );
             state.snapshot_version = state.snapshot_version.saturating_add(1);
             true
           });
@@ -202,7 +221,13 @@ impl CloseRequestManager {
           let mut post = PostShutdownNativeAction::None;
           let mut claimed = false;
           self.state_tx.send_if_modified(|state| {
-            record_resolution(state, request_id, revision, action, CloseResolutionStatus::Superseded);
+            record_resolution(
+              state,
+              request_id,
+              revision,
+              action,
+              CloseResolutionStatus::Superseded,
+            );
             post = take_post_shutdown_followup_locked(&mut meta, state, &snap);
             if !matches!(post, PostShutdownNativeAction::None) || meta.pending_window_op.is_some() {
               state.resolving = true;
@@ -265,8 +290,13 @@ impl CloseRequestManager {
     action: CloseResolveAction,
     remember: bool,
   ) -> Result<ResolveCloseOutcome, String> {
-    let mut guard =
-      ExecutorOwnershipGuard::new(Arc::clone(&self), host.clone(), request_id, revision, action);
+    let mut guard = ExecutorOwnershipGuard::new(
+      Arc::clone(&self),
+      host.clone(),
+      request_id,
+      revision,
+      action,
+    );
 
     // Phase 2a: independent async preference persistence (outside mutex).
     if remember {
@@ -281,7 +311,13 @@ impl CloseRequestManager {
           let mut meta = self.lock_meta();
           let mut post_action = PostShutdownNativeAction::None;
           self.state_tx.send_if_modified(|state| {
-            record_resolution(state, request_id, revision, action, CloseResolutionStatus::Failed);
+            record_resolution(
+              state,
+              request_id,
+              revision,
+              action,
+              CloseResolutionStatus::Failed,
+            );
             post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap);
             state.snapshot_version = state.snapshot_version.saturating_add(1);
             true
@@ -307,7 +343,13 @@ impl CloseRequestManager {
       let mut result = Phase2b::Commit;
       self.state_tx.send_if_modified(|state| {
         if !can_commit(action, &snap_2b) {
-          record_resolution(state, request_id, revision, action, CloseResolutionStatus::Superseded);
+          record_resolution(
+            state,
+            request_id,
+            revision,
+            action,
+            CloseResolutionStatus::Superseded,
+          );
           let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b);
           state.snapshot_version = state.snapshot_version.saturating_add(1);
           result = Phase2b::Ignored(post);
@@ -319,8 +361,7 @@ impl CloseRequestManager {
           .is_some_and(|p| p.request_id == request_id && p.revision == revision);
         if !matches {
           let post = take_post_shutdown_followup_locked(&mut meta, state, &snap_2b);
-          let modified = !matches!(post, PostShutdownNativeAction::None)
-            || state.pending.is_none();
+          let modified = !matches!(post, PostShutdownNativeAction::None) || state.pending.is_none();
           if modified {
             state.snapshot_version = state.snapshot_version.saturating_add(1);
           }

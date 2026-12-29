@@ -351,3 +351,20 @@ export function resetAttachmentMutationTrackerForTests(): void {
   mutationChangeListeners.clear()
   markdownUploadProbes.clear()
 }
+
+export function bindBlockNoteCloseQuiescence(
+  instanceId: number,
+  editor: BlockNoteLikeEditor,
+  registerProbe: (key: string, probe: () => boolean) => () => void
+): () => void {
+  const unregisterProbe = registerProbe(`pm-${instanceId}`, () =>
+    Boolean(
+      (editor as unknown as { prosemirrorView?: { composing?: boolean } }).prosemirrorView
+        ?.composing
+    )
+  )
+  return () => {
+    unregisterProbe()
+    releaseBlockNoteEditorTokens(instanceId)
+  }
+}

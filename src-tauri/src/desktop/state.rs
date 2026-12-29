@@ -13,7 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-
 /// Pre-bind startup failure surfaced by the desktop shell before HTTP exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,7 +146,6 @@ impl BackendSlot {
     }
   }
 }
-
 
 /// Shared shell state stored in Tauri's managed state.
 ///
@@ -306,7 +304,6 @@ pub(crate) fn backend_entry(app: &AppHandle) -> Option<BackendEntry> {
 mod tests {
   use super::*;
   use std::thread;
-
 
   fn poison_slot(slot: &Arc<BackendSlot>) {
     let poisoner = Arc::clone(slot);

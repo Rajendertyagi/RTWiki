@@ -1,9 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import React from 'react'
 import { CLOSE_REQUEST_EVENT } from '@rtwiki/shared/constants'
+import React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { BackendLifecycleSnapshot } from '../src/shared/schemas/backend-lifecycle.js'
-import { BACKEND_LIFECYCLE_EVENT } from '../src/web/hooks/use-backend-lifecycle.js'
 import {
   type CloseRequestSnapshot,
   mergeCloseRequestSnapshot,
@@ -21,6 +20,7 @@ import {
   resetAttachmentMutationTrackerForTests,
   waitForPendingAttachmentMutations
 } from '../src/web/features/rich-editor/blocks/attachment-upload.js'
+import { BACKEND_LIFECYCLE_EVENT } from '../src/web/hooks/use-backend-lifecycle.js'
 import {
   type CloseRequestController,
   computeEditingLocked,
@@ -406,7 +406,10 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     expect(computeEditingLocked({ ...clean, pendingLostReplyReconcile: true })).toBe(true)
     expect(computeEditingLocked({ ...clean, snapshot: closeSnap({ resolving: true }) })).toBe(true)
     expect(
-      computeEditingLocked({ ...clean, snapshot: closeSnap({ shutdownAction: 'quit', shutdownSequence: 1 }) })
+      computeEditingLocked({
+        ...clean,
+        snapshot: closeSnap({ shutdownAction: 'quit', shutdownSequence: 1 })
+      })
     ).toBe(true)
     expect(
       computeEditingLocked({ ...clean, backendLifecycle: lifecycleSnap({ state: 'stopping' }) })
@@ -418,7 +421,12 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     let state = closeSnap({
       snapshotVersion: 2,
       lastRequestId: 10,
-      pending: { requestId: 10, revision: 1, sources: ['window-close'], effectiveAction: 'minimize' }
+      pending: {
+        requestId: 10,
+        revision: 1,
+        sources: ['window-close'],
+        effectiveAction: 'minimize'
+      }
     })
     const flushGate = deferred<DualFlushResult>()
     setCloseRequestAdapterForTests({
@@ -517,7 +525,12 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
           return closeSnap({
             snapshotVersion: 2,
             lastRequestId: 9,
-            pending: { requestId: 9, revision: 1, sources: ['stop-server'], effectiveAction: 'stop-server' }
+            pending: {
+              requestId: 9,
+              revision: 1,
+              sources: ['stop-server'],
+              effectiveAction: 'stop-server'
+            }
           })
         }
         if (cmd === 'resolve_close_request') {
@@ -533,9 +546,9 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
       const ok = await captured?.beginStopServer()
       expect(ok).toBe(true)
     })
-    expect(calls.some((c) => c.cmd === 'begin_close_request' && c.args?.source === 'stop-server')).toBe(
-      true
-    )
+    expect(
+      calls.some((c) => c.cmd === 'begin_close_request' && c.args?.source === 'stop-server')
+    ).toBe(true)
 
     await act(async () => {
       await captured?.forceQuit()
@@ -772,7 +785,12 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
           return closeSnap({
             snapshotVersion: closeReads,
             lastRequestId: 7,
-            pending: { requestId: 7, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+            pending: {
+              requestId: 7,
+              revision: 1,
+              sources: ['window-close'],
+              effectiveAction: 'ask'
+            }
           })
         }
         if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
@@ -887,7 +905,9 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
       reconcileGate.resolve(state)
       await new Promise<void>((r) => setTimeout(r, 15))
     })
-    expect(calls.some((c) => c.cmd === 'resolve_close_request' && c.args?.action === 'cancel')).toBe(true)
+    expect(
+      calls.some((c) => c.cmd === 'resolve_close_request' && c.args?.action === 'cancel')
+    ).toBe(true)
     expect(captured?.pendingLostReplyReconcile).toBe(false)
     expect(captured?.isEditingLocked).toBe(false)
   })
@@ -903,7 +923,12 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
           return closeSnap({
             snapshotVersion: closeReads,
             lastRequestId: 30,
-            pending: { requestId: 30, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+            pending: {
+              requestId: 30,
+              revision: 1,
+              sources: ['window-close'],
+              effectiveAction: 'ask'
+            }
           })
         }
         if (cmd === 'get_backend_lifecycle') return lifecycleSnap()

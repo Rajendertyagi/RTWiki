@@ -11,6 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
+type PersistGate = Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>;
+type HookSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+type DialogCallback = Box<dyn FnOnce(bool) + Send + 'static>;
+type DialogQueue = Arc<Mutex<Vec<(u64, DialogCallback)>>>;
+
 #[derive(Clone)]
 struct MockHost {
   intent: Arc<ShutdownIntent>,
@@ -27,13 +32,13 @@ struct MockHost {
   quit_panic: Arc<AtomicBool>,
   persist_result: Arc<Mutex<Result<(), String>>>,
   persisted_behaviors: Arc<Mutex<Vec<CloseBehavior>>>,
-  persist_gate: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
+  persist_gate: PersistGate,
 
-  on_hide_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
-  on_quit_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
-  on_stop_server_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
-  on_shutdown_snapshot_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
-  unresponsive_dialogs: Arc<Mutex<Vec<(u64, Box<dyn FnOnce(bool) + Send + 'static>)>>>,
+  on_hide_hook: HookSlot,
+  on_quit_hook: HookSlot,
+  on_stop_server_hook: HookSlot,
+  on_shutdown_snapshot_hook: HookSlot,
+  unresponsive_dialogs: DialogQueue,
 }
 
 impl MockHost {
@@ -269,7 +274,9 @@ async fn deferred_minimize_followup_records_outcome_only_after_hide_main() {
     let host_hide = host.clone();
     let flag = Arc::clone(&saw_not_accepted_before_hide);
     *host.on_hide_hook.lock().unwrap() = Some(Arc::new(move || {
-      let lr = mgr_hide.snapshot_with_shutdown(host_hide.shutdown_snapshot()).last_resolution;
+      let lr = mgr_hide
+        .snapshot_with_shutdown(host_hide.shutdown_snapshot())
+        .last_resolution;
       // Before hide_main returns, lastResolution must still be StopServer (not Minimize Accepted).
       if lr.is_some_and(|r| r.action == CloseResolveAction::StopServer) {
         flag.store(true, Ordering::Release);
@@ -500,7 +507,10 @@ async fn d6_e1_window_op_outcomes_reveal_latch_and_hide_failure_recovery() {
     .unwrap_err();
   assert!(err.contains("os hide error"));
   let after = mgr.get_state_with_host(&host);
-  assert_eq!(after.last_resolution.unwrap().status, CloseResolutionStatus::Failed);
+  assert_eq!(
+    after.last_resolution.unwrap().status,
+    CloseResolutionStatus::Failed
+  );
   let restored = after.pending.unwrap();
   assert_eq!(restored.request_id, p2.request_id);
   assert_eq!(restored.revision, p2.revision + 1);
@@ -616,7 +626,10 @@ async fn unresponsive_dialog_wait_and_quit_and_panic_unwind_recovery() {
   assert!(res.is_err());
   let after = mgr2.get_state_with_host(&host2);
   assert!(!after.resolving);
-  assert_eq!(after.last_resolution.unwrap().status, CloseResolutionStatus::Failed);
+  assert_eq!(
+    after.last_resolution.unwrap().status,
+    CloseResolutionStatus::Failed
+  );
   assert_eq!(after.pending.unwrap().revision, p.revision + 1);
 }
 
@@ -645,7 +658,9 @@ async fn f6_lock_hierarchy_never_reads_shutdown_intent_under_close_manager_mutex
     WindowOpOutcome::Completed
   );
   assert_eq!(
-    mgr.request_hide_main_with_host(&host, Some((99, 1))).unwrap(),
+    mgr
+      .request_hide_main_with_host(&host, Some((99, 1)))
+      .unwrap(),
     WindowOpOutcome::Completed
   );
 
@@ -665,7 +680,9 @@ async fn f6_lock_hierarchy_never_reads_shutdown_intent_under_close_manager_mutex
 
   host.intent.request(ShutdownAction::Quit);
   assert_eq!(
-    mgr.request_hide_main_with_host(&host, Some((100, 1))).unwrap(),
+    mgr
+      .request_hide_main_with_host(&host, Some((100, 1)))
+      .unwrap(),
     WindowOpOutcome::SkippedExitActive
   );
   mgr.on_external_shutdown_with_host(&host);
@@ -697,7 +714,10 @@ fn f7_and_f11_window_op_drain_executes_shutdown_followup_and_idle_show_skips_act
   assert!(after.pending.is_none());
   assert!(!after.resolving);
   assert_eq!(host.intent.action(), Some(ShutdownAction::Quit));
-  assert_eq!(after.last_resolution.unwrap().action, CloseResolveAction::Quit);
+  assert_eq!(
+    after.last_resolution.unwrap().action,
+    CloseResolveAction::Quit
+  );
 
   // F11: Idle Show must return SkippedExitActive and never call show_main when exit is active.
   let shows_before = host.show_count.load(Ordering::Acquire);
@@ -731,7 +751,10 @@ fn f7_ownership_retained_through_post_shutdown_followup_and_panic_cleanup() {
   let obs_flag = Arc::clone(&observed_resolving_in_quit);
   let show_out = Arc::clone(&concurrent_show_outcome);
   *host.on_quit_hook.lock().unwrap() = Some(Arc::new(move || {
-    obs_flag.store(mgr_quit.get_state_with_host(&host_quit).resolving, Ordering::Release);
+    obs_flag.store(
+      mgr_quit.get_state_with_host(&host_quit).resolving,
+      Ordering::Release,
+    );
     let outcome = mgr_quit.request_show_main_with_host(&host_quit).unwrap();
     *show_out.lock().unwrap() = Some(outcome);
   }));
@@ -741,13 +764,19 @@ fn f7_ownership_retained_through_post_shutdown_followup_and_panic_cleanup() {
     WindowOpOutcome::Completed
   );
   assert!(observed_resolving_in_quit.load(Ordering::Acquire));
-  assert_eq!(*concurrent_show_outcome.lock().unwrap(), Some(WindowOpOutcome::Queued));
+  assert_eq!(
+    *concurrent_show_outcome.lock().unwrap(),
+    Some(WindowOpOutcome::Queued)
+  );
   assert_eq!(host.show_count.load(Ordering::Acquire), shows_before);
   let after = mgr.get_state_with_host(&host);
   assert!(!after.resolving);
   assert!(after.pending.is_none());
   assert_eq!(host.intent.action(), Some(ShutdownAction::Quit));
-  assert_eq!(after.last_resolution.unwrap().action, CloseResolveAction::Quit);
+  assert_eq!(
+    after.last_resolution.unwrap().action,
+    CloseResolveAction::Quit
+  );
 
   // 2. External shutdown path while idle: claims resolving before running QuitFollowup
   //    so concurrent Show queues and is discarded once exit activates.
@@ -762,7 +791,10 @@ fn f7_ownership_retained_through_post_shutdown_followup_and_panic_cleanup() {
   let obs2_c = Arc::clone(&obs2);
   let show_out2_c = Arc::clone(&show_out2);
   *host2.on_quit_hook.lock().unwrap() = Some(Arc::new(move || {
-    obs2_c.store(mgr2_q.get_state_with_host(&host2_q).resolving, Ordering::Release);
+    obs2_c.store(
+      mgr2_q.get_state_with_host(&host2_q).resolving,
+      Ordering::Release,
+    );
     let outcome = mgr2_q.request_show_main_with_host(&host2_q).unwrap();
     *show_out2_c.lock().unwrap() = Some(outcome);
   }));

@@ -79,18 +79,18 @@ import { AppShellLayout } from './layout/app-shell.js'
 import { Sidebar } from './layout/sidebar.js'
 import { UtilityRail } from './layout/utility-rail.js'
 import {
-  confirmImport,
-  discardImportPreview,
-  type ImportPreview,
-  previewImport
-} from './services/import-api.js'
-import {
-  type FlushableSurface,
+  buildDualCloseSurfaces,
   isCloseQuiesced,
   registerQuiesceContainer,
   runDualSurfaceFlushAndVerify,
   type SurfaceSettlementSnapshot
 } from './services/close-quiesce.js'
+import {
+  confirmImport,
+  discardImportPreview,
+  type ImportPreview,
+  previewImport
+} from './services/import-api.js'
 import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
 import { formatFileNoteStatus } from './util/format-size.js'
@@ -161,23 +161,23 @@ export function App(): JSX.Element {
   const registerMainContainer = useCallback((el: HTMLDivElement | null): void => {
     registerQuiesceContainer('main', el)
   }, [])
-  const handleMainSettlementRef = useCallback((fn: (() => SurfaceSettlementSnapshot | null) | null): void => {
-    mainSettlementRef.current = fn
-  }, [])
-  const flushAndVerifyForClose = useCallback(() => {
-    const surfaces: FlushableSurface[] = []
-    if (quickEditHandleRef.current) {
-      const qe = quickEditHandleRef.current
-      surfaces.push({ flush: () => qe.flush(), getSettlementSnapshot: () => qe.getSettlementSnapshot() })
-    }
-    if (flushRef.current || mainSettlementRef.current) {
-      surfaces.push({
-        flush: () => (flushRef.current ? flushRef.current() : Promise.resolve(true)),
-        getSettlementSnapshot: () => mainSettlementRef.current?.() ?? null
-      })
-    }
-    return runDualSurfaceFlushAndVerify(surfaces)
-  }, [])
+  const handleMainSettlementRef = useCallback(
+    (fn: (() => SurfaceSettlementSnapshot | null) | null): void => {
+      mainSettlementRef.current = fn
+    },
+    []
+  )
+  const flushAndVerifyForClose = useCallback(
+    () =>
+      runDualSurfaceFlushAndVerify(
+        buildDualCloseSurfaces(
+          quickEditHandleRef.current,
+          flushRef.current,
+          mainSettlementRef.current
+        )
+      ),
+    []
+  )
   const closeRequest = useCloseRequest({ flushAndVerify: flushAndVerifyForClose })
   const flushQuietly = useCallback(async (): Promise<boolean> => {
     if (isCloseQuiesced()) return false

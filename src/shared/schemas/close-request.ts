@@ -10,12 +10,7 @@ export type CloseEffectiveAction = z.infer<typeof CloseEffectiveActionSchema>
 export const CloseResolveActionSchema = z.enum(['minimize', 'quit', 'stop-server', 'cancel'])
 export type CloseResolveAction = z.infer<typeof CloseResolveActionSchema>
 
-export const CloseResolutionStatusSchema = z.enum([
-  'accepted',
-  'cancelled',
-  'failed',
-  'superseded'
-])
+export const CloseResolutionStatusSchema = z.enum(['accepted', 'cancelled', 'failed', 'superseded'])
 export type CloseResolutionStatus = z.infer<typeof CloseResolutionStatusSchema>
 
 export const ResolveCloseStatusSchema = z.enum(['accepted', 'stale', 'busy', 'ignored'])

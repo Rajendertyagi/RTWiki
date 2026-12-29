@@ -6,9 +6,9 @@ import {
 import {
   type CloseRequestSnapshot,
   type CloseResolveAction,
-  type ResolveCloseOutcome,
   parseCloseRequestSnapshot,
-  parseResolveCloseOutcome
+  parseResolveCloseOutcome,
+  type ResolveCloseOutcome
 } from '@rtwiki/shared/schemas/close-request.js'
 import { type TimerAdapter, withTimeout } from '../services/backup-api.js'
 import type { DualFlushResult } from '../services/close-quiesce.js'
@@ -140,6 +140,64 @@ export function didTargetResolutionFail(
   )
 }
 
+export function clearTimerRef(ref: {
+  current: ReturnType<TimerAdapter['setTimeout']> | null
+}): void {
+  if (ref.current !== null) {
+    activeAdapter.timer.clearTimeout(ref.current)
+    ref.current = null
+  }
+}
+
+export function scheduleTimerRef(
+  ref: { current: ReturnType<TimerAdapter['setTimeout']> | null },
+  delayMs: number,
+  cb: () => void
+): void {
+  clearTimerRef(ref)
+  ref.current = activeAdapter.timer.setTimeout(() => {
+    ref.current = null
+    cb()
+  }, delayMs)
+}
+
+export async function safeFlushForClose(
+  fn: () => Promise<DualFlushResult>
+): Promise<DualFlushResult> {
+  try {
+    return await fn()
+  } catch {
+    return { ok: false, reason: 'flush-failed' }
+  }
+}
+
+export function decideLostReplyReconcile(
+  closeSnap: CloseRequestSnapshot,
+  lifecycleSnap: BackendLifecycleSnapshot | null,
+  target: { requestId: number; revision: number }
+): 'clear-keep-err' | 'clear-err' | 'retry' | 'send-cancel' {
+  if (isCloseSnapshotShutdownActive(closeSnap)) return 'clear-keep-err'
+  if (closeSnap.resolving) return 'retry'
+  if (!pendingMatchesTarget(closeSnap, target)) {
+    return !didTargetResolutionFail(closeSnap, target) && !isBackendLifecycleBlocking(lifecycleSnap)
+      ? 'clear-err'
+      : 'clear-keep-err'
+  }
+  return 'send-cancel'
+}
+
+export function decideLostReplyCancelOutcome(
+  outcome: ResolveCloseOutcome,
+  merged: CloseRequestSnapshot,
+  target: { requestId: number; revision: number }
+): 'cancelled' | 'clear-keep-err' | 'retry' {
+  if (outcome.status === 'accepted') return 'cancelled'
+  if (outcome.status === 'busy') return 'retry'
+  if (isCloseSnapshotShutdownActive(merged)) return 'clear-keep-err'
+  if (!merged.resolving && !pendingMatchesTarget(merged, target)) return 'clear-keep-err'
+  return 'retry'
+}
+
 export function formatCloseIpcError(err: unknown, fallback: string): string {
   if (typeof err === 'string' && err.trim().length > 0) return err
   if (err instanceof Error && err.message.trim().length > 0) return err.message
@@ -204,6 +262,80 @@ export async function invokeBeginCloseRequest(
   return parseCloseRequestSnapshot(raw)
 }
 
+export type CloseIpcOutcome<T> =
+  | { readonly ok: true; readonly data: T }
+  | { readonly ok: false; readonly error: string; readonly errorKind: 'ipc' | 'reconcile' }
+
+export async function beginStopServerIpc(
+  adapter: CloseRequestAdapter
+): Promise<CloseIpcOutcome<CloseRequestSnapshot>> {
+  try {
+    const parsed = await invokeBeginCloseRequest(adapter, 'stop-server')
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'Unexpected response from desktop shell. Checking state…',
+        errorKind: 'reconcile'
+      }
+    }
+    return { ok: true, data: parsed }
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatCloseIpcError(err, 'Failed to start stop-server request.'),
+      errorKind: 'ipc'
+    }
+  }
+}
+
+export async function cancelCloseIpc(
+  adapter: CloseRequestAdapter,
+  requestId: number,
+  revision: number
+): Promise<CloseIpcOutcome<CloseRequestSnapshot>> {
+  try {
+    const outcome = await invokeResolveClose(adapter, requestId, revision, 'cancel')
+    if (!outcome) {
+      return {
+        ok: false,
+        error: 'Unexpected response from desktop shell. Checking state…',
+        errorKind: 'reconcile'
+      }
+    }
+    return { ok: true, data: outcome.snapshot }
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatCloseIpcError(err, 'Failed to cancel close request.'),
+      errorKind: 'ipc'
+    }
+  }
+}
+
+export async function resolveCloseChoiceIpc(
+  adapter: CloseRequestAdapter,
+  requestId: number,
+  revision: number,
+  action: Exclude<CloseResolveAction, 'cancel'>,
+  rememberChoice?: boolean
+): Promise<
+  | { readonly ok: true; readonly outcome: ResolveCloseOutcome }
+  | { readonly ok: false; readonly message: string }
+> {
+  try {
+    const outcome = await invokeResolveClose(adapter, requestId, revision, action, rememberChoice)
+    if (!outcome) {
+      return { ok: false, message: 'Unexpected response from desktop shell. Checking state…' }
+    }
+    return { ok: true, outcome }
+  } catch (err) {
+    return {
+      ok: false,
+      message: formatCloseIpcError(err, 'Close action timed out. Checking state…')
+    }
+  }
+}
+
 export async function invokeResolveClose(
   adapter: CloseRequestAdapter,
   requestId: number,
@@ -261,7 +393,11 @@ export function subscribeCloseRequestWakeups(
           return
         }
         setUnlisten(fn)
-        if ((timedOut || missedReadyCheck) && unlistenClose !== null && unlistenLifecycle !== null) {
+        if (
+          (timedOut || missedReadyCheck) &&
+          unlistenClose !== null &&
+          unlistenLifecycle !== null
+        ) {
           missedReadyCheck = false
           wake()
         }
@@ -333,7 +469,8 @@ export function subscribeCloseRequestWakeups(
       unlistenClose = null
       unlistenLifecycle = null
       if (typeof window !== 'undefined') window.removeEventListener('focus', onFocus)
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      if (typeof document !== 'undefined')
+        document.removeEventListener('visibilitychange', onVisibility)
     }
   }
 }

@@ -189,7 +189,10 @@ export async function engageCloseQuiescence(budgetMs: number): Promise<QuiesceEn
     }
 
     compositionEndWaiters.add(check)
-    timeoutTimer = setTimeout(() => finish(!isAnyCompositionActive()), Math.max(0, deadline - Date.now()))
+    timeoutTimer = setTimeout(
+      () => finish(!isAnyCompositionActive()),
+      Math.max(0, deadline - Date.now())
+    )
     pollTimer = setInterval(check, 16)
     blurActiveElement()
     check()
@@ -382,4 +385,25 @@ export async function runDualSurfaceFlushAndVerify(
   }
 
   return { ok: true }
+}
+
+export function buildDualCloseSurfaces(
+  quickEdit: FlushableSurface | null,
+  mainFlush: (() => Promise<boolean | 'cancelled'>) | null,
+  mainSettlement: (() => SurfaceSettlementSnapshot | null) | null
+): FlushableSurface[] {
+  const surfaces: FlushableSurface[] = []
+  if (quickEdit) {
+    surfaces.push({
+      flush: () => quickEdit.flush(),
+      getSettlementSnapshot: () => quickEdit.getSettlementSnapshot?.() ?? null
+    })
+  }
+  if (mainFlush || mainSettlement) {
+    surfaces.push({
+      flush: () => (mainFlush ? mainFlush() : Promise.resolve(true)),
+      getSettlementSnapshot: () => mainSettlement?.() ?? null
+    })
+  }
+  return surfaces
 }

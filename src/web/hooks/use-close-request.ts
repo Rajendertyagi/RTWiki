@@ -8,32 +8,41 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TimerAdapter } from '../services/backup-api.js'
 import { releaseCloseQuiescence, setCloseQuiesceLocked } from '../services/close-quiesce.js'
 import {
+  beginStopServerIpc,
   CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
   CLOSE_REQUEST_HEADLESS_DELAY_MS,
   CLOSE_REQUEST_RETRY_DELAYS_MS,
   type CloseRequestController,
   type CloseRequestWakeupSubscription,
+  cancelCloseIpc,
+  clearTimerRef,
   computeEditingLocked,
-  didTargetResolutionFail,
+  decideLostReplyCancelOutcome,
+  decideLostReplyReconcile,
   errorMessageForFlush,
   fetchCloseAndLifecycle,
-  formatCloseIpcError,
   getCloseRequestAdapter,
-  invokeBeginCloseRequest,
   invokeCloseCommand,
   invokeResolveClose,
-  isBackendLifecycleBlocking,
   isCloseSnapshotShutdownActive,
-  pendingMatchesTarget,
+  resolveCloseChoiceIpc,
+  safeFlushForClose,
+  scheduleTimerRef,
   subscribeCloseRequestWakeups,
   type UseCloseRequestOptions
 } from './close-request-adapter.js'
 
 export {
-  CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS, CLOSE_REQUEST_HEADLESS_DELAY_MS,
-  CLOSE_REQUEST_IPC_TIMEOUT_MS, CLOSE_REQUEST_RETRY_DELAYS_MS,
-  type CloseRequestAdapter, type CloseRequestController, computeEditingLocked,
-  resetCloseRequestAdapterForTests, setCloseRequestAdapterForTests, type UseCloseRequestOptions
+  CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
+  CLOSE_REQUEST_HEADLESS_DELAY_MS,
+  CLOSE_REQUEST_IPC_TIMEOUT_MS,
+  CLOSE_REQUEST_RETRY_DELAYS_MS,
+  type CloseRequestAdapter,
+  type CloseRequestController,
+  computeEditingLocked,
+  resetCloseRequestAdapterForTests,
+  setCloseRequestAdapterForTests,
+  type UseCloseRequestOptions
 } from './close-request-adapter.js'
 
 export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestController {
@@ -44,8 +53,10 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const [backendLifecycle, setBackendLifecycle] = useState<BackendLifecycleSnapshot | null>(null)
   const [busy, setBusy] = useState(false)
   const [forceQuitting, setForceQuitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [errorKind, setErrorKind] = useState<'flush' | 'ipc' | 'reconcile' | null>(null)
+  const [{ message: error, kind: errorKind }, setErr] = useState<{
+    message: string | null
+    kind: 'flush' | 'ipc' | 'reconcile' | null
+  }>({ message: null, kind: null })
   const [showHeadlessSaving, setShowHeadlessSaving] = useState(false)
   const [pendingLostReplyReconcile, setPendingLostReplyReconcile] = useState(false)
   const [reconcileExhausted, setReconcileExhausted] = useState(false)
@@ -105,13 +116,6 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     [syncQuiescenceLock]
   )
 
-  const clearTimer = useCallback((ref: { current: ReturnType<TimerAdapter['setTimeout']> | null }): void => {
-    if (ref.current !== null) {
-      getCloseRequestAdapter().timer.clearTimeout(ref.current)
-      ref.current = null
-    }
-  }, [])
-
   const clearLostReply = useCallback(
     (clearErr: boolean): void => {
       lostReplyTargetRef.current = null
@@ -120,10 +124,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       if (mountedRef.current) {
         setPendingLostReplyReconcile(false)
         setReconcileExhausted(false)
-        if (clearErr) {
-          setError(null)
-          setErrorKind(null)
-        }
+        if (clearErr) setErr({ message: null, kind: null })
       }
       syncQuiescenceLock()
     },
@@ -137,17 +138,18 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     if (retryIndexRef.current >= delays.length) {
       if (pendingLostReplyRef.current) {
         setReconcileExhausted(true)
-        setError('Could not confirm whether the previous close action completed.')
-        setErrorKind('reconcile')
+        setErr({
+          message: 'Could not confirm whether the previous close action completed.',
+          kind: 'reconcile'
+        })
       }
       return
     }
     const delay = delays[retryIndexRef.current] ?? 500
     retryIndexRef.current += 1
-    retryTimerRef.current = adapter.timer.setTimeout(() => {
-      retryTimerRef.current = null
+    scheduleTimerRef(retryTimerRef, delay, () => {
       if (mountedRef.current) void reconcileFnRef.current()
-    }, delay)
+    })
   }, [])
 
   const evaluateLostReplyAfterReconcile = useCallback(
@@ -158,44 +160,48 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     ): Promise<void> => {
       const target = lostReplyTargetRef.current
       if (!pendingLostReplyRef.current || !target) return
-      if (isCloseSnapshotShutdownActive(closeSnap)) {
-        clearLostReply(false)
+      const decision = decideLostReplyReconcile(closeSnap, lifecycleSnap, target)
+      if (decision === 'clear-keep-err' || decision === 'clear-err') {
+        clearLostReply(decision === 'clear-err')
         return
       }
-      if (closeSnap.resolving) {
+      if (decision === 'retry') {
         scheduleBoundedRetry()
         return
       }
-      if (!pendingMatchesTarget(closeSnap, target)) {
-        clearLostReply(!didTargetResolutionFail(closeSnap, target) && !isBackendLifecycleBlocking(lifecycleSnap))
-        return
-      }
-      // D2: pending still matches (sentRequestId, sentRevision). Send 'cancel' invalidation
-      // before unlocking so any delayed original resolve_close_request is rejected at Phase 1.
-      const adapter = getCloseRequestAdapter()
-      resolveGenRef.current += 1
-      const myResolveGen = resolveGenRef.current
+      const myResolveGen = ++resolveGenRef.current
       localInFlightRef.current = true
       syncQuiescenceLock()
       try {
-        const outcome = await invokeResolveClose(adapter, target.requestId, target.revision, 'cancel')
-        if (!mountedRef.current || myResolveGen !== resolveGenRef.current || gen !== reconcileGenRef.current) {
+        const outcome = await invokeResolveClose(
+          getCloseRequestAdapter(),
+          target.requestId,
+          target.revision,
+          'cancel'
+        )
+        if (
+          !mountedRef.current ||
+          myResolveGen !== resolveGenRef.current ||
+          gen !== reconcileGenRef.current
+        )
           return
-        }
         if (!outcome) {
           scheduleBoundedRetry()
           return
         }
-        const merged = applySnapshot(outcome.snapshot)
-        if (outcome.status === 'accepted') {
+        const cancelDecision = decideLostReplyCancelOutcome(
+          outcome,
+          applySnapshot(outcome.snapshot),
+          target
+        )
+        if (cancelDecision === 'cancelled') {
           clearLostReply(false)
-          setError('Close action timed out and was cancelled safely. You may continue editing or retry.')
-          setErrorKind('ipc')
-        } else if (outcome.status === 'busy') {
-          scheduleBoundedRetry()
-        } else if (isCloseSnapshotShutdownActive(merged)) {
-          clearLostReply(false)
-        } else if (!merged.resolving && !pendingMatchesTarget(merged, target)) {
+          setErr({
+            message:
+              'Close action timed out and was cancelled safely. You may continue editing or retry.',
+            kind: 'ipc'
+          })
+        } else if (cancelDecision === 'clear-keep-err') {
           clearLostReply(false)
         } else {
           scheduleBoundedRetry()
@@ -240,7 +246,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         scheduleBoundedRetry()
       } else {
         retryIndexRef.current = 0
-        clearTimer(retryTimerRef)
+        clearTimerRef(retryTimerRef)
         setReconcileExhausted(false)
       }
     } catch {
@@ -252,7 +258,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         void reconcileFnRef.current()
       }
     }
-  }, [applyBackendLifecycle, applySnapshot, clearTimer, evaluateLostReplyAfterReconcile, scheduleBoundedRetry])
+  }, [applyBackendLifecycle, applySnapshot, evaluateLostReplyAfterReconcile, scheduleBoundedRetry])
 
   reconcileFnRef.current = reconcile
 
@@ -271,12 +277,12 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       mountedRef.current = false
       wakeupsRef.current = null
       wakeups.dispose()
-      clearTimer(retryTimerRef)
-      clearTimer(headlessTimerRef)
-      clearTimer(quitResetTimerRef)
+      clearTimerRef(retryTimerRef)
+      clearTimerRef(headlessTimerRef)
+      clearTimerRef(quitResetTimerRef)
       releaseCloseQuiescence()
     }
-  }, [clearTimer])
+  }, [])
 
   const executeResolve = useCallback(
     async (
@@ -293,72 +299,68 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       const myFlushGen = flushGenRef.current
       localInFlightRef.current = true
       setBusy(true)
-      setError(null)
-      setErrorKind(null)
+      setErr({ message: null, kind: null })
       setReconcileExhausted(false)
       if (headless) {
-        clearTimer(headlessTimerRef)
-        headlessTimerRef.current = adapter.timer.setTimeout(() => {
-          headlessTimerRef.current = null
-          if (mountedRef.current && localInFlightRef.current && flushGenRef.current === myFlushGen) {
-            setShowHeadlessSaving(true)
+        scheduleTimerRef(
+          headlessTimerRef,
+          adapter.headlessDelayMs ?? CLOSE_REQUEST_HEADLESS_DELAY_MS,
+          () => {
+            if (
+              mountedRef.current &&
+              localInFlightRef.current &&
+              flushGenRef.current === myFlushGen
+            )
+              setShowHeadlessSaving(true)
           }
-        }, adapter.headlessDelayMs ?? CLOSE_REQUEST_HEADLESS_DELAY_MS)
+        )
       }
       syncQuiescenceLock()
       try {
-        let flushResult: Awaited<ReturnType<typeof flushAndVerifyRef.current>>
-        try {
-          flushResult = await flushAndVerifyRef.current()
-        } catch {
-          flushResult = { ok: false, reason: 'flush-failed' }
-        }
+        const flushResult = await safeFlushForClose(flushAndVerifyRef.current)
         if (!mountedRef.current || flushGenRef.current !== myFlushGen) return
         if (!flushResult.ok) {
-          setError(errorMessageForFlush(flushResult.reason))
-          setErrorKind('flush')
+          setErr({ message: errorMessageForFlush(flushResult.reason), kind: 'flush' })
           return
         }
         const livePending = snapshotRef.current?.pending
-        if (!livePending || livePending.requestId !== targetRequestId || livePending.revision !== targetRevision) {
+        if (
+          !livePending ||
+          livePending.requestId !== targetRequestId ||
+          livePending.revision !== targetRevision
+        ) {
           return
         }
         resolveGenRef.current += 1
         const myResolveGen = resolveGenRef.current
-        let outcome: Awaited<ReturnType<typeof invokeResolveClose>>
-        const enterLostReply = (message: string): void => {
+        const res = await resolveCloseChoiceIpc(
+          adapter,
+          targetRequestId,
+          targetRevision,
+          action,
+          rememberChoice
+        )
+        if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
+        if (!res.ok) {
           lostReplyTargetRef.current = { requestId: targetRequestId, revision: targetRevision }
           pendingLostReplyRef.current = true
           retryIndexRef.current = 0
-          clearTimer(retryTimerRef)
+          clearTimerRef(retryTimerRef)
           setPendingLostReplyReconcile(true)
-          setError(message)
-          setErrorKind('reconcile')
+          setErr({ message: res.message, kind: 'reconcile' })
           syncQuiescenceLock()
           void reconcileFnRef.current()
-        }
-        try {
-          outcome = await invokeResolveClose(adapter, targetRequestId, targetRevision, action, rememberChoice)
-        } catch (err) {
-          if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
-          enterLostReply(formatCloseIpcError(err, 'Close action timed out. Checking state…'))
           return
         }
-        if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
-        if (!outcome) {
-          enterLostReply('Unexpected response from desktop shell. Checking state…')
-          return
-        }
+        const { outcome } = res
         applySnapshot(outcome.snapshot)
         if (outcome.status === 'busy') {
-          setError('Another close action is currently finishing.')
-          setErrorKind('ipc')
+          setErr({ message: 'Another close action is currently finishing.', kind: 'ipc' })
         } else if (outcome.status === 'stale') {
-          setError(null)
-          setErrorKind(null)
+          setErr({ message: null, kind: null })
         }
       } finally {
-        clearTimer(headlessTimerRef)
+        clearTimerRef(headlessTimerRef)
         if (mountedRef.current) {
           setShowHeadlessSaving(false)
           setBusy(false)
@@ -369,7 +371,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         }
       }
     },
-    [applySnapshot, clearTimer, syncQuiescenceLock]
+    [applySnapshot, syncQuiescenceLock]
   )
 
   useEffect(() => {
@@ -389,68 +391,55 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const beginStopServer = useCallback(async (): Promise<boolean> => {
     const adapter = getCloseRequestAdapter()
     if (!adapter.isNative()) return false
-    setError(null)
-    setErrorKind(null)
-    try {
-      const parsed = await invokeBeginCloseRequest(adapter, 'stop-server')
-      if (!mountedRef.current) return false
-      if (!parsed) {
-        setError('Unexpected response from desktop shell. Checking state…')
-        setErrorKind('reconcile')
-        void reconcileFnRef.current()
-        return false
-      }
-      applySnapshot(parsed)
-      return true
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(formatCloseIpcError(err, 'Failed to start stop-server request.'))
-        setErrorKind('ipc')
-      }
+    setErr({ message: null, kind: null })
+    const res = await beginStopServerIpc(adapter)
+    if (!mountedRef.current) return false
+    if (!res.ok) {
+      setErr({ message: res.error, kind: res.errorKind })
       void reconcileFnRef.current()
       return false
     }
+    applySnapshot(res.data)
+    return true
   }, [applySnapshot])
 
   const resolveChoice = useCallback(
-    async (action: Exclude<CloseResolveAction, 'cancel'>, rememberChoice?: boolean): Promise<void> => {
-      await executeResolve(action, rememberChoice, false)
-    },
+    (action: Exclude<CloseResolveAction, 'cancel'>, rememberChoice?: boolean) =>
+      executeResolve(action, rememberChoice, false),
     [executeResolve]
   )
 
   const cancel = useCallback(async (): Promise<void> => {
-    const adapter = getCloseRequestAdapter()
     const pending = snapshotRef.current?.pending
     if (!pending && !pendingLostReplyRef.current && !localInFlightRef.current) {
-      setError(null)
-      setErrorKind(null)
+      setErr({ message: null, kind: null })
       return
     }
-    if (!pending || localInFlightRef.current || snapshotRef.current?.resolving || pendingLostReplyRef.current) return
-    resolveGenRef.current += 1
-    const myResolveGen = resolveGenRef.current
+    if (
+      !pending ||
+      localInFlightRef.current ||
+      snapshotRef.current?.resolving ||
+      pendingLostReplyRef.current
+    )
+      return
+    const myResolveGen = ++resolveGenRef.current
     localInFlightRef.current = true
     setBusy(true)
-    setError(null)
-    setErrorKind(null)
+    setErr({ message: null, kind: null })
     syncQuiescenceLock()
     try {
-      const outcome = await invokeResolveClose(adapter, pending.requestId, pending.revision, 'cancel')
+      const res = await cancelCloseIpc(
+        getCloseRequestAdapter(),
+        pending.requestId,
+        pending.revision
+      )
       if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
-      if (!outcome) {
-        setError('Unexpected response from desktop shell. Checking state…')
-        setErrorKind('reconcile')
+      if (!res.ok) {
+        setErr({ message: res.error, kind: res.errorKind })
         void reconcileFnRef.current()
         return
       }
-      applySnapshot(outcome.snapshot)
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(formatCloseIpcError(err, 'Failed to cancel close request.'))
-        setErrorKind('ipc')
-      }
-      void reconcileFnRef.current()
+      applySnapshot(res.data)
     } finally {
       localInFlightRef.current = false
       if (mountedRef.current) setBusy(false)
@@ -461,48 +450,47 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const retry = useCallback(async (): Promise<void> => {
     if (pendingLostReplyRef.current) {
       retryIndexRef.current = 0
-      clearTimer(retryTimerRef)
+      clearTimerRef(retryTimerRef)
       setReconcileExhausted(false)
-      setError(null)
-      setErrorKind(null)
+      setErr({ message: null, kind: null })
       await reconcileFnRef.current()
       return
     }
     const pending = snapshotRef.current?.pending
     if (!pending) return
-    setError(null)
-    setErrorKind(null)
+    setErr({ message: null, kind: null })
     if (pending.effectiveAction !== 'ask') {
       autoFlushKeyRef.current = `${pending.requestId}:${pending.revision}:${pending.effectiveAction}`
       await executeResolve(pending.effectiveAction, undefined, false)
     }
-  }, [clearTimer, executeResolve])
+  }, [executeResolve])
 
   const forceQuit = useCallback(async (): Promise<void> => {
     const adapter = getCloseRequestAdapter()
     if (!adapter.isNative()) return
-    quitGenRef.current += 1
-    const myQuitGen = quitGenRef.current
-    clearTimer(quitResetTimerRef)
+    const myQuitGen = ++quitGenRef.current
+    clearTimerRef(quitResetTimerRef)
     setForceQuitting(true)
     try {
       await invokeCloseCommand(adapter, 'quit_application')
       if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-      quitResetTimerRef.current = adapter.timer.setTimeout(() => {
-        quitResetTimerRef.current = null
-        if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-        void reconcileFnRef.current().finally(() => {
+      scheduleTimerRef(
+        quitResetTimerRef,
+        adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
+        () => {
           if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-          if (!isCloseSnapshotShutdownActive(snapshotRef.current)) setForceQuitting(false)
-        })
-      }, adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS)
+          void reconcileFnRef.current().finally(() => {
+            if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
+            if (!isCloseSnapshotShutdownActive(snapshotRef.current)) setForceQuitting(false)
+          })
+        }
+      )
     } catch {
       if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
       setForceQuitting(false)
-      setError('Could not quit RTWiki. Please close the window manually.')
-      setErrorKind('ipc')
+      setErr({ message: 'Could not quit RTWiki. Please close the window manually.', kind: 'ipc' })
     }
-  }, [clearTimer])
+  }, [])
 
   const isEditingLocked = computeEditingLocked({
     localInFlight: localInFlightRef.current || busy,
@@ -512,8 +500,21 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   })
 
   return {
-    snapshot, backendLifecycle, busy, forceQuitting, error, errorKind, showHeadlessSaving,
-    pendingLostReplyReconcile, reconcileExhausted, lifecycleReconcileFailed, isEditingLocked,
-    beginStopServer, resolveChoice, cancel, retry, forceQuit
+    snapshot,
+    backendLifecycle,
+    busy,
+    forceQuitting,
+    error,
+    errorKind,
+    showHeadlessSaving,
+    pendingLostReplyReconcile,
+    reconcileExhausted,
+    lifecycleReconcileFailed,
+    isEditingLocked,
+    beginStopServer,
+    resolveChoice,
+    cancel,
+    retry,
+    forceQuit
   }
 }

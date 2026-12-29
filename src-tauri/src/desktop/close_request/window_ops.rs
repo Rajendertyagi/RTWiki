@@ -348,7 +348,13 @@ impl CloseRequestManager {
         };
         let _meta = self.lock_meta();
         self.state_tx.send_if_modified(|state| {
-          record_resolution(state, request_id, revision, CloseResolveAction::Quit, status);
+          record_resolution(
+            state,
+            request_id,
+            revision,
+            CloseResolveAction::Quit,
+            status,
+          );
           state.snapshot_version = state.snapshot_version.saturating_add(1);
           true
         });

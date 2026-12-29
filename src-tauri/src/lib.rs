@@ -161,7 +161,9 @@ pub fn run() {
         let no_open = args.iter().any(|a| a == "--no-open");
         match shell::browser_mode::second_launch_action(main_window(app).is_some(), no_open) {
           shell::browser_mode::SecondLaunchAction::FocusWindow => {
-            if let Err(err) = crate::desktop::close_request::CloseRequestManager::request_show_main(app) {
+            if let Err(err) =
+              crate::desktop::close_request::CloseRequestManager::request_show_main(app)
+            {
               log::warn!("Second-launch focus window failed: {err}");
             }
           }
@@ -237,9 +239,11 @@ pub fn run() {
           } = event
           {
             if button == MouseButton::Left && button_state == MouseButtonState::Up {
-              if let Err(err) = crate::desktop::close_request::CloseRequestManager::request_show_main(
-                tray.app_handle(),
-              ) {
+              if let Err(err) =
+                crate::desktop::close_request::CloseRequestManager::request_show_main(
+                  tray.app_handle(),
+                )
+              {
                 log::warn!("Tray icon click reveal failed: {err}");
               }
             }

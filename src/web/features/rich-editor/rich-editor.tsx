@@ -23,13 +23,13 @@ import { RightSidebarRegion } from '../workspace/right-sidebar-region.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { mapAutosaveStatus } from '../workspace/save-state.js'
 import { buildBlockNoteTheme } from './blocknote-theme.js'
-import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
-import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
 import {
   type BlockNoteLikeEditor,
-  reconcileBlockNoteEditorChange,
-  releaseBlockNoteEditorTokens
+  bindBlockNoteCloseQuiescence,
+  reconcileBlockNoteEditorChange
 } from './blocks/attachment-upload.js'
+import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
+import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
 import { createTrackedBlockNoteUploader } from './blocks/upload-attachment.js'
 import {
   containUnknownBlocks,
@@ -357,14 +357,11 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   // Shared Shiki syntax highlighter (empty deps keeps BlockNote extensions stable).
   const syntaxHighlightingExtension = useMemo(() => createSyntaxHighlightingExtension(), [])
 
-  const editorInstanceIdRef = useRef<number>(0)
-  if (editorInstanceIdRef.current === 0) {
-    editorInstanceIdRef.current = nextRichEditorInstanceId++
-  }
+  const [editorInstanceId] = useState(() => nextRichEditorInstanceId++)
   const editorHandleRef = useRef<BlockNoteLikeEditor | null>(null)
   const trackedUploadFile = useMemo(
-    () => createTrackedBlockNoteUploader(editorInstanceIdRef.current, () => editorHandleRef.current),
-    []
+    () => createTrackedBlockNoteUploader(editorInstanceId, () => editorHandleRef.current),
+    [editorInstanceId]
   )
 
   const editor = useCreateBlockNote(
@@ -384,10 +381,8 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     [pageId]
   )
 
-  // Phase 4: editor follows app scheme, not OS scheme.
   const colorScheme = useComputedColorScheme('light')
   const mantineTheme = useMantineTheme()
-  // Per-theme surface overrides keyed by data-rtwiki-theme (Phase 5).
   const blocknoteTheme = useMemo(() => {
     const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? undefined
     return buildBlockNoteTheme(
@@ -396,9 +391,13 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       themeId ? getTheme(themeId).definition.canvas : undefined
     )
   }, [mantineTheme])
-  // Spell check & personal dictionary from versioned editor preferences.
   const editorPrefs = useEditorPreferences()
-  useSpellcheck(editor, spellcheckHolderRef.current, editorPrefs.spellCheck, editorPrefs.personalWords)
+  useSpellcheck(
+    editor,
+    spellcheckHolderRef.current,
+    editorPrefs.spellCheck,
+    editorPrefs.personalWords
+  )
   const [outline, setOutline] = useState<DocumentOutlineEntry[]>(() =>
     extractOutline(initialDocument)
   )
@@ -407,17 +406,14 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   }, [editor, readOnly])
 
   useEffect(() => {
-    editorHandleRef.current = editor as unknown as BlockNoteLikeEditor
-    const instanceId = editorInstanceIdRef.current
-    const unregisterProbe = registerCompositionProbe(`pm-${instanceId}`, () =>
-      Boolean((editor as unknown as { prosemirrorView?: { composing?: boolean } }).prosemirrorView?.composing)
-    )
+    const handle = editor as unknown as BlockNoteLikeEditor
+    editorHandleRef.current = handle
+    const cleanup = bindBlockNoteCloseQuiescence(editorInstanceId, handle, registerCompositionProbe)
     return () => {
-      unregisterProbe()
-      releaseBlockNoteEditorTokens(instanceId)
+      cleanup()
       editorHandleRef.current = null
     }
-  }, [editor])
+  }, [editor, editorInstanceId])
 
   useEffect(() => {
     onEditorReady?.(editor)
@@ -483,16 +479,13 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     const subscription = editor.onChange(() => {
       const content = JSON.stringify(editor.document)
       notifyEdit(content)
-      reconcileBlockNoteEditorChange(
-        editorInstanceIdRef.current,
-        editor as unknown as BlockNoteLikeEditor
-      )
+      reconcileBlockNoteEditorChange(editorInstanceId, editor as unknown as BlockNoteLikeEditor)
       setOutline(extractOutline(editor.document))
     })
     return () => {
       subscription()
     }
-  }, [editor, notifyEdit])
+  }, [editor, notifyEdit, editorInstanceId])
 
   // ---- Internal wiki links ------------------------------------------------
   const knownPageIds = useMemo(() => new Set(linkablePages.map((p) => p.id)), [linkablePages])

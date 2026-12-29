@@ -265,7 +265,6 @@ fn settled_failed_startup_requires_committed_fatal_quit_for_exit_code_one() {
   ));
 }
 
-
 #[tokio::test]
 async fn exit_executor_ignores_stop_server_holds_during_recovery_and_commits_borrowed_quit() {
   let intent = Arc::new(ShutdownIntent::new());

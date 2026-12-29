@@ -43,8 +43,7 @@ export function CloseDialog({ controller }: CloseDialogProps): React.ReactElemen
   const isAsk = pending?.effectiveAction === 'ask'
   const showForError = error !== null || reconcileExhausted
   const opened =
-    !shutdownActive &&
-    (isAsk || showHeadlessSaving || showForError || pendingLostReplyReconcile)
+    !shutdownActive && (isAsk || showHeadlessSaving || showForError || pendingLostReplyReconcile)
 
   const canRemember =
     isAsk &&
@@ -150,7 +149,12 @@ export function CloseDialog({ controller }: CloseDialogProps): React.ReactElemen
               <Button variant="default" onClick={handleCancel} disabled={!canDismiss}>
                 {UI_TEXT.closeDialogCancel}
               </Button>
-              <Button variant="light" loading={busy} disabled={actionsDisabled} onClick={() => void retry()}>
+              <Button
+                variant="light"
+                loading={busy}
+                disabled={actionsDisabled}
+                onClick={() => void retry()}
+              >
                 Retry flush
               </Button>
               <Button color="red" loading={forceQuitting} onClick={() => void forceQuit()}>
@@ -186,7 +190,12 @@ export function CloseDialog({ controller }: CloseDialogProps): React.ReactElemen
                   {UI_TEXT.closeDialogCancel}
                 </Button>
               ) : null}
-              <Button variant="light" loading={busy} disabled={actionsDisabled} onClick={() => void retry()}>
+              <Button
+                variant="light"
+                loading={busy}
+                disabled={actionsDisabled}
+                onClick={() => void retry()}
+              >
                 Retry
               </Button>
               <Button color="red" loading={forceQuitting} onClick={() => void forceQuit()}>

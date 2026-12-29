@@ -520,11 +520,17 @@ export default function FileNoteWorkspace({
       if (isCloseQuiesced() && flushResolverRef.current) resolveFlush('save')
       return flushPromiseRef.current
     }
-    if (savingRef.current || convertingRef.current || readOnly || pendingRetryRef.current !== null) {
+    if (
+      savingRef.current ||
+      convertingRef.current ||
+      readOnly ||
+      pendingRetryRef.current !== null
+    ) {
       return Promise.resolve(false)
     }
     if (!dirtyRef.current) return Promise.resolve(true)
-    const promise = isCloseQuiesced() ? saveViaController()
+    const promise = isCloseQuiesced()
+      ? saveViaController()
       : (async (): Promise<boolean | 'cancelled'> => {
           const choice = await new Promise<'save' | 'discard' | 'cancel'>((resolve) => {
             flushResolverRef.current = resolve
@@ -551,10 +557,17 @@ export default function FileNoteWorkspace({
   useEffect(() => {
     onFlushRef?.(flush)
     onSettlementRef?.(() => ({
-      kind: 'file', pageId, dirty: dirtyRef.current, saving: savingRef.current,
-      converting: convertingRef.current, hasPendingRetry: pendingRetryRef.current !== null
+      kind: 'file',
+      pageId,
+      dirty: dirtyRef.current,
+      saving: savingRef.current,
+      converting: convertingRef.current,
+      hasPendingRetry: pendingRetryRef.current !== null
     }))
-    return () => { onFlushRef?.(null); onSettlementRef?.(null) }
+    return () => {
+      onFlushRef?.(null)
+      onSettlementRef?.(null)
+    }
   }, [flush, onFlushRef, onSettlementRef, pageId])
 
   // Resolve any pending flush prompt as cancel on unmount.
@@ -569,7 +582,11 @@ export default function FileNoteWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's')) return
-      if (isCloseQuiesced()) { event.preventDefault(); event.stopPropagation(); return }
+      if (isCloseQuiesced()) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (!dirtyRef.current || readOnly) return
       event.preventDefault()
       event.stopPropagation()
@@ -595,7 +612,13 @@ export default function FileNoteWorkspace({
       setActionError(null)
       onSaveStateChange?.({ isDirty: true, saveState: 'saving' })
       try {
-        const result = await replaceFileNoteRevision(file, pageId, expectedVersion, displayName, detectedFormat)
+        const result = await replaceFileNoteRevision(
+          file,
+          pageId,
+          expectedVersion,
+          displayName,
+          detectedFormat
+        )
         currentVersionRef.current = result.page.version
         onPageReplaced?.(result.page)
         saveFailedRef.current = false
@@ -610,7 +633,14 @@ export default function FileNoteWorkspace({
         savingRef.current = false
       }
     },
-    [pageId, readOnly, onPageReplaced, onSaveStateChange, handleRevisionFailure, setPendingRetryPayload]
+    [
+      pageId,
+      readOnly,
+      onPageReplaced,
+      onSaveStateChange,
+      handleRevisionFailure,
+      setPendingRetryPayload
+    ]
   )
 
   const handleFileChosen = useCallback(
@@ -624,7 +654,12 @@ export default function FileNoteWorkspace({
   const retryPendingUpload = useCallback(async (): Promise<void> => {
     const pending = pendingRetryRef.current
     if (!pending) return
-    await uploadFileRevision(pending.file, pending.displayName, pending.detectedFormat, pending.expectedVersion)
+    await uploadFileRevision(
+      pending.file,
+      pending.displayName,
+      pending.detectedFormat,
+      pending.expectedVersion
+    )
   }, [uploadFileRevision])
 
   const quickCreateBlank = useCallback(
@@ -882,12 +917,7 @@ export default function FileNoteWorkspace({
             onStateChange={handleViewerState}
           />
         )
-        // Legacy binary Office (.doc/.xls/.ppt) has no extracted text (Track A2).
-        if (
-          strategy.docType === 'doc' ||
-          strategy.docType === 'xls' ||
-          strategy.docType === 'ppt'
-        ) {
+        if (['doc', 'xls', 'ppt'].includes(strategy.docType)) {
           return (
             <Stack gap="sm">
               <Alert
@@ -928,7 +958,6 @@ export default function FileNoteWorkspace({
           <DiagramView testIdPrefix="file-note-diagram">
             <div
               data-testid="file-note-diagram-svg"
-              // Sanitized by the host dispatcher (sanitizeDiagramSvg) before it reaches this state.
               // biome-ignore lint/security/noDangerouslySetInnerHtml: contained sanitized SVG rendering
               dangerouslySetInnerHTML={{ __html: diagramSvg }}
             />
@@ -936,8 +965,6 @@ export default function FileNoteWorkspace({
         )
       case 'markdown':
         return markdownHtml === null ? null : (
-          // renderMarkdown() is Micromark + the one DOMPurify profile; no user
-          // script can reach the host from this markup.
           <div
             className={`${classes.document} ${RTWIKI_SCROLL}`}
             data-testid="file-note-markdown"
@@ -949,8 +976,6 @@ export default function FileNoteWorkspace({
         return (
           <div className={`${classes.document} ${RTWIKI_SCROLL}`} data-testid="file-note-code">
             {highlighted.html !== null ? (
-              // Shiki escapes the source itself; the same engine is used by the
-              // Markdown viewer and the Code Note preview.
               // biome-ignore lint/security/noDangerouslySetInnerHtml: Shiki-escaped source from the one shared highlighter
               <pre dangerouslySetInnerHTML={{ __html: highlighted.html }} />
             ) : (
@@ -1020,9 +1045,6 @@ export default function FileNoteWorkspace({
   }
 
   return (
-    // ADR-052: the office viewer sits flush edge-to-edge on the canvas (no
-    // page padding, no card framing); text-kind previews keep their padded
-    // document inset unchanged.
     <Stack
       gap="xs"
       p={strategy?.kind === 'viewer' ? 0 : 'md'}
@@ -1061,33 +1083,24 @@ export default function FileNoteWorkspace({
             {UI_TEXT.fileNoteNoAttachment}
           </Alert>
           <Group gap="sm" wrap="wrap">
-            <Button
-              size="compact-sm"
-              variant="light"
-              disabled={inputBlocked || saving}
-              onClick={() => void quickCreateBlank('docx')}
-              data-testid="file-note-new-docx"
-            >
-              {UI_TEXT.fileNoteNewDocument}
-            </Button>
-            <Button
-              size="compact-sm"
-              variant="light"
-              disabled={inputBlocked || saving}
-              onClick={() => void quickCreateBlank('xlsx')}
-              data-testid="file-note-new-xlsx"
-            >
-              {UI_TEXT.fileNoteNewSpreadsheet}
-            </Button>
-            <Button
-              size="compact-sm"
-              variant="light"
-              disabled={inputBlocked || saving}
-              onClick={() => void quickCreateBlank('pptx')}
-              data-testid="file-note-new-pptx"
-            >
-              {UI_TEXT.fileNoteNewPresentation}
-            </Button>
+            {(
+              [
+                ['docx', UI_TEXT.fileNoteNewDocument],
+                ['xlsx', UI_TEXT.fileNoteNewSpreadsheet],
+                ['pptx', UI_TEXT.fileNoteNewPresentation]
+              ] as const
+            ).map(([kind, label]) => (
+              <Button
+                key={kind}
+                size="compact-sm"
+                variant="light"
+                disabled={inputBlocked || saving}
+                onClick={() => void quickCreateBlank(kind)}
+                data-testid={`file-note-new-${kind}`}
+              >
+                {label}
+              </Button>
+            ))}
           </Group>
         </>
       ) : (
@@ -1109,9 +1122,7 @@ export default function FileNoteWorkspace({
 
       <Modal
         opened={flushPromptOpen}
-        onClose={() => {
-          if (!saving) resolveFlush('cancel')
-        }}
+        onClose={() => !saving && resolveFlush('cancel')}
         title={UI_TEXT.fileNoteUnsavedTitle}
         data-testid="file-note-flush-prompt"
       >
