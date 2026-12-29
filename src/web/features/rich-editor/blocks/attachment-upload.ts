@@ -127,6 +127,8 @@ export interface BlockNoteUploadToken {
   readonly blockId: string | null
   expectedUrl: string | null
   uploadedAtMs: number | null
+  readonly baselineBlockIds: Set<string>
+  baselineAnonUrlCount: number
 }
 
 export interface BlockNoteLikeBlock {
@@ -180,7 +182,9 @@ export function registerBlockNoteUploadToken(
     editorInstanceId,
     blockId,
     expectedUrl: null,
-    uploadedAtMs: null
+    uploadedAtMs: null,
+    baselineBlockIds: new Set<string>(),
+    baselineAnonUrlCount: 0
   })
   return tokenId
 }
@@ -188,12 +192,19 @@ export function registerBlockNoteUploadToken(
 export function markBlockNoteUploadCompleted(
   tokenId: number,
   expectedUrl: string,
-  nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  editor?: BlockNoteLikeEditor | null
 ): void {
   const token = blockNoteUploadTokens.get(tokenId)
   if (!token) return
   token.expectedUrl = expectedUrl
   token.uploadedAtMs = nowMs
+  if (token.blockId === null && editor) {
+    const existing = collectUrlOccurrences(editor.document, expectedUrl)
+    token.baselineBlockIds.clear()
+    for (const id of existing.blockIds) token.baselineBlockIds.add(id)
+    token.baselineAnonUrlCount = existing.anonCount
+  }
   notifyMutationChange()
 }
 
@@ -214,16 +225,43 @@ export function releaseBlockNoteEditorTokens(editorInstanceId: number): void {
   if (removed) notifyMutationChange()
 }
 
-function treeContainsBlockUrl(
+function collectUrlOccurrences(
   blocks: readonly BlockNoteLikeBlock[] | undefined,
-  expectedUrl: string
-): boolean {
-  if (!blocks) return false
+  expectedUrl: string,
+  out: { blockIds: string[]; anonCount: number } = { blockIds: [], anonCount: 0 }
+): { blockIds: string[]; anonCount: number } {
+  if (!blocks) return out
   for (const block of blocks) {
-    if (block.props && block.props.url === expectedUrl) return true
-    if (block.children && treeContainsBlockUrl(block.children, expectedUrl)) return true
+    if (block.props && block.props.url === expectedUrl) {
+      if (typeof block.id === 'string' && block.id.length > 0) {
+        out.blockIds.push(block.id)
+      } else {
+        out.anonCount += 1
+      }
+    }
+    if (block.children) collectUrlOccurrences(block.children, expectedUrl, out)
   }
-  return false
+  return out
+}
+
+function claimUrlForNullBlockTokens(
+  editorInstanceId: number,
+  expectedUrl: string,
+  claimedBlockId: string | null
+): void {
+  for (const other of blockNoteUploadTokens.values()) {
+    if (
+      other.editorInstanceId === editorInstanceId &&
+      other.blockId === null &&
+      other.expectedUrl === expectedUrl
+    ) {
+      if (claimedBlockId !== null) {
+        other.baselineBlockIds.add(claimedBlockId)
+      } else {
+        other.baselineAnonUrlCount += 1
+      }
+    }
+  }
 }
 
 /**
@@ -231,23 +269,44 @@ function treeContainsBlockUrl(
  * `notifyEdit(content)`. Releases each pending token for `editorInstanceId`
  * whose upload has completed (`expectedUrl !== null`) iff the target block now
  * carries `expectedUrl`, its placeholder was deleted, or (when `blockId === null`)
- * the document tree contains `expectedUrl`.
+ * the document tree gained a new block (distinct block ID or anonymous count
+ * above baseline) carrying `expectedUrl`.
  */
 export function reconcileBlockNoteEditorChange(
   editorInstanceId: number,
   editor: BlockNoteLikeEditor
 ): void {
   let changed = false
-  for (const [tokenId, token] of Array.from(blockNoteUploadTokens.entries())) {
+  const entries = Array.from(blockNoteUploadTokens.entries())
+  for (const [tokenId, token] of entries) {
     if (token.editorInstanceId !== editorInstanceId || token.expectedUrl === null) continue
-    if (token.blockId !== null) {
-      const block = editor.getBlock(token.blockId)
-      if (!block || block.props?.url === token.expectedUrl) {
-        blockNoteUploadTokens.delete(tokenId)
-        changed = true
-      }
-    } else if (treeContainsBlockUrl(editor.document, token.expectedUrl)) {
+    if (token.blockId === null) continue
+    const block = editor.getBlock(token.blockId)
+    if (!block || block.props?.url === token.expectedUrl) {
       blockNoteUploadTokens.delete(tokenId)
+      if (block?.props?.url === token.expectedUrl) {
+        claimUrlForNullBlockTokens(editorInstanceId, token.expectedUrl, token.blockId)
+      }
+      changed = true
+    }
+  }
+  const occurrencesByUrl = new Map<string, { blockIds: string[]; anonCount: number }>()
+  for (const [tokenId, token] of entries) {
+    if (token.editorInstanceId !== editorInstanceId || token.expectedUrl === null) continue
+    if (token.blockId !== null) continue
+    let occ = occurrencesByUrl.get(token.expectedUrl)
+    if (!occ) {
+      occ = collectUrlOccurrences(editor.document, token.expectedUrl)
+      occurrencesByUrl.set(token.expectedUrl, occ)
+    }
+    const newBlockId = occ.blockIds.find((id) => !token.baselineBlockIds.has(id))
+    if (newBlockId !== undefined) {
+      blockNoteUploadTokens.delete(tokenId)
+      claimUrlForNullBlockTokens(editorInstanceId, token.expectedUrl, newBlockId)
+      changed = true
+    } else if (occ.anonCount > token.baselineAnonUrlCount) {
+      blockNoteUploadTokens.delete(tokenId)
+      claimUrlForNullBlockTokens(editorInstanceId, token.expectedUrl, null)
       changed = true
     }
   }

@@ -29,14 +29,17 @@ import {
   useCloseRequest
 } from '../src/web/hooks/use-close-request.js'
 import {
+  buildDualCloseSurfaces,
   type DualFlushResult,
   engageCloseQuiescence,
+  type FlushableSurface,
   isCloseQuiesced,
   registerCompositionProbe,
   registerQuiesceContainer,
   releaseCloseQuiescence,
   resetCloseQuiesceForTests,
-  runDualSurfaceFlushAndVerify
+  runDualSurfaceFlushAndVerify,
+  type SurfaceSettlementSnapshot
 } from '../src/web/services/close-quiesce.js'
 import { sharedDom } from './utils/dom-harness.js'
 
@@ -955,5 +958,172 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     })
     expect(captured?.errorKind).toBe('reconcile')
     expect(closeReads).toBeGreaterThan(readsBeforeCancel)
+  })
+})
+
+describe('F12 & F13 regressions', () => {
+  beforeEach(() => {
+    resetAttachmentMutationTrackerForTests()
+    resetCloseQuiesceForTests()
+  })
+
+  it('F12: blockId === null uploads require new URL occurrences beyond baseline and ignore blockId-matched commits', () => {
+    type FakeBlock = { id: string; props?: { url?: string }; children?: FakeBlock[] }
+    let doc: FakeBlock[] = [{ id: 'existing-1', props: { url: '/api/attachments/same' } }]
+    const editor = {
+      get document() {
+        return doc
+      },
+      getBlock(id: string) {
+        return doc.find((b) => b.id === id)
+      }
+    }
+
+    const editorId = 1201
+    const tokenA = registerBlockNoteUploadToken(editorId, null)
+    const tokenB = registerBlockNoteUploadToken(editorId, null)
+    markBlockNoteUploadCompleted(tokenA, '/api/attachments/same', 1000, editor)
+    markBlockNoteUploadCompleted(tokenB, '/api/attachments/same', 1001, editor)
+
+    // Pre-existing occurrence must not settle either upload.
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(true)
+
+    // Adding one new occurrence settles only the first upload.
+    doc = [
+      { id: 'existing-1', props: { url: '/api/attachments/same' } },
+      { id: 'new-1', props: { url: '/api/attachments/same' } }
+    ]
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(true)
+
+    // Adding a second new occurrence settles the second upload.
+    doc = [
+      { id: 'existing-1', props: { url: '/api/attachments/same' } },
+      { id: 'new-1', props: { url: '/api/attachments/same' } },
+      { id: 'new-2', props: { url: '/api/attachments/same' } }
+    ]
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(false)
+
+    // A blockId !== null commit must not satisfy a concurrent blockId === null token for the same URL.
+    doc = []
+    const tokenWithId = registerBlockNoteUploadToken(editorId, 'blk-1')
+    const tokenNull = registerBlockNoteUploadToken(editorId, null)
+    markBlockNoteUploadCompleted(tokenWithId, '/api/attachments/shared', 2000, editor)
+    markBlockNoteUploadCompleted(tokenNull, '/api/attachments/shared', 2001, editor)
+
+    doc = [{ id: 'blk-1', props: { url: '/api/attachments/shared' } }]
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(true)
+
+    doc = [
+      { id: 'blk-1', props: { url: '/api/attachments/shared' } },
+      { id: 'blk-2', props: { url: '/api/attachments/shared' } }
+    ]
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(false)
+
+    // Deleting a pre-existing block while a blockId === null upload is in flight must not stall settlement.
+    doc = [{ id: 'old-1', props: { url: '/api/attachments/replaced' } }]
+    const tokenReplaced = registerBlockNoteUploadToken(editorId, null)
+    markBlockNoteUploadCompleted(tokenReplaced, '/api/attachments/replaced', 3000, editor)
+    doc = [{ id: 'fresh-1', props: { url: '/api/attachments/replaced' } }]
+    reconcileBlockNoteEditorChange(editorId, editor)
+    expect(hasPendingAttachmentMutations()).toBe(false)
+  })
+
+  it('F13: buildDualCloseSurfaces reads updated editor refs live instead of capturing stale callbacks', async () => {
+    const cleanSnap = (pageId: string): SurfaceSettlementSnapshot => ({
+      kind: 'file',
+      pageId,
+      dirty: false,
+      saving: false,
+      converting: false,
+      hasPendingRetry: false
+    })
+    const calls: string[] = []
+    const quickEditRef: { current: FlushableSurface | null } = {
+      current: {
+        flush: async () => {
+          calls.push('quick-v1-flush')
+          return true
+        },
+        getSettlementSnapshot: () => {
+          calls.push('quick-v1-snap')
+          return cleanSnap('quick-1')
+        }
+      }
+    }
+    const mainFlushRef: { current: (() => Promise<boolean | 'cancelled'>) | null } = {
+      current: async () => {
+        calls.push('main-v1-flush')
+        return true
+      }
+    }
+    const mainSettlementRef: {
+      current: (() => SurfaceSettlementSnapshot | null) | null
+    } = {
+      current: () => {
+        calls.push('main-v1-snap')
+        return cleanSnap('main-1')
+      }
+    }
+
+    const surfaces = buildDualCloseSurfaces(quickEditRef, mainFlushRef, mainSettlementRef)
+
+    // Swap all refs after buildDualCloseSurfaces() was called, before flush runs.
+    quickEditRef.current = {
+      flush: async () => {
+        calls.push('quick-v2-flush')
+        return true
+      },
+      getSettlementSnapshot: () => {
+        calls.push('quick-v2-snap')
+        return cleanSnap('quick-2')
+      }
+    }
+    mainFlushRef.current = async () => {
+      calls.push('main-v2-flush')
+      return true
+    }
+    mainSettlementRef.current = () => {
+      calls.push('main-v2-snap')
+      return cleanSnap('main-2')
+    }
+
+    const result = await runDualSurfaceFlushAndVerify(surfaces)
+    expect(result.ok).toBe(true)
+    expect(calls).toContain('quick-v2-flush')
+    expect(calls).toContain('quick-v2-snap')
+    expect(calls).toContain('main-v2-flush')
+    expect(calls).toContain('main-v2-snap')
+    expect(calls.some((c) => c.includes('-v1-'))).toBe(false)
+
+    // Refs starting as null at buildDualCloseSurfaces() time must still be flushed if mounted later.
+    const lateCalls: string[] = []
+    const lateQuickRef: { current: FlushableSurface | null } = { current: null }
+    const lateMainFlushRef: { current: (() => Promise<boolean | 'cancelled'>) | null } = {
+      current: null
+    }
+    const lateMainSnapRef: { current: (() => SurfaceSettlementSnapshot | null) | null } = {
+      current: null
+    }
+    const lateSurfaces = buildDualCloseSurfaces(lateQuickRef, lateMainFlushRef, lateMainSnapRef)
+    lateQuickRef.current = {
+      flush: async () => {
+        lateCalls.push('late-quick-flush')
+        return true
+      },
+      getSettlementSnapshot: () => cleanSnap('late-quick')
+    }
+    lateMainFlushRef.current = async () => {
+      lateCalls.push('late-main-flush')
+      return true
+    }
+    lateMainSnapRef.current = () => cleanSnap('late-main')
+    const lateResult = await runDualSurfaceFlushAndVerify(lateSurfaces)
+    expect(lateResult.ok).toBe(true)
+    expect(lateCalls).toEqual(['late-quick-flush', 'late-main-flush'])
   })
 })

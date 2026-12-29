@@ -86,7 +86,7 @@ export function createTrackedBlockNoteUploader(
       releaseBlockNoteUploadToken(tokenId)
       throw err
     }
-    markBlockNoteUploadCompleted(tokenId, url)
+    markBlockNoteUploadCompleted(tokenId, url, undefined, getEditor())
     // Post-return microtask check: if the placeholder block was deleted mid-upload,
     // BlockNote skips the update (`!editor.getBlock(blockId)`), so release the token.
     if (normalizedBlockId !== null) {

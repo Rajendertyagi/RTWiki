@@ -388,22 +388,18 @@ export async function runDualSurfaceFlushAndVerify(
 }
 
 export function buildDualCloseSurfaces(
-  quickEdit: FlushableSurface | null,
-  mainFlush: (() => Promise<boolean | 'cancelled'>) | null,
-  mainSettlement: (() => SurfaceSettlementSnapshot | null) | null
+  quickEditRef: { readonly current: FlushableSurface | null },
+  mainFlushRef: { readonly current: (() => Promise<boolean | 'cancelled'>) | null },
+  mainSettlementRef: { readonly current: (() => SurfaceSettlementSnapshot | null) | null }
 ): FlushableSurface[] {
-  const surfaces: FlushableSurface[] = []
-  if (quickEdit) {
-    surfaces.push({
-      flush: () => quickEdit.flush(),
-      getSettlementSnapshot: () => quickEdit.getSettlementSnapshot?.() ?? null
-    })
-  }
-  if (mainFlush || mainSettlement) {
-    surfaces.push({
-      flush: () => (mainFlush ? mainFlush() : Promise.resolve(true)),
-      getSettlementSnapshot: () => mainSettlement?.() ?? null
-    })
-  }
-  return surfaces
+  return [
+    {
+      flush: () => quickEditRef.current?.flush() ?? Promise.resolve(true),
+      getSettlementSnapshot: () => quickEditRef.current?.getSettlementSnapshot?.() ?? null
+    },
+    {
+      flush: () => (mainFlushRef.current ? mainFlushRef.current() : Promise.resolve(true)),
+      getSettlementSnapshot: () => mainSettlementRef.current?.() ?? null
+    }
+  ]
 }

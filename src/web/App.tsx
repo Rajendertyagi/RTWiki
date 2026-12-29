@@ -170,11 +170,7 @@ export function App(): JSX.Element {
   const flushAndVerifyForClose = useCallback(
     () =>
       runDualSurfaceFlushAndVerify(
-        buildDualCloseSurfaces(
-          quickEditHandleRef.current,
-          flushRef.current,
-          mainSettlementRef.current
-        )
+        buildDualCloseSurfaces(quickEditHandleRef, flushRef, mainSettlementRef)
       ),
     []
   )
