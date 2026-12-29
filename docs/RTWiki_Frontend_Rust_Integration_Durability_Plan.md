@@ -1090,54 +1090,66 @@ Replace custom code **only** where full behavioral parity and real maintenance r
 
 **Execution cadence:** Execute Phase 3 in clean, individually tested work-package checkpoints rather than one combined pass. Once `P2-6` acceptance is complete, execute **`WP-3A` only** and **stop for independent audit** before starting `WP-3B`. Thereafter execute `WP-3B` → `WP-3C` → `WP-3D` → `WP-3E + Phase 3 Close Gate` as separate verified commits.
 
-1. **WP-3A — Reproducible Baseline Measurement Harness (COMPLETE — stopped here for independent audit before `WP-3B`):**
-   - Extended `scripts/measure-bundle.ts` (+ unit tests in `tests/measure-bundle.test.ts`) to report entry JS, lazy JS chunks, entry CSS, lazy CSS, and worker/WASM/runtime asset sizes (`diagram-runtime.js`, `render-compiler-worker.js`, `graphviz-worker-*.js`, `viz-*.js`, `pdf.worker*.mjs`, `office-engine.worker*.js`, `*.wasm`, `pdf-assets/*`), plus `--json` machine-readable output while preserving `JS TOTAL` and GitHub Actions annotations/summary compatibility.
-   - Recorded pre-Phase-3 baseline on the same Windows x64 machine after `P2-6` completion (`f7a48e3`, 2026-12-30, Bun `1.5.0`, Vite `8.4.1`):
+1. **WP-3A — Reproducible Baseline Measurement Harness (COMPLETE — stopped here for independent re-audit before `WP-3B`):**
+   - Extended `scripts/measure-bundle.ts` (+ unit tests in `tests/measure-bundle.test.ts`):
+     - Preserves original **`JS TOTAL`** semantics separately (`totals.legacyAssetsJs`: every `.js` directly under `build/web/assets/`, including worker `.js` and excluding `.mjs`) for historical comparability.
+     - Reports categorized **`HTML-REFERENCED JS`** / **`NON-ENTRY JS`** / **`APP JS TOTAL`** (non-worker `.js`/`.mjs`), **`HTML-REFERENCED CSS`** / **`NON-ENTRY CSS`** / **`CSS TOTAL`**, and **`WORKER/WASM TOTAL`** (`graphviz-worker-*.js`, `viz-*.js`, `pdf.worker*.mjs`, `office-engine.worker*.js`, standalone `*.wasm`, top-level `diagram-runtime.js` & `render-compiler-worker.js`, `pdf-assets/*`), plus `--json` output and GitHub Actions annotations/summary.
+     - Validates that every asset referenced by `build/web/index.html` (`<script>`, `modulepreload`, `stylesheet` across `/assets/`, `./assets/`, and `assets/` paths) exists in `build/web/assets/`, failing non-zero if any reference is missing.
+   - Committed lean reproducible baseline harnesses reusing existing repo infrastructure:
+     - `scripts/measure-baseline-browser.ts`: spawns `scripts/serve-browser-tests.ts` (staged `RTWiki.exe --browser` + `build/web` on a throwaway temp data dir), seeds 25 rich pages (`Baseline Page 01`..`25`, `content: '[]'`) via `POST /api/pages`, runs 3 fresh Playwright Chromium (`1440×900`) navigations to first visible tree row, records `NAV_TO_TREE_MS` (per-run + median), **actual runtime startup-loaded `/assets/*` JS/CSS** (cross-referenced against `index.html` to distinguish HTML-referenced vs dynamically-triggered startup chunks), and **Chromium headless** `performance.memory` (explicitly labeled as Chromium, not WebView2).
+     - `scripts/measure-baseline-sqlite.ts`: creates a fresh WAL SQLite DB from `src-tauri/src/core/db/migrations/001_initial.sql` via `bun:sqlite`, seeds 500 active pages (20 roots × 24 children), 1,500 revisions (3 per page), and 500 `search_index` rows (every 10th page containing `benchmarktarget`), runs 5 warmup + 100 timed iterations and `EXPLAIN QUERY PLAN` for the 5 exact SQL statements below.
+     - `scripts/ci/windows-smoke-desktop.ps1` (`Write-RamMetrics`): retains the locked §4.9 shell metric (`private_working_set_shell_mib`, `private_working_set_mib`) unchanged and adds separate descendant WebView2 (`private_working_set_webview2_mib`) and combined (`private_working_set_combined_mib`) Private Working Set measurements.
 
-   #### Recorded Pre-Phase-3 (`WP-3A`) Baseline (2026-12-30, commit `f7a48e3`, Windows x64)
+   #### Recorded Pre-Phase-3 (`WP-3A`) Baseline (2026-12-30, Windows x64)
 
-   **Web Bundle (`bun run build:web && bun scripts/measure-bundle.ts`):**
+   - **Machine & toolchain configuration:** Windows `10.0.26300` (`win32` x64), 12th Gen Intel Core i3-12100 (8 logical cores), 31.6 GiB RAM, Bun `1.5.0`, Vite `8.4.1`, pre-Phase-3 production code (`f7a48e3` / zero production changes).
+
+   **1. Web Bundle (`bun run build:web && bun scripts/measure-bundle.ts`):**
 
    | Category | Files | Raw bytes | Gzip bytes |
    |---|---:|---:|---:|
-   | Entry JS (`index.html` `<script>` + `modulepreload`) | 59 | 2,797,805 (2.67 MiB) | 863,978 (843.7 KiB) |
-   | Lazy JS (remaining non-worker `.js`/`.mjs`) | 220 | 23,474,314 (22.39 MiB) | 7,809,339 (7.45 MiB) |
-   | **JS TOTAL** | **279** | **26,272,119 (25.06 MiB)** | **8,673,317 (8.27 MiB)** |
-   | Entry CSS (`index.html` stylesheets) | 5 | 499,614 (487.9 KiB) | 73,832 (72.1 KiB) |
-   | Lazy CSS (remaining `.css`) | 16 | 363,767 (355.2 KiB) | 62,526 (61.1 KiB) |
-   | **CSS TOTAL** | **21** | **863,381 (843.1 KiB)** | **136,358 (133.2 KiB)** |
-   | Workers / WASM / Runtime Assets (`assets/*` workers + top-level runtimes + `pdf-assets/*`) | 208 | 10,797,635 (10.30 MiB) | 5,167,367 (4.93 MiB) |
+   | **Legacy `JS TOTAL`** (all `build/web/assets/*.js`, incl. worker `.js`, excl. `.mjs`) | **282** | **30,974,309 (29.54 MiB)** | **10,271,785 (9.80 MiB)** |
+   | HTML-referenced JS (`index.html` `<script>` + `modulepreload`) | 59 | 2,797,805 (2.67 MiB) | 863,978 (843.7 KiB) |
+   | Non-entry JS (remaining non-worker `.js`/`.mjs`) | 220 | 23,474,314 (22.39 MiB) | 7,809,339 (7.45 MiB) |
+   | **App JS Total** (non-worker `.js`/`.mjs`) | **279** | **26,272,119 (25.06 MiB)** | **8,673,317 (8.27 MiB)** |
+   | HTML-referenced CSS (`index.html` stylesheets) | 5 | 499,614 (487.9 KiB) | 73,832 (72.1 KiB) |
+   | Non-entry CSS (remaining `.css`) | 16 | 363,767 (355.2 KiB) | 62,526 (61.1 KiB) |
+   | **CSS Total** | **21** | **863,381 (843.1 KiB)** | **136,358 (133.2 KiB)** |
+   | Workers / WASM / Runtime Assets (`assets/*` workers + `*.wasm` + top-level runtimes + `pdf-assets/*`) | 208 | 10,797,635 (10.30 MiB) | 5,167,367 (4.93 MiB) |
 
    - **Worker / WASM / runtime breakdown:** `assets/graphviz-worker-BiHrqDyi.js` (1,365,092 B raw / 488,918 B gzip), `assets/office-engine.worker-BdqQyp3V.js` (1,972,553 B / 620,874 B), `assets/pdf.worker.min-CIqJB0yW.mjs` (1,271,915 B / 375,954 B), `assets/viz-DliqpWAb.js` (1,364,545 B / 488,676 B), `diagram-runtime.js` (121,166 B / 44,596 B), `render-compiler-worker.js` (1,333,067 B / 1,095,049 B), `pdf-assets/*` (202 files, 3,369,297 B / 2,053,300 B).
    - **`oxbox` presence in browser chunks (pre-`WP-3B`):** present in `assets/html-DMnBrAcs.js` (163,603 B) and `assets/render-note-workspace-DQi1Kv0G.js` (1,346,045 B).
 
-   **Packaged Windows Desktop Startup & RAM (`scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1`):**
+   **2. Packaged Windows Desktop Startup & Shell + WebView2 RAM (`scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1`):**
 
-   | Metric | Value | Notes |
-   |---|---|---|
-   | Staged desktop package size | 68.9 MB | `RTWiki.exe` (32,233,984 B) + 604 web files (`web/assets`: 381 files, `web/index.html`: 5,459 B) |
-   | Cold startup `time_to_health_ms` | 3,341 ms | `private_working_set_shell_mib = 9.45 MiB` (1 process) |
-   | Warm startup `time_to_health_ms` | 3,017 ms | `private_working_set_shell_mib = 9.36 MiB` (1 process) |
-   | Smoke checks | PASS | `A1 SUBSYSTEM OK`, `A2 READY/DIALOG OK`, `SINGLE-INSTANCE OK`, `SHUTDOWN OK`, `SHELL SURVIVES OK`, `LOG FINAL OK`, `A3 OWNER/IN-PROCESS OK` |
+   | Startup Phase | `time_to_health_ms` | Shell Private WS (`RTWiki.exe`, 1 proc) | WebView2 Private WS (`msedgewebview2.exe`) | Combined Private WS |
+   |---|---:|---:|---:|---:|
+   | Cold (fresh run dir) | 3,313 ms | 9.41 MiB | 143.82 MiB (6 procs) | **153.23 MiB** (7 procs) |
+   | Warm (second launch) | 3,028 ms | 9.58 MiB | 144.57 MiB (6 procs) | **154.15 MiB** (7 procs) |
 
-   **Browser Render Timing & Approximate JS Heap (Chromium headless, 1440×900, 25 seeded pages against staged `RTWiki.exe --browser`, 3 runs):**
+   - **Staged package:** 68.9 MB (`RTWiki.exe` 32,233,984 B + 604 web files, 381 in `web/assets`, `web/index.html` 5,459 B); all smoke assertions PASS (`A1 SUBSYSTEM OK`, `A2 READY/DIALOG OK`, `SINGLE-INSTANCE OK`, `SHUTDOWN OK`, `SHELL SURVIVES OK`, `LOG FINAL OK`, `A3 OWNER/IN-PROCESS OK`).
+
+   **3. Browser Startup Timing, Runtime Startup-Loaded Assets & Chromium Headless Heap (`bun scripts/measure-baseline-browser.ts`):**
 
    | Metric | Measured Value |
    |---|---|
-   | Navigation to first tree render (`NAV_TO_TREE_MS`) | Runs: `637.3 ms`, `323.0 ms`, `316.6 ms` — **median: `323.0 ms`** |
-   | Approximate JS heap (`performance.memory`, run 3) | **Used: `16.39 MB`** / **Total: `25.64 MB`** |
+   | Navigation to first tree render (`NAV_TO_TREE_MS`, 3 fresh contexts, 1440×900, 25 seeded pages) | Runs: `568.6 ms`, `328.3 ms`, `333.1 ms` — **median: `333.1 ms`** |
+   | Actual runtime startup-loaded JS (run 1 `page.on('response')`) | **59 files**, 2,797,805 B raw / 863,978 B gzip (**59 HTML-referenced**, **0 dynamic startup-triggered**) |
+   | Actual runtime startup-loaded CSS (run 1 `page.on('response')`) | **5 files**, 499,614 B raw / 73,832 B gzip (**5 HTML-referenced**, **0 dynamic startup-triggered**) |
+   | **Chromium headless** JS heap (`performance.memory`, run 3 — **Chromium only, not WebView2**) | **Used: `16.55 MiB`** / **Total: `25.64 MiB`** |
 
-   **SQLite `EXPLAIN QUERY PLAN` & Warm Timings (`001_initial.sql`, 500 active pages, 1,500 revisions, 100-run warm average):**
+   **4. SQLite `EXPLAIN QUERY PLAN` & Warm Timings (`bun scripts/measure-baseline-sqlite.ts`, `001_initial.sql`, 500 active pages, 1,500 revisions, 500 `search_index` rows, 5 warmup + 100 timed runs):**
 
    | Query | Rows | Warm Avg | `EXPLAIN QUERY PLAN` |
    |---|---:|---:|---|
-   | `list_active_pages_tree` | 500 | 0.331 ms | `SCAN pages USING INDEX idx_pages_parent_position \| USE TEMP B-TREE FOR LAST TERM OF ORDER BY` |
-   | `list_children_by_parent` | 24 | 0.020 ms | `SEARCH pages USING INDEX idx_pages_parent_position (parent_id=?) \| USE TEMP B-TREE FOR LAST TERM OF ORDER BY` |
-   | `list_page_revisions` | 3 | 0.006 ms | `SEARCH page_revisions USING INDEX idx_page_revisions_page_version (page_id=?)` |
-   | `list_trash_pages` | 0 | 0.016 ms | `SCAN pages \| USE TEMP B-TREE FOR ORDER BY` |
-   | `like_search_pages` | 50 | 0.363 ms | `SCAN p USING INDEX idx_pages_parent_position \| SEARCH s USING INDEX sqlite_autoindex_search_index_1 (page_id=?) \| USE TEMP B-TREE FOR ORDER BY` |
+   | `list_active_pages_tree` (`SELECT id, title, parent_id, position, page_type, version, updated_at FROM pages WHERE deleted_at IS NULL ORDER BY parent_id, position, title, id`) | 500 | 0.459 ms | `SCAN pages USING INDEX idx_pages_parent_position \| USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY` |
+   | `list_children_by_parent` (`SELECT ... FROM pages WHERE deleted_at IS NULL AND parent_id = ? ORDER BY position, title, id`, `parent_id = 'root-00'`) | 24 | 0.043 ms | `SEARCH pages USING INDEX idx_pages_parent_position (parent_id=?) \| USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY` |
+   | `list_page_revisions` (`SELECT id, page_id, version, title, created_at FROM page_revisions WHERE page_id = ? ORDER BY version DESC`, `page_id = 'root-00'`) | 3 | 0.013 ms | `SEARCH page_revisions USING INDEX idx_page_revisions_page_version (page_id=?)` |
+   | `list_trash_pages` (`SELECT id, title, parent_id, deleted_at FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`) | 0 | 0.016 ms | `SCAN pages \| USE TEMP B-TREE FOR ORDER BY` |
+   | `like_search_pages` (`SELECT p.id, p.title, p.page_type FROM pages p JOIN search_index s ON s.page_id = p.id WHERE p.deleted_at IS NULL AND (p.title LIKE ? OR s.content LIKE ?) ORDER BY p.updated_at DESC LIMIT 50`, `'%benchmarktarget%'`) | 50 | 0.186 ms | `SCAN p USING INDEX idx_pages_parent_position \| SEARCH s USING INDEX sqlite_autoindex_search_index_1 (page_id=?) \| USE TEMP B-TREE FOR ORDER BY` |
 
-   - *Independent Gate (WP-3A):* Baseline table recorded; `bun run format:check && bun run lint && bun run typecheck && bun test && bun scripts/ci/check-file-sizes.ts && bun scripts/verify-docs.ts`; **stop here for independent audit before beginning `WP-3B`.**
+   - *Independent Gate (WP-3A):* Reproducible harnesses & baseline tables recorded; `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun test`, and `bun scripts/verify-docs.ts` PASS.
+   - **Pre-existing File-Size Gate Failure (`scripts/ci/check-file-sizes.ts` — FAIL, requires explicit owner decision):** `src/web/features/sidebar/wb-tree-host.ts` is at **2,057 non-blank lines** vs its grandfathered ceiling of **2,044** (untouched by WP-3A; scheduled for full replacement in Phase `3P-4`). Per audit instruction, Wunderbaum is **not** refactored here and the gate is **not** weakened or bypassed; this pre-existing failure is recorded openly pending an explicit owner decision. **Stop here for independent re-audit before beginning `WP-3B`.**
 2. **WP-3B — Lazy Loading, Vite 8 Rolldown Build, CSS Layer Order & Asset/Resource Lifecycle:**
    - Lazy-load `ThemeShowcase` (`main.tsx:53`), secondary workspaces/modals (`App.tsx:22-61`), and `@mantine/dates` (36,464 B) / `@mantine/schedule` (110,307 B) CSS while keeping the explicit `@layer` precedence declaration in entry CSS.
    - Strip `oxbox` from browser chunks (`render-note/compiler.ts:3-7,209`); migrate deprecated `rollupOptions` to `build.rolldownOptions` (`vite.config.ts:32`); scope `Cache-Control: immutable` strictly to `assets/*` (`serving.rs:302-315`); verify all worker and WASM assets in actual `build/web` output.

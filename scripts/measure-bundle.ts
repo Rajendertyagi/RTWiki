@@ -2,17 +2,20 @@
  * Informational bundle-size measurement for the built web application.
  *
  * Measures production assets emitted under `build/web/`:
- * - Entry JS (initial `<script type="module">` + `<link rel="modulepreload">` in `index.html`)
- * - Lazy JS chunks (remaining non-worker `.js` chunks in `build/web/assets/`)
- * - Entry CSS (`<link rel="stylesheet">` in `build/web/index.html`)
- * - Lazy CSS (remaining `.css` chunks in `build/web/assets/`)
+ * - Legacy `JS TOTAL`: every `.js` file directly in `build/web/assets/` (preserves
+ *   original pre-WP-3A measurement semantics, including worker `.js` and excluding `.mjs`)
+ * - HTML-referenced JS (`<script>` + `<link rel="modulepreload">` in `build/web/index.html`)
+ * - Non-entry JS (remaining non-worker `.js`/`.mjs` chunks in `build/web/assets/`;
+ *   note that runtime startup may still dynamically import a subset of these)
+ * - HTML-referenced CSS (`<link rel="stylesheet">` in `build/web/index.html`)
+ * - Non-entry CSS (remaining `.css` chunks in `build/web/assets/`)
  * - Worker / WASM / runtime assets (`diagram-runtime.js`, `render-compiler-worker.js`,
  *   `graphviz-worker-*.js`, `viz-*.js`, `pdf.worker*.mjs`, `office-engine.worker*.js`,
  *   `*.wasm`, and `pdf-assets/*`)
  *
  * - Informational only: there is deliberately no size threshold.
- * - Exits non-zero only when the expected build output cannot be found,
- *   i.e. when measurement is impossible.
+ * - Exits non-zero when the expected build output or any HTML-referenced entry asset
+ *   cannot be found.
  *
  * Run after `bun run build:web`:
  *   bun scripts/measure-bundle.ts [--json]
@@ -33,18 +36,21 @@ export interface CategoryTotals {
 }
 
 export interface BundleReport {
-  entryJs: AssetMeasurement[]
-  lazyJs: AssetMeasurement[]
-  entryCss: AssetMeasurement[]
-  lazyCss: AssetMeasurement[]
+  htmlEntryJs: AssetMeasurement[]
+  nonEntryJs: AssetMeasurement[]
+  htmlEntryCss: AssetMeasurement[]
+  nonEntryCss: AssetMeasurement[]
   workerAndWasm: AssetMeasurement[]
   pdfAssets: CategoryTotals
   totals: {
-    entryJs: CategoryTotals
-    lazyJs: CategoryTotals
-    allJs: CategoryTotals
-    entryCss: CategoryTotals
-    lazyCss: CategoryTotals
+    /** Original JS TOTAL semantics: every `.js` directly in `build/web/assets/`. */
+    legacyAssetsJs: CategoryTotals
+    htmlEntryJs: CategoryTotals
+    nonEntryJs: CategoryTotals
+    /** Categorized non-worker app JS (`htmlEntryJs + nonEntryJs`, includes `.mjs`). */
+    appJs: CategoryTotals
+    htmlEntryCss: CategoryTotals
+    nonEntryCss: CategoryTotals
     allCss: CategoryTotals
     workerAndWasm: CategoryTotals
   }
@@ -145,33 +151,52 @@ export function measureWebBuild(webDir: string): BundleReport {
   const assetFiles = readdirSync(assetsDir)
     .filter((name) => statSync(join(assetsDir, name)).isFile())
     .sort()
+  const assetFileSet = new Set(assetFiles)
 
-  const entryJs: AssetMeasurement[] = []
-  const lazyJs: AssetMeasurement[] = []
-  const entryCss: AssetMeasurement[] = []
-  const lazyCss: AssetMeasurement[] = []
+  const missingRefs: string[] = []
+  for (const ref of [...entryJsNames, ...entryCssNames].sort()) {
+    if (!assetFileSet.has(ref)) missingRefs.push(ref)
+  }
+  if (missingRefs.length > 0) {
+    throw new Error(
+      `Bundle measurement failed: index.html references missing asset(s) in ${assetsDir}: ${missingRefs.join(', ')}`
+    )
+  }
+
+  const legacyAssetsJs: AssetMeasurement[] = []
+  const htmlEntryJs: AssetMeasurement[] = []
+  const nonEntryJs: AssetMeasurement[] = []
+  const htmlEntryCss: AssetMeasurement[] = []
+  const nonEntryCss: AssetMeasurement[] = []
   const workerAndWasm: AssetMeasurement[] = []
 
   for (const name of assetFiles) {
     const full = join(assetsDir, name)
+    let measured: AssetMeasurement | null = null
+    if (name.endsWith('.js')) {
+      measured = measureFile(full, name)
+      legacyAssetsJs.push(measured)
+    }
     if (isWorkerOrWasmAsset(name)) {
-      workerAndWasm.push(measureFile(full, `assets/${name}`))
+      workerAndWasm.push(
+        measured ? { ...measured, name: `assets/${name}` } : measureFile(full, `assets/${name}`)
+      )
       continue
     }
     if (name.endsWith('.js') || name.endsWith('.mjs')) {
-      const m = measureFile(full, name)
-      if (entryJsNames.has(name)) entryJs.push(m)
-      else lazyJs.push(m)
+      const m = measured ?? measureFile(full, name)
+      if (entryJsNames.has(name)) htmlEntryJs.push(m)
+      else nonEntryJs.push(m)
       continue
     }
     if (name.endsWith('.css')) {
       const m = measureFile(full, name)
-      if (entryCssNames.has(name)) entryCss.push(m)
-      else lazyCss.push(m)
+      if (entryCssNames.has(name)) htmlEntryCss.push(m)
+      else nonEntryCss.push(m)
     }
   }
 
-  if (entryJs.length + lazyJs.length === 0) {
+  if (legacyAssetsJs.length === 0 && htmlEntryJs.length + nonEntryJs.length === 0) {
     throw new Error('Bundle measurement failed: no .js assets found in build/web/assets')
   }
 
@@ -188,26 +213,28 @@ export function measureWebBuild(webDir: string): BundleReport {
   )
   const pdfAssets = sumMeasurements(pdfMeasurements)
 
-  const entryJsTotals = sumMeasurements(entryJs)
-  const lazyJsTotals = sumMeasurements(lazyJs)
-  const entryCssTotals = sumMeasurements(entryCss)
-  const lazyCssTotals = sumMeasurements(lazyCss)
+  const legacyAssetsJsTotals = sumMeasurements(legacyAssetsJs)
+  const htmlEntryJsTotals = sumMeasurements(htmlEntryJs)
+  const nonEntryJsTotals = sumMeasurements(nonEntryJs)
+  const htmlEntryCssTotals = sumMeasurements(htmlEntryCss)
+  const nonEntryCssTotals = sumMeasurements(nonEntryCss)
   const workerTotals = sumTotals(sumMeasurements(workerAndWasm), pdfAssets)
 
   return {
-    entryJs,
-    lazyJs,
-    entryCss,
-    lazyCss,
+    htmlEntryJs,
+    nonEntryJs,
+    htmlEntryCss,
+    nonEntryCss,
     workerAndWasm,
     pdfAssets,
     totals: {
-      entryJs: entryJsTotals,
-      lazyJs: lazyJsTotals,
-      allJs: sumTotals(entryJsTotals, lazyJsTotals),
-      entryCss: entryCssTotals,
-      lazyCss: lazyCssTotals,
-      allCss: sumTotals(entryCssTotals, lazyCssTotals),
+      legacyAssetsJs: legacyAssetsJsTotals,
+      htmlEntryJs: htmlEntryJsTotals,
+      nonEntryJs: nonEntryJsTotals,
+      appJs: sumTotals(htmlEntryJsTotals, nonEntryJsTotals),
+      htmlEntryCss: htmlEntryCssTotals,
+      nonEntryCss: nonEntryCssTotals,
+      allCss: sumTotals(htmlEntryCssTotals, nonEntryCssTotals),
       workerAndWasm: workerTotals
     }
   }
@@ -235,42 +262,43 @@ function runCli(): void {
     return
   }
 
-  console.log(formatLine('ENTRY JS', report.totals.entryJs))
-  console.log(formatLine('LAZY JS', report.totals.lazyJs))
-  console.log(`JS TOTAL: raw=${report.totals.allJs.rawBytes} gzip=${report.totals.allJs.gzipBytes}`)
-  console.log(formatLine('ENTRY CSS', report.totals.entryCss))
-  console.log(formatLine('LAZY CSS', report.totals.lazyCss))
+  const t = report.totals
+  console.log(formatLine('HTML-REFERENCED JS', t.htmlEntryJs))
+  console.log(formatLine('NON-ENTRY JS', t.nonEntryJs))
+  console.log(formatLine('APP JS TOTAL (non-worker .js/.mjs)', t.appJs))
   console.log(
-    `CSS TOTAL: raw=${report.totals.allCss.rawBytes} gzip=${report.totals.allCss.gzipBytes}`
+    `JS TOTAL: raw=${t.legacyAssetsJs.rawBytes} gzip=${t.legacyAssetsJs.gzipBytes} (legacy all assets/*.js, files=${t.legacyAssetsJs.count})`
   )
+  console.log(formatLine('HTML-REFERENCED CSS', t.htmlEntryCss))
+  console.log(formatLine('NON-ENTRY CSS', t.nonEntryCss))
+  console.log(`CSS TOTAL: raw=${t.allCss.rawBytes} gzip=${t.allCss.gzipBytes}`)
   for (const item of report.workerAndWasm) {
     console.log(`WORKER/WASM ${item.name}: raw=${item.rawBytes} gzip=${item.gzipBytes}`)
   }
   console.log(formatLine('PDF ASSETS (pdf-assets/*)', report.pdfAssets))
-  console.log(formatLine('WORKER/WASM TOTAL', report.totals.workerAndWasm))
+  console.log(formatLine('WORKER/WASM TOTAL', t.workerAndWasm))
 
   // Surface the totals as a check-run annotation: job logs require
   // authentication, annotations are readable without it.
   if (process.env.GITHUB_ACTIONS === 'true') {
-    const t = report.totals
     console.log(
-      `::notice title=Bundle totals::entryJs=${t.entryJs.rawBytes}B (gz ${t.entryJs.gzipBytes}B) lazyJs=${t.lazyJs.rawBytes}B entryCss=${t.entryCss.rawBytes}B lazyCss=${t.lazyCss.rawBytes}B workerWasm=${t.workerAndWasm.rawBytes}B`
+      `::notice title=Bundle totals::legacyJsTotal=${t.legacyAssetsJs.rawBytes}B (gz ${t.legacyAssetsJs.gzipBytes}B) htmlEntryJs=${t.htmlEntryJs.rawBytes}B nonEntryJs=${t.nonEntryJs.rawBytes}B htmlEntryCss=${t.htmlEntryCss.rawBytes}B nonEntryCss=${t.nonEntryCss.rawBytes}B workerWasm=${t.workerAndWasm.rawBytes}B`
     )
   }
 
   // Append a markdown summary when running inside GitHub Actions.
   const summaryPath = process.env.GITHUB_STEP_SUMMARY
   if (summaryPath) {
-    const t = report.totals
     const table = [
       '### Web bundle measurement (informational)',
       '',
       '| Category | Files | Raw bytes | Gzip bytes |',
       '|---|---:|---:|---:|',
-      `| Entry JS | ${t.entryJs.count} | ${t.entryJs.rawBytes} | ${t.entryJs.gzipBytes} |`,
-      `| Lazy JS | ${t.lazyJs.count} | ${t.lazyJs.rawBytes} | ${t.lazyJs.gzipBytes} |`,
-      `| Entry CSS | ${t.entryCss.count} | ${t.entryCss.rawBytes} | ${t.entryCss.gzipBytes} |`,
-      `| Lazy CSS | ${t.lazyCss.count} | ${t.lazyCss.rawBytes} | ${t.lazyCss.gzipBytes} |`,
+      `| Legacy JS Total (all \`assets/*.js\`) | ${t.legacyAssetsJs.count} | ${t.legacyAssetsJs.rawBytes} | ${t.legacyAssetsJs.gzipBytes} |`,
+      `| HTML-referenced JS | ${t.htmlEntryJs.count} | ${t.htmlEntryJs.rawBytes} | ${t.htmlEntryJs.gzipBytes} |`,
+      `| Non-entry JS (non-worker \`.js\`/\`.mjs\`) | ${t.nonEntryJs.count} | ${t.nonEntryJs.rawBytes} | ${t.nonEntryJs.gzipBytes} |`,
+      `| HTML-referenced CSS | ${t.htmlEntryCss.count} | ${t.htmlEntryCss.rawBytes} | ${t.htmlEntryCss.gzipBytes} |`,
+      `| Non-entry CSS | ${t.nonEntryCss.count} | ${t.nonEntryCss.rawBytes} | ${t.nonEntryCss.gzipBytes} |`,
       `| Workers / WASM / pdf-assets | ${t.workerAndWasm.count} | ${t.workerAndWasm.rawBytes} | ${t.workerAndWasm.gzipBytes} |`,
       ''
     ].join('\n')

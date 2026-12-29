@@ -194,17 +194,62 @@ function Get-PrivateWorkingSetMib([int] $ProcessId) {
   }
 }
 
-# Measure ONLY the RTWiki shell. WebView2 (msedgewebview2.exe) children are
-# Chromium processes, not RTWiki code, and are never counted: the metric names
-# its candidate PID explicitly instead of walking the process tree.
+# Collect descendant WebView2 (msedgewebview2.exe) PIDs spawned by the RTWiki shell.
+function Get-WebView2DescendantPids([int] $RootPid) {
+  $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction SilentlyContinue)
+  if ($all.Count -eq 0) { return @() }
+  $byParent = @{}
+  foreach ($proc in $all) {
+    $ppid = [int] $proc.ParentProcessId
+    if (-not $byParent.ContainsKey($ppid)) { $byParent[$ppid] = [System.Collections.Generic.List[object]]::new() }
+    $byParent[$ppid].Add($proc)
+  }
+  $queue = [System.Collections.Generic.Queue[int]]::new()
+  $visited = [System.Collections.Generic.HashSet[int]]::new()
+  $queue.Enqueue($RootPid)
+  [void] $visited.Add($RootPid)
+  $webviewPids = [System.Collections.Generic.List[int]]::new()
+  while ($queue.Count -gt 0) {
+    $curr = $queue.Dequeue()
+    if (-not $byParent.ContainsKey($curr)) { continue }
+    foreach ($child in $byParent[$curr]) {
+      $cid = [int] $child.ProcessId
+      if ($visited.Add($cid)) {
+        $queue.Enqueue($cid)
+        if ($child.Name -ieq 'msedgewebview2.exe') {
+          $webviewPids.Add($cid)
+        }
+      }
+    }
+  }
+  return @($webviewPids)
+}
+
+# Measure the RTWiki shell (locked §4.9 metric) plus separate informational
+# WebView2 descendant and combined Private Working Set totals.
 function Write-RamMetrics([string] $Startup, [int] $ShellPid) {
   try {
-    $mib = Get-PrivateWorkingSetMib -ProcessId $ShellPid
-    Write-Host ("METRIC private_working_set_shell_mib={0} startup={1} pid={2}" -f (Format-Mib $mib), $Startup, $ShellPid)
-    Write-Host ("METRIC private_working_set_mib={0} startup={1} processes=1" -f (Format-Mib $mib), $Startup)
+    $shellMib = Get-PrivateWorkingSetMib -ProcessId $ShellPid
+    Write-Host ("METRIC private_working_set_shell_mib={0} startup={1} pid={2}" -f (Format-Mib $shellMib), $Startup, $ShellPid)
+    Write-Host ("METRIC private_working_set_mib={0} startup={1} processes=1" -f (Format-Mib $shellMib), $Startup)
+
+    $wv2Pids = @(Get-WebView2DescendantPids -RootPid $ShellPid)
+    $wv2Mib = 0.0
+    $wv2Measured = 0
+    foreach ($wv2Pid in $wv2Pids) {
+      try {
+        $wv2Mib += Get-PrivateWorkingSetMib -ProcessId $wv2Pid
+        $wv2Measured += 1
+      } catch { }
+    }
+    $combinedMib = $shellMib + $wv2Mib
+    Write-Host ("METRIC private_working_set_webview2_mib={0} startup={1} processes={2}" -f (Format-Mib $wv2Mib), $Startup, $wv2Measured)
+    Write-Host ("METRIC private_working_set_combined_mib={0} startup={1} processes={2}" -f (Format-Mib $combinedMib), $Startup, (1 + $wv2Measured))
   } catch {
     Write-Host ("METRIC private_working_set_shell_mib=unavailable startup={0} pid={1}" -f $Startup, $ShellPid)
     Write-Host "METRIC private_working_set_mib=unavailable startup=$Startup"
+    Write-Host "METRIC private_working_set_webview2_mib=unavailable startup=$Startup"
+    Write-Host "METRIC private_working_set_combined_mib=unavailable startup=$Startup"
   }
 }
 
