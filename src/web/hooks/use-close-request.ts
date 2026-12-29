@@ -83,7 +83,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const quitResetTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
   const wakeupsRef = useRef<CloseRequestWakeupSubscription | null>(null)
   const reconcileFnRef = useRef<() => Promise<void>>(async () => {})
-  const pendingForceQuitReenableRef = useRef(false)
+  const pendingForceQuitReenableAfterGenRef = useRef<number | null>(null)
   const syncQuiescenceLock = useCallback((): void => {
     const locked = computeEditingLocked({
       localInFlight: localInFlightRef.current,
@@ -251,13 +251,14 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         setReconcileExhausted(false)
       }
       if (
-        pendingForceQuitReenableRef.current &&
+        pendingForceQuitReenableAfterGenRef.current !== null &&
+        myGen > pendingForceQuitReenableAfterGenRef.current &&
         closeOk &&
         lifecycleOk &&
         mergedClose !== null &&
         !isCloseSnapshotShutdownActive(mergedClose)
       ) {
-        pendingForceQuitReenableRef.current = false
+        pendingForceQuitReenableAfterGenRef.current = null
         setForceQuitting(false)
       }
     } catch {
@@ -286,7 +287,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     void reconcileFnRef.current()
     return () => {
       mountedRef.current = false
-      pendingForceQuitReenableRef.current = false
+      pendingForceQuitReenableAfterGenRef.current = null
       wakeupsRef.current = null
       wakeups.dispose()
       clearTimerRef(retryTimerRef)
@@ -481,7 +482,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     const adapter = getCloseRequestAdapter()
     if (!adapter.isNative()) return
     const myQuitGen = ++quitGenRef.current
-    pendingForceQuitReenableRef.current = false
+    pendingForceQuitReenableAfterGenRef.current = null
     clearTimerRef(quitResetTimerRef)
     setForceQuitting(true)
     try {
@@ -492,14 +493,14 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
         () => {
           if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-          pendingForceQuitReenableRef.current = true
+          pendingForceQuitReenableAfterGenRef.current = reconcileGenRef.current
           void reconcileFnRef.current()
         }
       )
     } catch {
       if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
       setErr({ message: 'Could not quit RTWiki. Please close the window manually.', kind: 'ipc' })
-      pendingForceQuitReenableRef.current = true
+      pendingForceQuitReenableAfterGenRef.current = reconcileGenRef.current
       void reconcileFnRef.current()
     }
   }, [])

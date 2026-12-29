@@ -84,7 +84,8 @@ pub(crate) const SHELL_RUNTIME_MAX_BLOCKING_THREADS: usize = 64;
 /// its `Handle`, so dropping it would shut the runtime down under every task.
 /// Tauri panics when its async runtime is set a second time, so the setter
 /// runs inside the once-initialised block: a second call is a no-op.
-fn install_shell_runtime() {
+#[doc(hidden)]
+pub fn install_shell_runtime() {
   static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
   let _ = RUNTIME.get_or_init(|| {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -370,15 +371,6 @@ mod tests {
   // The backend is in-process, so there is no owned child process to track;
   // the OS-level guarantees that remain (parser worker Job Object) are in
   // documents::worker and the real-folder smoke tests in scripts/ci.
-
-  #[test]
-  fn installing_the_shell_runtime_twice_is_a_no_op() {
-    // Tauri panics when its async runtime is set a second time; the
-    // once-initialised block must make the second call return the existing
-    // runtime instead of calling the setter again.
-    install_shell_runtime();
-    install_shell_runtime();
-  }
 
   #[test]
   fn the_shell_runtime_is_small_but_not_starved() {

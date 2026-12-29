@@ -971,7 +971,7 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
       forceQuitReenableMs: 10,
       retryDelaysMs: [20, 40],
       listen: async (event, handler) => {
-        if (event === 'close-request:changed') {
+        if (event === CLOSE_REQUEST_EVENT) {
           emitWakeup = () => handler()
         }
         return () => {}
@@ -1035,6 +1035,80 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
       await flushMicrotasks()
     })
     expect(captured?.forceQuitting).toBe(false)
+  })
+
+  it('F14: stale in-flight reconciliation started before forceQuit cannot prematurely re-enable Force Quit', async () => {
+    let closeReadCount = 0
+    const staleCloseGate = deferred<CloseRequestSnapshot>()
+    const postQuitCloseGate = deferred<CloseRequestSnapshot>()
+    let emitWakeup: (() => void) | null = null
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      forceQuitReenableMs: 10,
+      retryDelaysMs: [20, 40],
+      listen: async (event, handler) => {
+        if (event === CLOSE_REQUEST_EVENT) {
+          emitWakeup = () => handler()
+        }
+        return () => {}
+      },
+      invoke: async (cmd) => {
+        if (cmd === 'quit_application') return null
+        if (cmd === 'get_close_request_state') {
+          closeReadCount += 1
+          // 1: initial mount reconcile; 2: stale pre-forceQuit reconcile; 3: trailing post-forceQuit reconcile.
+          if (closeReadCount === 1) {
+            return closeSnap({ snapshotVersion: 1, shutdownSequence: 0, pending: null })
+          }
+          if (closeReadCount === 2) return staleCloseGate.promise
+          if (closeReadCount === 3) return postQuitCloseGate.promise
+          return closeSnap({ snapshotVersion: 5, shutdownSequence: 0, pending: null })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+
+    // Start a reconcile BEFORE forceQuit() and hold it in flight.
+    await act(async () => {
+      emitWakeup?.()
+      await flushMicrotasks()
+    })
+    expect(closeReadCount).toBe(2)
+
+    // Invoke forceQuit() and let its reset timer fire while the stale pre-forceQuit reconcile is still in flight.
+    await act(async () => {
+      await captured?.forceQuit()
+      await new Promise((r) => setTimeout(r, 25))
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(true)
+
+    // Resolve the stale pre-forceQuit read with shutdownSequence: 0 while the post-forceQuit read is still pending.
+    // Force Quit MUST remain disabled because this snapshot predates arming recovery.
+    await act(async () => {
+      staleCloseGate.resolve(closeSnap({ snapshotVersion: 2, shutdownSequence: 0, pending: null }))
+      await flushMicrotasks()
+    })
+    expect(closeReadCount).toBe(3)
+    expect(captured?.forceQuitting).toBe(true)
+
+    // Now the trailing post-forceQuit read reports active shutdown -> Force Quit stays disabled.
+    await act(async () => {
+      postQuitCloseGate.resolve(
+        closeSnap({
+          snapshotVersion: 3,
+          shutdownAction: 'quit',
+          shutdownSequence: 1,
+          pending: null
+        })
+      )
+      await flushMicrotasks()
+    })
+    expect(captured?.forceQuitting).toBe(true)
   })
 })
 
