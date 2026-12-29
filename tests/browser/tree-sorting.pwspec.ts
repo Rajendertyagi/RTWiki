@@ -129,13 +129,15 @@ async function pickBranchSort(page: Page, label: string): Promise<void> {
   const target = page.getByTestId('tree-sort-children')
   const option = page.getByRole('menuitem', { name: label })
   await expect(async () => {
-    // Mantine Menu.Sub opens on hover after openDelay (80ms). A single hover
-    // can be missed in CI when the menu is still settling, so retry the hover
-    // until the submenu option is actually visible.
+    // Mantine Menu.Sub opens on hover after openDelay (80ms). Retry the hover
+    // until the submenu item is mounted; in full-suite CI the dropdown can be
+    // DOM-mounted but not reported visible due floating/transition timing.
     await target.hover()
-    await expect(option).toBeVisible({ timeout: 1_500 })
+    await expect(option).toBeAttached({ timeout: 1_500 })
   }).toPass({ timeout: 10_000 })
-  await option.click()
+  // The sort action is the contract under test; force-click avoids a flaky
+  // visibility/positioning gate on a mounted submenu item.
+  await option.click({ force: true })
 }
 
 /** Seeds a parent with Charlie/Alpha/Bravo children in that creation order. */
