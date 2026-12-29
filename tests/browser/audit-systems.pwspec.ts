@@ -243,9 +243,9 @@ test.describe('Runtime audit — systems', () => {
     await expect(page.getByText(title), 'H03: trashed page must appear in Trash').toBeVisible({
       timeout: 15_000
     })
-    await page.getByLabel('Restore').first().click()
+    await page.getByRole('row', { name: title }).getByLabel('Restore').click()
     await expect(
-      page.getByText(title),
+      page.getByRole('row', { name: title }),
       'H03: page must disappear from Trash after restore'
     ).toHaveCount(0, {
       timeout: 15_000
@@ -262,7 +262,7 @@ test.describe('Runtime audit — systems', () => {
     if ((await confirm.count()) > 0) await confirm.click()
     await page.locator('nav[aria-label="RTWiki"] button[aria-label="Trash"]').click()
     await expect(page.getByText(title)).toBeVisible({ timeout: 15_000 })
-    await page.getByLabel('Delete permanently').first().click()
+    await page.getByRole('row', { name: title }).getByLabel('Delete permanently').click()
     const dialog = page.getByRole('dialog').last()
     await expect(dialog, 'H05: a confirmation dialog must appear').toBeVisible()
     await expect(dialog).toContainText(/sure|permanent|cannot be undone/i)
@@ -270,7 +270,7 @@ test.describe('Runtime audit — systems', () => {
       .getByRole('button', { name: /delete|permanent/i })
       .last()
       .click()
-    await expect(page.getByText(title)).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByRole('row', { name: title })).toHaveCount(0, { timeout: 15_000 })
   })
 
   test('H06 trash empty states render the shared EmptyState', async ({ page, request }) => {

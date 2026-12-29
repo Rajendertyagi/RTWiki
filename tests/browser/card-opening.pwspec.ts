@@ -45,6 +45,7 @@ test.describe('Dashboard card opening', () => {
       await createNoteViaDialog(page, title)
       await railHome(page).click()
 
+      await expect(cardLocator(page, title)).toBeVisible({ timeout: 15_000 })
       const card = await cardLocator(page, title).boundingBox()
       expect(card, 'card should be visible on the dashboard').not.toBeNull()
       if (!card) return

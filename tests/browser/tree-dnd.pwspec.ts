@@ -564,7 +564,7 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     // Active page unchanged: editor still mounted for A and A still selected.
     await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
     await waitForRow(page, a.id)
-    await expect(rowLocator(page, a.id)).toHaveAttribute('aria-selected', 'true')
+    await expect(rowLocator(page, a.id)).toHaveAttribute('data-active', 'true')
     expect(patchCalls).toEqual([])
   })
 
@@ -729,7 +729,7 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     // Active page unchanged: editor still mounted for A and A still selected,
     // and the move emitted no content PATCH requests.
     await expect(page.locator('[data-testid="rich-editor"]')).toBeVisible()
-    await expect(rowLocator(page, a.id)).toHaveAttribute('aria-selected', 'true')
+    await expect(rowLocator(page, a.id)).toHaveAttribute('data-active', 'true')
     expect(patchCalls).toEqual([])
   })
 })

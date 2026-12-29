@@ -8,7 +8,7 @@ import {
   useMantineTheme
 } from '@mantine/core'
 import { IconDotsVertical } from '@tabler/icons-react'
-import { forwardRef, isValidElement, type ReactNode, useState } from 'react'
+import { forwardRef, isValidElement, type ReactNode } from 'react'
 import { LAYOUT, UI_TEXT } from '../../../config/index.js'
 import { useToolbarOverflow } from '../../../hooks/use-toolbar-overflow.js'
 import { type DiagramTemplateLanguage, diagramTemplateForLanguage } from '../insert-blocks.js'
@@ -126,18 +126,16 @@ export function DiagramTemplateBar({
    */
   embedded?: boolean
 }): JSX.Element {
-  const [moreOpen, setMoreOpen] = useState(false)
-
   const pickDefault = (id: string): void => onPick(diagramTemplateForLanguage(language, id).source)
 
   /**
    * The toolbar button. A template with variants opens a menu instead, so it
    * gets no click handler; one without loads its source on a single click.
    */
-  const barButton = (id: string): ReactNode => {
+  const barButtonElement = (id: string): ReactNode => {
     const def = diagramTemplateForLanguage(language, id)
     const { Icon, family } = presentationFor(id, language)
-    const button = (
+    return (
       <RefActionIcon
         variant="subtle"
         size={BUTTON_SIZE}
@@ -148,24 +146,20 @@ export function DiagramTemplateBar({
         data-family={family}
         aria-label={def.label}
         data-testid={`template-${id}`}
-        // Omit `onClick` entirely for a variant button, rather than setting
-        // it undefined: `Menu.Target` composes its toggle onto the Tooltip,
-        // and Tooltip clones this button spreading its own props after its
-        // reference props — an explicit `onClick: undefined` here would
-        // overwrite the menu's toggle and the menu would never open.
+        // Omit `onClick` entirely for a variant button so `Menu.Target` owns
+        // toggle handling cleanly without conflicting click handlers.
         {...(hasVariants(id, language) ? {} : { onClick: () => pickDefault(id) })}
       >
         <Icon size={ICON_SIZE} />
       </RefActionIcon>
     )
-    // Every template button gets a hover tooltip, including the variant
-    // buttons that are `Menu.Target`s: the `forwardRef` wrapper above keeps
-    // the menu anchor and the tooltip anchor on the same node, so the menu
-    // still opens. (These buttons previously used a native `title` when
-    // they were menu targets, because a bare Tooltip took the ref.)
+  }
+
+  const barButton = (id: string): ReactNode => {
+    const def = diagramTemplateForLanguage(language, id)
     return (
       <Tooltip key={id} label={def.label} position="bottom">
-        {button}
+        {barButtonElement(id)}
       </Tooltip>
     )
   }
@@ -242,9 +236,12 @@ export function DiagramTemplateBar({
     lastFamily = family
     slots.push({ kind: 'template', id })
     if (hasVariants(id, language)) {
+      const def = diagramTemplateForLanguage(language, id)
       items.push(
         <Menu key={id} position="bottom-end" withinPortal returnFocus={false}>
-          <Menu.Target>{barButton(id)}</Menu.Target>
+          <Tooltip label={def.label} position="bottom">
+            <Menu.Target>{barButtonElement(id)}</Menu.Target>
+          </Tooltip>
           <Menu.Dropdown className={classes.moreMenu}>
             {presentationFor(id, language).variants?.map((v) => (
               <Menu.Item
@@ -303,27 +300,20 @@ export function DiagramTemplateBar({
           </span>
         ))}
         {overflowedSlots.length > 0 ? (
-          <Menu
-            position="bottom-end"
-            withinPortal
-            opened={moreOpen}
-            onChange={setMoreOpen}
-            returnFocus={false}
-          >
-            <Menu.Target>
-              <Tooltip label={UI_TEXT.toolbarMoreLabel} position="bottom">
+          <Menu position="bottom-end" withinPortal returnFocus={false}>
+            <Tooltip label={UI_TEXT.toolbarMoreLabel} position="bottom">
+              <Menu.Target>
                 <RefActionIcon
                   variant="subtle"
                   size={BUTTON_SIZE}
                   className={classes.moreButton}
                   data-testid="template-more"
                   aria-label={UI_TEXT.toolbarMoreLabel}
-                  onClick={() => setMoreOpen((v) => !v)}
                 >
                   <IconDotsVertical size={ICON_SIZE} />
                 </RefActionIcon>
-              </Tooltip>
-            </Menu.Target>
+              </Menu.Target>
+            </Tooltip>
             {/* Real Menu.Items and Menu.Subs rather than the nodes that overflowed.
               As well as making the submenus open, this is what makes the
               dropdown reachable by keyboard: Mantine moves focus with the arrow

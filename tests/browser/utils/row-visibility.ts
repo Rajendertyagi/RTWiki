@@ -22,46 +22,47 @@ export async function waitForRow(page: Page, pageId: string, timeoutMs = 20_000)
 
   // Fast path: row is already in the DOM.
   try {
-    await row.waitFor({ timeout: Math.min(timeoutMs, 2000) })
+    await row.waitFor({ timeout: Math.min(timeoutMs, 1500) })
     return
   } catch {
-    // Not yet visible — need to scroll the tree container.
+    // Not yet visible — use Wunderbaum's supported API to scroll the node into view.
   }
 
-  const start = Date.now()
+  const deadline = Date.now() + timeoutMs
 
-  // Iterate: scroll the container in chunks, yielding one tick between chunks
-  // so Wunderbaum's mutation observer can attach new rows.
-  // Use a large step (3000px) to cover deep lists efficiently, and a longer
-  // timeout since the shared database may contain hundreds of pages.
-  while (Date.now() - start < timeoutMs) {
-    // Scroll by 3000px per step — covers ~90 rows per step at 32px/row.
+  while (Date.now() < deadline) {
     try {
-      await tree.evaluate((el: HTMLElement, dy: number) => {
-        // Scroll the inner Wunderbaum viewport directly — it owns the
-        // virtualisation and only responds to its own scroll events.
-        const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-        if (wb) {
-          wb.scrollTop += dy
-        } else {
-          // Fallback: scroll the container itself.
-          el.scrollTop += dy
+      await tree.evaluate(async (el: HTMLElement, id: string) => {
+        interface WbNodeApi {
+          scrollIntoView?: () => Promise<void> | void
         }
-      }, 3000)
+        interface WbTreeApi {
+          findKey?: (key: string) => WbNodeApi | null
+        }
+        const host = el as HTMLElement & { _wb_tree?: WbTreeApi }
+        const wbInner = el.querySelector('.wunderbaum') as
+          | (HTMLElement & { _wb_tree?: WbTreeApi })
+          | null
+        const wbTree = host._wb_tree ?? wbInner?._wb_tree
+        const node = wbTree?.findKey?.(id)
+        if (node?.scrollIntoView) {
+          try {
+            await node.scrollIntoView()
+          } catch {
+            // Ignore scrollIntoView rejection when a collapsed ancestor hides the node.
+          }
+        }
+      }, pageId)
     } catch {
       // Page may have been closed during reload — give up gracefully.
       return
     }
-    // Yield briefly (one 200 ms wait) so the browser can process the scroll
-    // and Wunderbaum's mutation observer can attach the new rows before the
-    // `row.waitFor` below checks for the target.
-    await page.waitForTimeout(200)
 
     try {
-      await row.waitFor({ timeout: 1000 })
+      await row.waitFor({ timeout: Math.min(1000, Math.max(100, deadline - Date.now())) })
       return
     } catch {
-      // Keep scrolling.
+      // Keep waiting while tree data finishes loading or virtualizer renders.
     }
   }
 

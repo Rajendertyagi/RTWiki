@@ -212,18 +212,25 @@
   );
   --rtwiki-tab-drag-shadow: var(--mantine-shadow-lg);
   --rtwiki-tab-close-hover-bg: color-mix(in srgb, var(--mantine-color-text) 10%, transparent);
-  --rtwiki-spellcheck-underline: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
-  --rtwiki-tpl-flow: light-dark(var(--mantine-color-violet-6), var(--mantine-color-violet-4));
-  --rtwiki-tpl-structures: light-dark(var(--mantine-color-grape-6), var(--mantine-color-grape-4));
-  --rtwiki-tpl-timing: light-dark(var(--mantine-color-teal-6), var(--mantine-color-teal-4));
-  --rtwiki-tpl-thinking: light-dark(var(--mantine-color-yellow-6), var(--mantine-color-yellow-4));
-  --rtwiki-tpl-analysis: light-dark(var(--mantine-color-red-6), var(--mantine-color-red-4));
-  --rtwiki-tpl-data: light-dark(var(--mantine-color-cyan-6), var(--mantine-color-cyan-4));
+  --rtwiki-spellcheck-underline: var(--mantine-color-red-6);
+  --rtwiki-tpl-flow: var(--mantine-color-violet-6);
+  --rtwiki-tpl-structures: var(--mantine-color-grape-6);
+  --rtwiki-tpl-timing: var(--mantine-color-teal-6);
+  --rtwiki-tpl-thinking: var(--mantine-color-yellow-6);
+  --rtwiki-tpl-analysis: var(--mantine-color-red-6);
+  --rtwiki-tpl-data: var(--mantine-color-cyan-6);
   --rtwiki-shadow-chip: var(--mantine-shadow-xs);
   --rtwiki-dialog-shadow: var(--mantine-shadow-lg);
 }
 
 :root[data-mantine-color-scheme="dark"] {
+  --rtwiki-spellcheck-underline: var(--mantine-color-red-4);
+  --rtwiki-tpl-flow: var(--mantine-color-violet-4);
+  --rtwiki-tpl-structures: var(--mantine-color-grape-4);
+  --rtwiki-tpl-timing: var(--mantine-color-teal-4);
+  --rtwiki-tpl-thinking: var(--mantine-color-yellow-4);
+  --rtwiki-tpl-analysis: var(--mantine-color-red-4);
+  --rtwiki-tpl-data: var(--mantine-color-cyan-4);
   --rtwiki-floating-shadow:
     inset 0 1px 0 0 color-mix(in srgb, var(--mantine-color-white) 12%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--mantine-color-white) 8%, transparent),

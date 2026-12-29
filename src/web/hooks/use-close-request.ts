@@ -11,10 +11,12 @@ import {
   beginStopServerIpc,
   CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
   CLOSE_REQUEST_HEADLESS_DELAY_MS,
+  CLOSE_REQUEST_MESSAGES,
   CLOSE_REQUEST_RETRY_DELAYS_MS,
   type CloseRequestController,
   type CloseRequestWakeupSubscription,
   cancelCloseIpc,
+  cancelLostReplyIpc,
   clearTimerRef,
   computeEditingLocked,
   decideLostReplyCancelOutcome,
@@ -22,12 +24,11 @@ import {
   errorMessageForFlush,
   fetchCloseAndLifecycle,
   getCloseRequestAdapter,
-  invokeCloseCommand,
-  invokeResolveClose,
-  isCloseSnapshotShutdownActive,
+  quitApplicationIpc,
   resolveCloseChoiceIpc,
   safeFlushForClose,
   scheduleTimerRef,
+  shouldReenableForceQuit,
   subscribeCloseRequestWakeups,
   type UseCloseRequestOptions
 } from './close-request-adapter.js'
@@ -139,10 +140,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     if (retryIndexRef.current >= delays.length) {
       if (pendingLostReplyRef.current) {
         setReconcileExhausted(true)
-        setErr({
-          message: 'Could not confirm whether the previous close action completed.',
-          kind: 'reconcile'
-        })
+        setErr({ message: CLOSE_REQUEST_MESSAGES.reconcileExhausted, kind: 'reconcile' })
       }
       return
     }
@@ -174,12 +172,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       localInFlightRef.current = true
       syncQuiescenceLock()
       try {
-        const outcome = await invokeResolveClose(
-          getCloseRequestAdapter(),
-          target.requestId,
-          target.revision,
-          'cancel'
-        )
+        const outcome = await cancelLostReplyIpc(getCloseRequestAdapter(), target)
         if (
           !mountedRef.current ||
           myResolveGen !== resolveGenRef.current ||
@@ -197,18 +190,12 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         )
         if (cancelDecision === 'cancelled') {
           clearLostReply(false)
-          setErr({
-            message:
-              'Close action timed out and was cancelled safely. You may continue editing or retry.',
-            kind: 'ipc'
-          })
+          setErr({ message: CLOSE_REQUEST_MESSAGES.lostReplyCancelled, kind: 'ipc' })
         } else if (cancelDecision === 'clear-keep-err') {
           clearLostReply(false)
         } else {
           scheduleBoundedRetry()
         }
-      } catch {
-        if (mountedRef.current) scheduleBoundedRetry()
       } finally {
         localInFlightRef.current = false
         syncQuiescenceLock()
@@ -251,12 +238,13 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         setReconcileExhausted(false)
       }
       if (
-        pendingForceQuitReenableAfterGenRef.current !== null &&
-        myGen > pendingForceQuitReenableAfterGenRef.current &&
-        closeOk &&
-        lifecycleOk &&
-        mergedClose !== null &&
-        !isCloseSnapshotShutdownActive(mergedClose)
+        shouldReenableForceQuit({
+          pendingAfterGen: pendingForceQuitReenableAfterGenRef.current,
+          reconcileGen: myGen,
+          closeOk,
+          lifecycleOk,
+          mergedClose
+        })
       ) {
         pendingForceQuitReenableAfterGenRef.current = null
         setForceQuitting(false)
@@ -368,7 +356,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         const { outcome } = res
         applySnapshot(outcome.snapshot)
         if (outcome.status === 'busy') {
-          setErr({ message: 'Another close action is currently finishing.', kind: 'ipc' })
+          setErr({ message: CLOSE_REQUEST_MESSAGES.resolveBusy, kind: 'ipc' })
         } else if (outcome.status === 'stale') {
           setErr({ message: null, kind: null })
         }
@@ -485,24 +473,23 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     pendingForceQuitReenableAfterGenRef.current = null
     clearTimerRef(quitResetTimerRef)
     setForceQuitting(true)
-    try {
-      await invokeCloseCommand(adapter, 'quit_application')
-      if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-      scheduleTimerRef(
-        quitResetTimerRef,
-        adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
-        () => {
-          if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-          pendingForceQuitReenableAfterGenRef.current = reconcileGenRef.current
-          void reconcileFnRef.current()
-        }
-      )
-    } catch {
-      if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-      setErr({ message: 'Could not quit RTWiki. Please close the window manually.', kind: 'ipc' })
+    const ok = await quitApplicationIpc(adapter)
+    if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
+    if (!ok) {
+      setErr({ message: CLOSE_REQUEST_MESSAGES.forceQuitFailed, kind: 'ipc' })
       pendingForceQuitReenableAfterGenRef.current = reconcileGenRef.current
       void reconcileFnRef.current()
+      return
     }
+    scheduleTimerRef(
+      quitResetTimerRef,
+      adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
+      () => {
+        if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
+        pendingForceQuitReenableAfterGenRef.current = reconcileGenRef.current
+        void reconcileFnRef.current()
+      }
+    )
   }, [])
 
   const isEditingLocked = computeEditingLocked({

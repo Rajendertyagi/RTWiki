@@ -474,3 +474,48 @@ export function subscribeCloseRequestWakeups(
     }
   }
 }
+
+export const CLOSE_REQUEST_MESSAGES = {
+  reconcileExhausted: 'Could not confirm whether the previous close action completed.',
+  lostReplyCancelled:
+    'Close action timed out and was cancelled safely. You may continue editing or retry.',
+  resolveBusy: 'Another close action is currently finishing.',
+  forceQuitFailed: 'Could not quit RTWiki. Please close the window manually.'
+} as const
+
+export async function cancelLostReplyIpc(
+  adapter: CloseRequestAdapter,
+  target: { requestId: number; revision: number }
+): Promise<ResolveCloseOutcome | null> {
+  try {
+    return await invokeResolveClose(adapter, target.requestId, target.revision, 'cancel')
+  } catch {
+    return null
+  }
+}
+
+export async function quitApplicationIpc(adapter: CloseRequestAdapter): Promise<boolean> {
+  try {
+    await invokeCloseCommand(adapter, 'quit_application')
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function shouldReenableForceQuit(params: {
+  pendingAfterGen: number | null
+  reconcileGen: number
+  closeOk: boolean
+  lifecycleOk: boolean
+  mergedClose: CloseRequestSnapshot | null
+}): boolean {
+  return (
+    params.pendingAfterGen !== null &&
+    params.reconcileGen > params.pendingAfterGen &&
+    params.closeOk &&
+    params.lifecycleOk &&
+    params.mergedClose !== null &&
+    !isCloseSnapshotShutdownActive(params.mergedClose)
+  )
+}

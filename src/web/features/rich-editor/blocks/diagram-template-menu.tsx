@@ -170,7 +170,7 @@ export function DiagramTemplateMenu({
           tabIndex={-1}
           ref={panelRef}
         >
-          {ordered.map((id) => {
+          {ordered.map((id, index) => {
             const def = diagramTemplateForLanguage(language, id)
             const { Icon, family } = presentationFor(id, language)
             // The same coloured glyph the bar shows, at text scale. A bare
@@ -206,6 +206,7 @@ export function DiagramTemplateMenu({
                 leftSection={section}
                 data-testid={`${optionTestIdPrefix}-${id}`}
                 data-family={family satisfies Family}
+                data-autofocus={index === 0 || undefined}
                 onClick={() => onPick(def.source)}
               >
                 {def.label}

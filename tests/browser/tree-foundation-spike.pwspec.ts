@@ -266,7 +266,7 @@ test.describe('Wunderbaum tree foundation (spike)', () => {
     // so first-row arrow navigation is not deterministic in shared DBs).
     await parentRow.click()
     await expect(page.getByRole('tab', { name: new RegExp(parent.title) })).toBeVisible()
-    await expect(parentRow).toHaveAttribute('aria-selected', 'true')
+    await expect(parentRow).toHaveAttribute('data-active', 'true')
     await page.getByTestId('page-tree').focus()
     // Keyboard-only from here: expand with ArrowRight, then open with Enter
     // (already open: Enter must not duplicate the tab).

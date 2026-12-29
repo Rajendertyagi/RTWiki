@@ -28,6 +28,7 @@
 
 import { Database } from 'bun:sqlite'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   closeSync,
   cpSync,
@@ -174,6 +175,13 @@ function buildZip(files: Array<[string, string | Uint8Array]>): Uint8Array {
   return out
 }
 
+const EMBEDDED_DOCX_PNG = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  )
+)
+
 /** A DOCX with a genuine embedded 1x1 PNG, for the image-localization check. */
 const DOCX_WITH_IMAGE = buildZip([
   [
@@ -186,21 +194,13 @@ const DOCX_WITH_IMAGE = buildZip([
   ],
   [
     'word/document.xml',
-    '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r><w:t>Text before picture</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1" descr="Embedded picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>'
+    '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r><w:t>Text before picture</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Picture 1" descr="Embedded picture"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></wp:drawing></w:r></w:p></w:body></w:document>'
   ],
   [
     'word/_rels/document.xml.rels',
     '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>'
   ],
-  [
-    'word/media/image1.png',
-    new Uint8Array(
-      Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-        'base64'
-      )
-    )
-  ]
+  ['word/media/image1.png', EMBEDDED_DOCX_PNG]
 ])
 
 const REAL_DOCX = buildZip([
@@ -1069,6 +1069,15 @@ async function main(): Promise<void> {
     )
 
     console.log('\n=== structured import: embedded images are localized ===')
+    const preImportDb = new Database(join(stage, 'data', 'rtwiki.sqlite'), { readonly: true })
+    const preImageIds = new Set(
+      (
+        preImportDb.query("SELECT id FROM attachments WHERE kind = 'image'").all() as Array<{
+          id: string
+        }>
+      ).map((r) => r.id)
+    )
+    preImportDb.close()
     const imageImport = await importViaApi(
       DOCX_WITH_IMAGE,
       'with-image.docx',
@@ -1083,16 +1092,43 @@ async function main(): Promise<void> {
     )
     const imagePage = imageImport.body?.page as Record<string, unknown> | undefined
     const imageContent = JSON.parse(String(imagePage?.content ?? '{}')) as { markdown?: string }
-    const imageLink = String(imageContent.markdown ?? '').match(
-      /!\[[^\]]*\]\(\/api\/attachments\/([^)]+)\)/
+    const imageMarkdown = String(imageContent.markdown ?? '')
+    // Approved Phase 6 Rust parser contract (PLAN_RUST_BACKEND_MIGRATION.md,
+    // import/pipeline/content.rs): embedded DOCX images emit their alt text in
+    // Markdown while the commit stage stores the extracted image attachment.
+    check(
+      'page Markdown preserves embedded image alt text',
+      imageMarkdown.includes('Embedded picture'),
+      imageMarkdown.slice(0, 160)
+    )
+    const expectedImageChecksum = createHash('sha256')
+      .update(EMBEDDED_DOCX_PNG)
+      .digest('hex')
+      .slice(0, 32)
+    const postImportDb = new Database(join(stage, 'data', 'rtwiki.sqlite'), { readonly: true })
+    const newImageRows = (
+      postImportDb
+        .query(
+          "SELECT id, mime_type, byte_size, checksum FROM attachments WHERE kind = 'image' AND deleted_at IS NULL"
+        )
+        .all() as Array<{
+        id: string
+        mime_type: string
+        byte_size: number
+        checksum: string | null
+      }>
+    ).filter((r) => !preImageIds.has(r.id))
+    postImportDb.close()
+    const matchedImage = newImageRows.find(
+      (r) => r.checksum === expectedImageChecksum && r.byte_size === EMBEDDED_DOCX_PNG.length
     )
     check(
-      'page Markdown links to a stored attachment',
-      imageLink !== null,
-      String(imageContent.markdown).slice(0, 160)
+      'exact embedded DOCX image attachment stored with matching identity and checksum',
+      matchedImage !== undefined && newImageRows.length === 1,
+      JSON.stringify(newImageRows)
     )
-    if (imageLink) {
-      const imageRes = await fetch(`${BASE}/api/attachments/${imageLink[1]}`)
+    if (matchedImage) {
+      const imageRes = await fetch(`${BASE}/api/attachments/${matchedImage.id}`)
       check('localized image is served', imageRes.status === 200, `status ${imageRes.status}`)
       check(
         'localized image has image MIME',
@@ -1100,8 +1136,9 @@ async function main(): Promise<void> {
       )
       const imageBytes = new Uint8Array(await imageRes.arrayBuffer())
       check(
-        'localized image bytes round-trip',
-        imageBytes.length === 68,
+        'localized image bytes round-trip identically',
+        imageBytes.length === EMBEDDED_DOCX_PNG.length &&
+          imageBytes.every((b, i) => b === EMBEDDED_DOCX_PNG[i]),
         `length ${imageBytes.length}`
       )
     }
@@ -1238,10 +1275,32 @@ async function main(): Promise<void> {
       headers: { 'content-type': 'application/json', 'x-rtwiki-shutdown-token': token },
       body: JSON.stringify({ file: 'not-a-database.sqlite' })
     })
+    const badOpId = typeof badFile.body?.operationId === 'string' ? badFile.body.operationId : ''
     check(
-      'a refused candidate is refused before anything moves',
-      badFile.status === 409 && badFile.body?.ok === false,
-      `status ${badFile.status} ${JSON.stringify(badFile.body).slice(0, 90)}`
+      'a corrupt restore candidate is accepted into the async restore ledger (202)',
+      badFile.status === 202 && badFile.body?.ok === true && badOpId.length > 0,
+      `status ${badFile.status} ${JSON.stringify(badFile.body).slice(0, 120)}`
+    )
+    let badStatusBody: Record<string, unknown> | null = null
+    const badStatusPoll = await pollUntil(
+      async () => {
+        if (!badOpId) return true
+        const res = await json(
+          `/api/backup/restore/status?operationId=${encodeURIComponent(badOpId)}`
+        )
+        if (res.status !== 200 || !res.body) return false
+        badStatusBody = res.body
+        const op = res.body.operation as Record<string, unknown> | null | undefined
+        return (
+          op?.operationId === badOpId && op?.state === 'failed' && res.body.restoreReady === true
+        )
+      },
+      { timeoutMs: 15_000, intervalMs: 150 }
+    )
+    check(
+      'corrupt candidate settles to failed and restores admission readiness',
+      badStatusPoll.reached && badOpId.length > 0,
+      JSON.stringify(badStatusBody).slice(0, 160)
     )
     check(
       'the refused restore left the wiki alone',
@@ -1253,16 +1312,12 @@ async function main(): Promise<void> {
       headers: { 'content-type': 'application/json', 'x-rtwiki-shutdown-token': token },
       body: JSON.stringify({ file: 'rtwiki-backup-daily' })
     })
+    const restoreOpId =
+      typeof restored.body?.operationId === 'string' ? restored.body.operationId : ''
     check(
-      'restore accepted with the token',
-      restored.status === 202 && restored.body?.ok === true,
-      `status ${restored.status} ${JSON.stringify(restored.body).slice(0, 100)}`
-    )
-    check(
-      'restore reports where the previous database went',
-      typeof restored.body?.preRestore === 'string' &&
-        String(restored.body.preRestore).includes('rtwiki.pre-restore-'),
-      String(restored.body?.preRestore)
+      'restore accepted with the token and operationId',
+      restored.status === 202 && restored.body?.ok === true && restoreOpId.length > 0,
+      `status ${restored.status} ${JSON.stringify(restored.body).slice(0, 120)}`
     )
     check(
       'the backup survives the restore',

@@ -364,7 +364,7 @@ test.describe('frontend diagnostics reporting', () => {
     expect(JSON.stringify(body)).not.toContain('Controlled probe')
 
     // The correlation id must appear in the persistent server-side log.
-    const logPath = resolve('logs', 'rtwiki.log')
+    const logPath = join(tmpdir(), 'rtwiki-playwright-rust', 'logs', 'rtwiki.log')
     await expect
       .poll(async () => (await readFile(logPath, 'utf8').catch(() => '')).includes(correlationId))
       .toBe(true)

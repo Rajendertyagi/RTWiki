@@ -103,7 +103,8 @@ test.describe('Sidebar native filter', () => {
     const scrollBefore = await treeScrollTop(page)
     expect(scrollBefore).toBeGreaterThan(0)
 
-    await fillSearch(page, 'ScrollMatch')
+    await fillSearch(page, `${prefix} ScrollMatch`)
+    await waitForRow(page, childIds[0] as string)
     await expect(rowById(page, childIds[0] as string)).toBeVisible({ timeout: 15_000 })
 
     await fillSearch(page, '')

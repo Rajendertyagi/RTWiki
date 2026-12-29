@@ -367,3 +367,10 @@ export function fileNoteOpenUrl(attachmentUrl: string, strategy: FilePreviewStra
     strategy.kind === 'html'
   return isDocument ? `${attachmentUrl}/view` : attachmentUrl
 }
+
+/** Whether the local runtime can play a media MIME type at all. */
+export function canPlayMedia(mediaType: 'audio' | 'video', mimeType: string): boolean {
+  if (typeof document === 'undefined') return false
+  const element = document.createElement(mediaType)
+  return typeof element.canPlayType === 'function' && element.canPlayType(mimeType) !== ''
+}

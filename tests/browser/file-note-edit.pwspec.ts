@@ -177,7 +177,11 @@ test.describe('File Note Phase 2 editing', () => {
     })
     await expect(page.getByTestId('file-note-viewer').locator('.de-ebar')).toHaveCount(0)
     await editDocx(page, 'EDITED_TOKEN_DOCX_P2')
+    const saveDone = page.waitForResponse(
+      (res) => res.url().includes('/api/import/file-note-revision') && res.status() === 200
+    )
     await page.getByTestId('file-note-save-button').click()
+    await saveDone
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
     await page.reload()
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_DOCX_P2', {
@@ -198,7 +202,11 @@ test.describe('File Note Phase 2 editing', () => {
     await page.keyboard.type('EDITED_TOKEN_XLSX_P2')
     await page.keyboard.press('Enter')
     await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    const saveDone = page.waitForResponse(
+      (res) => res.url().includes('/api/import/file-note-revision') && res.status() === 200
+    )
     await page.getByTestId('file-note-save-button').click()
+    await saveDone
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
     await page.reload()
     await expect(page.getByTestId('file-note-viewer')).toContainText('EDITED_TOKEN_XLSX_P2', {
@@ -567,7 +575,11 @@ test.describe('File Note Phase 2 editing', () => {
     }
     await page.keyboard.press('Control+b')
     await expect(page.getByTestId('file-note-save-button')).toBeEnabled({ timeout: 15_000 })
+    const saveDone = page.waitForResponse(
+      (res) => res.url().includes('/api/import/file-note-revision') && res.status() === 200
+    )
     await page.getByTestId('file-note-save-button').click()
+    await saveDone
     await expect(page.getByTestId('file-note-save-button')).toBeDisabled({ timeout: 20_000 })
     await page.reload()
     await expect(page.getByTestId('file-note-viewer')).toContainText(token, { timeout: 20_000 })
@@ -1002,7 +1014,8 @@ test.describe('File Note Phase 2 editing', () => {
         page.getByTestId('file-note-viewer').evaluate((el) => (el as HTMLElement).inert)
       )
       .toBe(true)
-    await page.getByTestId('file-note-save-button').click()
+    await expect(page.getByTestId('file-note-save-button')).toBeDisabled()
+    await page.keyboard.press('Control+s')
     await page.waitForTimeout(500)
     expect(revisionRequests).toBe(1)
     releaseUpload()

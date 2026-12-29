@@ -60,6 +60,7 @@ import {
 import { fileNoteEngineTheme } from './file-note-engine-theme.js'
 import classes from './file-note-workspace.module.css'
 import {
+  canPlayMedia,
   type FilePreviewStrategy,
   fileNoteFormatLabel,
   fileNoteOpenUrl,
@@ -109,13 +110,6 @@ interface InitialContent {
 interface HighlightedCode {
   html: string | null
   plain: string
-}
-
-/** Whether the local runtime can play a media MIME type at all. */
-function canPlayMedia(mediaType: 'audio' | 'video', mimeType: string): boolean {
-  if (typeof document === 'undefined') return false
-  const element = document.createElement(mediaType)
-  return typeof element.canPlayType === 'function' && element.canPlayType(mimeType) !== ''
 }
 
 export default function FileNoteWorkspace({
@@ -423,6 +417,12 @@ export default function FileNoteWorkspace({
 
   const handleEngineSave = useCallback(
     async (blob: Blob, name: string): Promise<void> => {
+      // Claim saveResolverRef for authorized controller/close saves; drop unsolicited callbacks when busy/quiesced.
+      const controllerResolver = saveResolverRef.current
+      if (controllerResolver !== null) saveResolverRef.current = null
+      else if (savingRef.current || isCloseQuiesced()) return
+      const acquiredLock = controllerResolver === null
+      if (acquiredLock) savingRef.current = true
       setSaveBusy(true)
       setActionError(null)
       const displayName = name || content?.displayName || 'document'
@@ -447,19 +447,19 @@ export default function FileNoteWorkspace({
         saveFailedRef.current = false
         setPendingRetryPayload(null)
         onSaveStateChange?.({ isDirty: false, saveState: 'saved' })
-        saveResolverRef.current?.(true)
+        controllerResolver?.(true)
       } catch (err) {
         const status = await handleRevisionFailure(err, pending, true)
         if (status === 'committed') {
-          saveResolverRef.current?.(true)
+          controllerResolver?.(true)
           return
         }
         setEngineSaving(false)
-        saveResolverRef.current?.(false)
+        controllerResolver?.(false)
         throw err
       } finally {
         setSaveBusy(false)
-        saveResolverRef.current = null
+        if (acquiredLock) savingRef.current = false
       }
     },
     [

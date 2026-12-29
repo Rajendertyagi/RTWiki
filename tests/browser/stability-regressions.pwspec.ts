@@ -559,7 +559,7 @@ test.describe('stability regressions', () => {
       // The frame is rebuilt and renders again; the same page stays selected.
       const frame = page.frameLocator('[data-testid="preview-iframe"]')
       await expect(frame.locator('#rf')).toHaveText('refreshable')
-      await expect(pageRow(page, title)).toHaveAttribute('aria-selected', 'true')
+      await expect(pageRow(page, title)).toHaveAttribute('data-active', 'true')
       // The accessible refresh status is transient by design.
       await expect(page.locator('[data-testid="preview-refresh-status"]')).toBeHidden({
         timeout: 5_000
@@ -592,7 +592,7 @@ test.describe('stability regressions', () => {
       await expect(page.locator('[data-testid="code-editor-html"]')).toBeHidden()
       await page.getByTestId('html-view-toggle').click()
       await expect(page.locator('[data-testid="code-editor-html"]')).toBeVisible()
-      await expect(pageRow(page, htmlTitle)).toHaveAttribute('aria-selected', 'true')
+      await expect(pageRow(page, htmlTitle)).toHaveAttribute('data-active', 'true')
     })
 
     test('falls back to Home when the stored workspace references nothing valid', async ({

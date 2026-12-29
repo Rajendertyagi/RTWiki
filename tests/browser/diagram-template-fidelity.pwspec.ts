@@ -93,6 +93,19 @@ async function readNote(page: Page): Promise<Reading[]> {
       }
       const s = svg.getBoundingClientRect()
       const b = box.getBoundingClientRect()
+      const bs = getComputedStyle(box)
+      const innerW =
+        b.width -
+        Number.parseFloat(bs.paddingLeft) -
+        Number.parseFloat(bs.paddingRight) -
+        Number.parseFloat(bs.borderLeftWidth) -
+        Number.parseFloat(bs.borderRightWidth)
+      const innerH =
+        b.height -
+        Number.parseFloat(bs.paddingTop) -
+        Number.parseFloat(bs.paddingBottom) -
+        Number.parseFloat(bs.borderTopWidth) -
+        Number.parseFloat(bs.borderBottomWidth)
       const vb = (svg.getAttribute('viewBox') ?? '').split(/[\s,]+/).map(Number)
       out.push({
         id,
@@ -108,7 +121,7 @@ async function readNote(page: Page): Promise<Reading[]> {
           h: Math.round(vb.length === 4 && Number.isFinite(vb[3]) ? vb[3] : 0)
         },
         drawn: { w: Math.round(s.width), h: Math.round(s.height) },
-        box: { w: Math.round(b.width), h: Math.round(b.height) },
+        box: { w: Math.round(innerW), h: Math.round(innerH) },
         overhang: {
           bottom: Math.round(Math.max(0, s.bottom - b.bottom)),
           right: Math.round(Math.max(0, s.right - b.right))
@@ -135,6 +148,19 @@ async function readDiagramPage(page: Page): Promise<Reading[]> {
       }
       const s = svg.getBoundingClientRect()
       const c = canvas.getBoundingClientRect()
+      const cs = getComputedStyle(canvas)
+      const innerW =
+        c.width -
+        Number.parseFloat(cs.paddingLeft) -
+        Number.parseFloat(cs.paddingRight) -
+        Number.parseFloat(cs.borderLeftWidth) -
+        Number.parseFloat(cs.borderRightWidth)
+      const innerH =
+        c.height -
+        Number.parseFloat(cs.paddingTop) -
+        Number.parseFloat(cs.paddingBottom) -
+        Number.parseFloat(cs.borderTopWidth) -
+        Number.parseFloat(cs.borderBottomWidth)
       const vb = (svg.getAttribute('viewBox') ?? '').split(/[\s,]+/).map(Number)
       out.push({
         id: index,
@@ -145,7 +171,7 @@ async function readDiagramPage(page: Page): Promise<Reading[]> {
           h: Math.round(vb.length === 4 && Number.isFinite(vb[3]) ? vb[3] : 0)
         },
         drawn: { w: Math.round(s.width), h: Math.round(s.height) },
-        box: { w: Math.round(c.width), h: Math.round(c.height) },
+        box: { w: Math.round(innerW), h: Math.round(innerH) },
         overhang: {
           bottom: Math.round(Math.max(0, s.bottom - c.bottom)),
           right: Math.round(Math.max(0, s.right - c.right))
@@ -220,18 +246,16 @@ async function waitForAllDiagrams(
     where === 'note'
       ? '[data-testid="diagram-error"]'
       : '[data-testid^="diagram-block-"][data-testid$="-error"]'
-  // Rich-note blocks render lazily near the viewport now: a block below the
-  // fold stays a placeholder until approached. Scrolling each preview into
-  // view releases every render (once active, a block stays rendered), so
-  // the settle poll below measures rendering rather than scroll position.
-  if (where === 'note') {
-    const previews = page.getByTestId('diagram-preview')
-    for (let i = 0; i < count; i += 1) {
-      await previews
-        .nth(i)
-        .scrollIntoViewIfNeeded()
-        .catch(() => undefined)
-    }
+  // Both surfaces render lazily near the viewport: a block below the fold stays
+  // a placeholder until approached. Scrolling each preview/card into view
+  // releases every render (once active, a block stays rendered), so the settle
+  // poll below measures rendering rather than scroll position.
+  for (let i = 0; i < count; i += 1) {
+    const target =
+      where === 'note'
+        ? page.getByTestId('diagram-preview').nth(i)
+        : page.getByTestId(`diagram-block-${i}`)
+    await target.scrollIntoViewIfNeeded().catch(() => undefined)
   }
   await expect
     .poll(

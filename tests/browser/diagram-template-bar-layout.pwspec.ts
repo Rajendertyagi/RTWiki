@@ -52,14 +52,34 @@ const BAR_BUTTONS =
  * comparisons still prove every family is represented and that all three
  * renderings (bar, dropdown, note menu) agree.
  */
-const FAMILY_PALETTE = [
-  'oklch(0.52 0.17 260)', // flow
-  'oklch(0.52 0.16 295)', // structures
-  'oklch(0.51 0.13 155)', // timing
-  'oklch(0.53 0.13 75)', // thinking
-  'oklch(0.53 0.16 5)', // analysis
-  'oklch(0.51 0.12 205)' // data
-]
+const FAMILY_TOKENS = [
+  '--rtwiki-tpl-flow',
+  '--rtwiki-tpl-structures',
+  '--rtwiki-tpl-timing',
+  '--rtwiki-tpl-thinking',
+  '--rtwiki-tpl-analysis',
+  '--rtwiki-tpl-data'
+] as const
+
+/** Resolves the six theme-defined family colours in the active scheme and asserts they are distinct. */
+async function resolvedFamilyPalette(page: Page): Promise<string[]> {
+  const palette = await page.evaluate((tokens) => {
+    const probe = document.createElement('span')
+    document.body.appendChild(probe)
+    try {
+      return tokens.map((token) => {
+        probe.style.color = `var(${token})`
+        return getComputedStyle(probe).color
+      })
+    } finally {
+      probe.remove()
+    }
+  }, FAMILY_TOKENS)
+  expect(new Set(palette).size, 'every family token must resolve to a distinct colour').toBe(
+    FAMILY_TOKENS.length
+  )
+  return palette
+}
 
 /** Computed colour of a template's icon, wherever it is currently shown. */
 async function iconColours(page: Page, selector: string): Promise<string[]> {
@@ -174,8 +194,9 @@ test.describe('a template looks the same wherever it is shown', () => {
     await page.setViewportSize({ width: 1900, height: 900 })
     await openDiagramPage(page, 'IconPalette')
     await expect(page.getByTestId('template-more'), 'wide: no split').toHaveCount(0)
+    const familyPalette = await resolvedFamilyPalette(page)
     const palette = new Set(await iconColours(page, BAR_BUTTONS))
-    expect([...palette].sort(), 'the bar is coloured by family').toEqual([...FAMILY_PALETTE].sort())
+    expect([...palette].sort(), 'the bar is coloured by family').toEqual([...familyPalette].sort())
 
     // Narrow, so the bar has to split, and the dropdown is the other rendering.
     await page.setViewportSize({ width: 900, height: 900 })
@@ -190,14 +211,14 @@ test.describe('a template looks the same wherever it is shown', () => {
     // quietly lost its colour on the way.
     for (const colour of inMenu) {
       expect(
-        FAMILY_PALETTE,
+        familyPalette,
         `a dropdown row icon must use a family colour, got ${colour}`
       ).toContain(colour)
     }
     expect(
       new Set([...barNarrow, ...inMenu]),
       'the bar and its dropdown between them show every family'
-    ).toEqual(new Set(FAMILY_PALETTE))
+    ).toEqual(new Set(familyPalette))
   })
 
   test("the Rich Note's Insert > Diagram menu uses the same coloured icons", async ({ page }) => {
@@ -224,12 +245,13 @@ test.describe('a template looks the same wherever it is shown', () => {
       timeout: 5_000
     })
 
+    const familyPalette = await resolvedFamilyPalette(page)
     const inMenu = await iconColours(page, '[data-testid^="insert-diagram-option-"]')
     // The same six family colours, no more and no fewer. Asserted as the exact set
     // rather than "more than one", because "more than one" is equally true of a menu
     // that coloured its icons at random.
     expect(new Set(inMenu), 'the note menu uses exactly the family palette').toEqual(
-      new Set(FAMILY_PALETTE)
+      new Set(familyPalette)
     )
   })
 })

@@ -223,6 +223,8 @@ test.describe('Native window chrome', () => {
     await installNativeBridge(page)
     await page.setViewportSize(DESKTOP)
     await page.goto('/')
+    await expect(page.getByTestId('window-chrome')).toBeVisible()
+    await expect(page.getByTestId('page-tree')).toBeVisible()
     const borders = await page.evaluate(() => {
       const read = (el: Element | null): string => {
         if (!el) return 'missing'

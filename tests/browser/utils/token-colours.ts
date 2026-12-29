@@ -31,8 +31,13 @@ export async function expectAllTokensColoured(
   editorTestId: string,
   label: string
 ): Promise<void> {
+  await expect
+    .poll(async () => (await tokenColours(page, editorTestId)).length, {
+      timeout: 10_000,
+      message: `${label}: the editor must emit token spans`
+    })
+    .toBeGreaterThan(0)
   const tokens = await tokenColours(page, editorTestId)
-  expect(tokens.length, `${label}: the editor must emit token spans`).toBeGreaterThan(0)
   const uncoloured = tokens.filter((t) => t.color === t.base).map((t) => t.cls)
   expect(uncoloured, `${label}: token classes still in the base text colour`).toEqual([])
 }
