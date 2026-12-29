@@ -29,8 +29,24 @@ export default defineConfig({
     // node_modules is not downlevelled, so a lower target here would only widen
     // the gap between our code and the library it ships with.
     target: 'es2024',
-    rollupOptions: {
+    rolldownOptions: {
       input: resolve(repoRoot, 'src/web/index.html'),
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'mantine-shared',
+              test: /node_modules[\\/]@mantine[\\/](core|hooks|notifications)[\\/]/,
+              minShareCount: 2
+            },
+            {
+              name: 'tabler-icons-shared',
+              test: /node_modules[\\/]@tabler[\\/]icons-react[\\/]/,
+              minShareCount: 2
+            }
+          ]
+        }
+      },
       // Suppresses exactly one diagnostic, from exactly one third-party file.
       //
       // `IMPORT_IS_UNDEFINED`: "Import `default` will always be undefined because there

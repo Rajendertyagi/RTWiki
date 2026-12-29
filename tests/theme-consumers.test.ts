@@ -496,15 +496,39 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     note: 'scheme-matched default/dark; theme-following DEFERRED (Decision 2)'
   },
   {
-    name: 'Mantine dates / notifications / schedule',
+    name: 'Mantine notifications',
     file: 'main.tsx',
     disposition: 'bridged-to-theme',
-    pattern: [
-      '@mantine/dates/styles.layer.css',
-      '@mantine/notifications/styles.layer.css',
-      '@mantine/schedule/styles.layer.css'
-    ],
-    note: 'Mantine layered stylesheets (@layer mantine) bridged to theme (main.tsx:4-7)'
+    pattern: ['@mantine/notifications/styles.layer.css'],
+    note: 'Mantine notifications layered stylesheet (@layer mantine) bridged to theme in app entry'
+  },
+  {
+    name: 'Mantine dates (schedule form)',
+    file: 'features/calendar/schedule-form.tsx',
+    disposition: 'bridged-to-theme',
+    pattern: ['@mantine/dates/styles.layer.css'],
+    note: 'Mantine dates layered stylesheet (@layer mantine) co-located with lazy ScheduleForm'
+  },
+  {
+    name: 'Mantine dates (settings workspace)',
+    file: 'features/settings/settings-workspace.tsx',
+    disposition: 'bridged-to-theme',
+    pattern: ['@mantine/dates/styles.layer.css'],
+    note: 'Mantine dates layered stylesheet (@layer mantine) co-located with lazy SettingsWorkspace'
+  },
+  {
+    name: 'Mantine schedule (calendar)',
+    file: 'features/calendar/calendar.tsx',
+    disposition: 'bridged-to-theme',
+    pattern: ['@mantine/schedule/styles.layer.css'],
+    note: 'Mantine schedule layered stylesheet (@layer mantine) co-located with lazy Calendar'
+  },
+  {
+    name: 'Mantine schedule (today agenda)',
+    file: 'features/calendar/today-agenda.tsx',
+    disposition: 'bridged-to-theme',
+    pattern: ['@mantine/schedule/styles.layer.css'],
+    note: 'Mantine schedule layered stylesheet (@layer mantine) co-located with TodayAgenda'
   }
 ]
 

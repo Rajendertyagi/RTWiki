@@ -1,6 +1,7 @@
 import type { MantineColor } from '@mantine/core'
 import { Text } from '@mantine/core'
 import { AgendaView } from '@mantine/schedule'
+import '@mantine/schedule/styles.layer.css'
 import type { CalendarEvent } from '@rtwiki/shared/contracts/schedule'
 import dayjs from 'dayjs'
 import { UI_TEXT } from '../../config/index.js'

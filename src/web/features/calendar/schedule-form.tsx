@@ -13,6 +13,7 @@ import {
   TextInput
 } from '@mantine/core'
 import { DateInput, DateTimePicker, TimeInput } from '@mantine/dates'
+import '@mantine/dates/styles.layer.css'
 import { SCHEDULE_COLORS } from '@rtwiki/shared/constants'
 import type {
   PeriodNotificationPrefs,

@@ -10,6 +10,7 @@ import {
   Tooltip
 } from '@mantine/core'
 import { Schedule, type ScheduleEventData, type ScheduleViewLevel } from '@mantine/schedule'
+import '@mantine/schedule/styles.layer.css'
 import {
   DEFAULT_PERIOD_NOTIFICATIONS,
   SCHEDULE_DAY_END,

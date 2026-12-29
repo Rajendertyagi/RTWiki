@@ -2,8 +2,6 @@ import './theme/layers.css'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import '@mantine/core/styles.layer.css'
-import '@mantine/dates/styles.layer.css'
-import '@mantine/schedule/styles.layer.css'
 import '@mantine/notifications/styles.layer.css'
 /*
  * KaTeX's stylesheet, imported from the **entry** (via the layered wrapper
@@ -50,12 +48,20 @@ import { App } from './App.js'
 import { AppErrorBoundary } from './diagnostics/app-error-boundary.js'
 import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'
 import { installGlobalErrorReporting } from './diagnostics/error-reporter.js'
-import { THEME_SHOWCASE_PATH, ThemeShowcase } from './features/theme-showcase/theme-showcase.js'
 import { createDbColorSchemeManager } from './theme/color-scheme-manager.js'
 import { ThemeProvider } from './theme/theme-provider.js'
 // Centralized customization entry: loaded last so hierarchy/layout variables
 // can override defaults without touching component CSS modules.
 import './theme/customization.css'
+
+// Path matches `THEME_SHOWCASE_PATH` in `./features/theme-showcase/theme-showcase.ts`;
+// inlined here so the showcase module is never statically bundled into the app entry.
+const THEME_SHOWCASE_PATH = '/__theme_showcase'
+const ThemeShowcase = React.lazy(() =>
+  import('./features/theme-showcase/theme-showcase.js').then((m) => ({
+    default: m.ThemeShowcase
+  }))
+)
 
 // Report uncaught browser errors and promise rejections to the local
 // diagnostics endpoint. Inner React boundaries mark their errors as handled,
@@ -104,7 +110,15 @@ window.addEventListener('vite:preloadError', (event) => {
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
     <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>
-      <AppErrorBoundary>{isThemeShowcase ? <ThemeShowcase /> : <App />}</AppErrorBoundary>
+      <AppErrorBoundary>
+        {isThemeShowcase ? (
+          <React.Suspense fallback={null}>
+            <ThemeShowcase />
+          </React.Suspense>
+        ) : (
+          <App />
+        )}
+      </AppErrorBoundary>
     </ThemeProvider>
   </React.StrictMode>
 )

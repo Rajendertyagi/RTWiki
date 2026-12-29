@@ -16,6 +16,7 @@ import {
   useMantineColorScheme
 } from '@mantine/core'
 import { TimeInput } from '@mantine/dates'
+import '@mantine/dates/styles.layer.css'
 import { MAX_USER_PORT, MIN_USER_PORT } from '@rtwiki/shared/constants'
 import {
   IconAlertCircle,

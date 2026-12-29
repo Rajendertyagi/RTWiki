@@ -297,9 +297,24 @@ async fn html_response(
   response
 }
 
+/// Returns true when the relative path lives under Vite's content-hashed
+/// `assets/` directory and can be cached immutably.
+pub(super) fn is_hashed_asset_path(rel: &str) -> bool {
+  rel.starts_with("assets/")
+}
+
 /// Shared headers for a streamed static asset, whether the body is sent
 /// (GET) or its length is announced only (HEAD).
-fn asset_response(body: Body, content_type: &'static str, content_length: u64) -> Response {
+///
+/// Only Vite's content-hashed `assets/*` files receive `immutable`; unhashed
+/// static files (worker scripts, vendored dictionaries, icons) use `no-cache`
+/// so updates take effect on reload without stale browser caches.
+pub(super) fn asset_response(
+  body: Body,
+  content_type: &'static str,
+  content_length: u64,
+  is_hashed_asset: bool,
+) -> Response {
   let mut response = Response::new(body);
   response
     .headers_mut()
@@ -307,9 +322,14 @@ fn asset_response(body: Body, content_type: &'static str, content_length: u64) -
   response
     .headers_mut()
     .insert(header::CONTENT_LENGTH, HeaderValue::from(content_length));
+  let cache_control = if is_hashed_asset {
+    "public, max-age=31536000, immutable"
+  } else {
+    "no-cache"
+  };
   response.headers_mut().insert(
     header::CACHE_CONTROL,
-    HeaderValue::from_static("public, max-age=31536000, immutable"),
+    HeaderValue::from_static(cache_control),
   );
   response
 }
@@ -416,12 +436,18 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
       );
       internal_error_response()
     };
+    let is_hashed_asset = is_hashed_asset_path(rel);
     // HEAD announces the headers only: the metadata above already
     // resolved readable-ness and the length without opening the file,
     // so no handle is held and no body is ever produced. Only GET opens
     // the file for streaming.
     if is_head {
-      return finish(asset_response(Body::empty(), content_type, metadata.len()));
+      return finish(asset_response(
+        Body::empty(),
+        content_type,
+        metadata.len(),
+        is_hashed_asset,
+      ));
     }
     let file = match tokio::fs::File::open(&resolved).await {
       Ok(file) => file,
@@ -435,6 +461,7 @@ pub async fn serve_static(State(state): State<Arc<AppState>>, req: Request<Body>
       Body::from_stream(ReaderStream::new(file)),
       content_type,
       metadata.len(),
+      is_hashed_asset,
     ));
   }
 

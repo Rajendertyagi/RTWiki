@@ -14,6 +14,18 @@ import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.j
 import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
 import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Calendar,
+  DeleteConfirmModal,
+  ImportPreviewModal,
+  NewPageDialog,
+  QuickEditDialog,
+  QuickFinder,
+  SettingsWorkspace,
+  ShortcutHelpModal,
+  StopConfirmModal,
+  TrashView
+} from './app-lazy-views.js'
 import { BackendLifecycleOverlay } from './components/backend-lifecycle-overlay.js'
 import { CloseDialog } from './components/close-dialog.js'
 import { pageTypeLabel } from './components/page-type-badge.js'
@@ -24,28 +36,20 @@ import {
   isRestoreStatusBannerVisible,
   RestoreStatusBanner
 } from './features/backup/restore-status-banner.js'
-import { Calendar } from './features/calendar/calendar.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
 import type { FileNoteStatus } from './features/file-note/file-note-workspace.js'
-import { QuickFinder } from './features/finder/quick-finder.js'
 import {
   caretPositionLabel,
   type EditorStatus,
   selectionCountLabel
 } from './features/html-editor/use-codemirror.js'
-import { DeleteConfirmModal } from './features/pages/delete-confirm-modal.js'
-import { ImportPreviewModal } from './features/pages/import-preview-modal.js'
-import { NewPageDialog } from './features/pages/new-page-dialog.js'
 import { PageWorkspace } from './features/pages/page-workspace.js'
 import {
   buildTemplateContent,
   type RichTemplateKey
 } from './features/rich-editor/rich-templates.js'
-import { SettingsWorkspace } from './features/settings/settings-workspace.js'
-import { ShortcutHelpModal } from './features/shortcuts/shortcut-help.js'
 import { fetchShutdownToken, requestShutdown } from './features/shutdown/shutdown-client.js'
-import { StopConfirmModal } from './features/shutdown/stop-confirm-modal.js'
 import { TabStrip } from './features/tabs/tab-strip.js'
 import {
   closeInTabs,
@@ -55,7 +59,6 @@ import {
   renameInTabs,
   reorderInTabs
 } from './features/tabs/tabs-model.js'
-import { TrashView } from './features/trash/trash-view.js'
 import { BuildUpdateBanner } from './features/workspace/build-update-banner.js'
 import {
   type LayoutPreferences,
@@ -63,7 +66,6 @@ import {
   resetLayoutPreferences,
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
-import { QuickEditDialog } from './features/workspace/quick-edit-dialog.js'
 import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
 import {

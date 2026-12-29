@@ -1,8 +1,13 @@
 //! Unit tests for the static-serving helpers and the theme bootstrap.
 
-use super::serving::{inject_nonce_meta, is_inside_root, normalize_path, percent_decode};
+use super::serving::{
+  asset_response, inject_nonce_meta, is_hashed_asset_path, is_inside_root, normalize_path,
+  percent_decode,
+};
 use super::theme_css::build_theme_bootstrap;
 use crate::core::state::ThemeBootstrapCache;
+use axum::body::Body;
+use axum::http::header;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -146,4 +151,33 @@ async fn bootstrap_theme_values_match_web_sources() {
   );
 
   let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cache_control_scoped_to_hashed_assets() {
+  assert!(is_hashed_asset_path("assets/index-abc123.js"));
+  assert!(is_hashed_asset_path("assets/nested/chunk-123.css"));
+  assert!(!is_hashed_asset_path("render-compiler.worker.js"));
+  assert!(!is_hashed_asset_path("vendor/dictionaries/en_US.aff"));
+  assert!(!is_hashed_asset_path("favicon.ico"));
+  assert!(!is_hashed_asset_path("assets"));
+  assert!(!is_hashed_asset_path("my-assets/foo.js"));
+
+  let hashed = asset_response(Body::empty(), "application/javascript", 0, true);
+  assert_eq!(
+    hashed
+      .headers()
+      .get(header::CACHE_CONTROL)
+      .and_then(|v| v.to_str().ok()),
+    Some("public, max-age=31536000, immutable")
+  );
+
+  let unhashed = asset_response(Body::empty(), "application/javascript", 0, false);
+  assert_eq!(
+    unhashed
+      .headers()
+      .get(header::CACHE_CONTROL)
+      .and_then(|v| v.to_str().ok()),
+    Some("no-cache")
+  );
 }

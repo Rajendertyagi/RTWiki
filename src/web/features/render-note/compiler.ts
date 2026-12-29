@@ -1,10 +1,6 @@
-import { RENDER_COMPILER_WORKER_PATH } from '@rtwiki/shared/constants'
+import { RENDER_COMPILER_WORKER_PATH, RENDER_MAX_CODE_BYTES } from '@rtwiki/shared/constants'
 import type { RenderLanguage, RenderMode } from '@rtwiki/shared/schemas/render-content'
-import {
-  type CompileResult,
-  compileRenderSourceCore,
-  renderSourceSizeFailure
-} from './compiler-core.js'
+import type { CompileFailure, CompileResult } from './compiler-core.js'
 
 export type {
   CompileFailure,
@@ -186,7 +182,10 @@ export async function compileRenderSource(
 ): Promise<CompileResult> {
   // Pre-flight the size so an oversized source is never posted to the worker;
   // the pipeline repeats the same guard for its own callers.
-  const tooLarge = renderSourceSizeFailure(source)
+  const tooLarge: CompileFailure | null =
+    source.length > RENDER_MAX_CODE_BYTES
+      ? { ok: false, error: 'The Render source is too large to compile.' }
+      : null
   if (tooLarge !== null) return tooLarge
   if (canUseCompilerWorker()) {
     if (workerBroken) {
@@ -206,5 +205,12 @@ export async function compileRenderSource(
     }
     return result
   }
+  // Non-browser fallback (Bun unit tests): dynamic specifier with @vite-ignore
+  // keeps oxbox/compiler-core out of the browser bundle while the browser uses
+  // the dedicated Web Worker at RENDER_COMPILER_WORKER_PATH.
+  const coreModulePath = './compiler-core.js'
+  const { compileRenderSourceCore } = (await import(
+    /* @vite-ignore */ coreModulePath
+  )) as typeof import('./compiler-core.js')
   return compileRenderSourceCore(source, mode, language)
 }
