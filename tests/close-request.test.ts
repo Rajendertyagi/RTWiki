@@ -837,4 +837,98 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     await new Promise<void>((r) => setTimeout(r, 5))
     expect(lateUnlistenCalls).toBe(1)
   })
+
+  it('F8: string-valued resolve_close_request rejection preserves editing lock until reconciliation and invalidation', async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+    let state = closeSnap({
+      snapshotVersion: 2,
+      lastRequestId: 21,
+      pending: { requestId: 21, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+    })
+    const reconcileGate = deferred<CloseRequestSnapshot>()
+    let firstResolve = true
+    let blockReconcile = false
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      retryDelaysMs: [10, 20],
+      listen: async () => () => {},
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args })
+        if (cmd === 'get_close_request_state') {
+          if (blockReconcile) return reconcileGate.promise
+          return state
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        if (cmd === 'resolve_close_request') {
+          if (firstResolve) {
+            firstResolve = false
+            blockReconcile = true
+            throw 'IPC transport dropped'
+          }
+          state = closeSnap({ snapshotVersion: 3, pending: null })
+          return { status: 'accepted', snapshot: state }
+        }
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await captured?.resolveChoice('minimize', false)
+    })
+
+    // Must remain locked with pendingLostReplyReconcile until authoritative reconciliation finishes.
+    expect(captured?.pendingLostReplyReconcile).toBe(true)
+    expect(captured?.isEditingLocked).toBe(true)
+
+    await act(async () => {
+      blockReconcile = false
+      reconcileGate.resolve(state)
+      await new Promise<void>((r) => setTimeout(r, 15))
+    })
+    expect(calls.some((c) => c.cmd === 'resolve_close_request' && c.args?.action === 'cancel')).toBe(true)
+    expect(captured?.pendingLostReplyReconcile).toBe(false)
+    expect(captured?.isEditingLocked).toBe(false)
+  })
+
+  it('F9 & F10: malformed begin_close_request returns false and malformed cancel triggers reconciliation', async () => {
+    let closeReads = 0
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      listen: async () => () => {},
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') {
+          closeReads += 1
+          return closeSnap({
+            snapshotVersion: closeReads,
+            lastRequestId: 30,
+            pending: { requestId: 30, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+          })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        if (cmd === 'begin_close_request') return { malformed: true }
+        if (cmd === 'resolve_close_request') return { status: 'not-valid' }
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    const readsBeforeBegin = closeReads
+    let started = true
+    await act(async () => {
+      started = (await captured?.beginStopServer()) ?? true
+    })
+    expect(started).toBe(false)
+    expect(captured?.errorKind).toBe('reconcile')
+    expect(closeReads).toBeGreaterThan(readsBeforeBegin)
+
+    const readsBeforeCancel = closeReads
+    await act(async () => {
+      await captured?.cancel()
+    })
+    expect(captured?.errorKind).toBe('reconcile')
+    expect(closeReads).toBeGreaterThan(readsBeforeCancel)
+  })
 })

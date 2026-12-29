@@ -77,6 +77,9 @@ impl CloseRequestManager {
     self: &Arc<Self>,
     host: &H,
   ) -> Result<WindowOpOutcome, String> {
+    if is_exit_active(&host.shutdown_snapshot()) {
+      return Ok(WindowOpOutcome::SkippedExitActive);
+    }
     let claimed = {
       let mut meta = self.lock_meta();
       let mut did_claim = false;
@@ -227,16 +230,22 @@ impl CloseRequestManager {
   }
 
   pub(super) fn drain_pending_window_ops_and_release_resolving_with_host<H: CloseHost>(
-    &self,
+    self: &Arc<Self>,
     host: &H,
   ) {
+    enum DrainStep {
+      Op(PendingWindowOp),
+      Done(PostShutdownNativeAction),
+    }
     loop {
-      let exit_active = is_exit_active(&host.shutdown_snapshot());
-      let next_op = {
+      let snap = host.shutdown_snapshot();
+      let exit_active = is_exit_active(&snap);
+      let step = {
         let mut meta = self.lock_meta();
         match meta.pending_window_op.take() {
-          Some(op) if !exit_active => Some(op),
+          Some(op) if !exit_active => DrainStep::Op(op),
           discarded => {
+            let mut post_action = PostShutdownNativeAction::None;
             self.state_tx.send_if_modified(|state| {
               if let Some(PendingWindowOp::Hide {
                 followup: Some((req_id, rev)),
@@ -250,20 +259,23 @@ impl CloseRequestManager {
                   CloseResolutionStatus::Superseded,
                 );
               }
+              if state.pending.is_some() {
+                post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap, false);
+              }
               state.resolving = false;
               state.snapshot_version = state.snapshot_version.saturating_add(1);
               true
             });
-            None
+            DrainStep::Done(post_action)
           }
         }
       };
-      match next_op {
-        Some(PendingWindowOp::Show) => match host.show_main() {
+      match step {
+        DrainStep::Op(PendingWindowOp::Show) => match host.show_main() {
           Ok(()) => host.mark_window_revealed(),
           Err(err) => log::warn!("Deferred show_main failed: {err}"),
         },
-        Some(PendingWindowOp::Hide { followup }) => {
+        DrainStep::Op(PendingWindowOp::Hide { followup }) => {
           let res = host.hide_main();
           if let Some((req_id, rev)) = followup {
             let status = if res.is_ok() {
@@ -282,7 +294,8 @@ impl CloseRequestManager {
             log::warn!("Deferred hide_main failed: {err}");
           }
         }
-        None => {
+        DrainStep::Done(post) => {
+          self.execute_post_shutdown_action(host, post);
           let _ = host.emit_close_request();
           break;
         }

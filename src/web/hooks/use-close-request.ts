@@ -2,8 +2,7 @@ import type { BackendLifecycleSnapshot } from '@rtwiki/shared/schemas/backend-li
 import {
   type CloseRequestSnapshot,
   type CloseResolveAction,
-  mergeCloseRequestSnapshot,
-  parseCloseRequestSnapshot
+  mergeCloseRequestSnapshot
 } from '@rtwiki/shared/schemas/close-request.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TimerAdapter } from '../services/backup-api.js'
@@ -15,9 +14,12 @@ import {
   type CloseRequestController,
   type CloseRequestWakeupSubscription,
   computeEditingLocked,
+  didTargetResolutionFail,
   errorMessageForFlush,
   fetchCloseAndLifecycle,
+  formatCloseIpcError,
   getCloseRequestAdapter,
+  invokeBeginCloseRequest,
   invokeCloseCommand,
   invokeResolveClose,
   isBackendLifecycleBlocking,
@@ -165,7 +167,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         return
       }
       if (!pendingMatchesTarget(closeSnap, target)) {
-        clearLostReply(!isBackendLifecycleBlocking(lifecycleSnap))
+        clearLostReply(!didTargetResolutionFail(closeSnap, target) && !isBackendLifecycleBlocking(lifecycleSnap))
         return
       }
       // D2: pending still matches (sentRequestId, sentRevision). Send 'cancel' invalidation
@@ -339,13 +341,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
           outcome = await invokeResolveClose(adapter, targetRequestId, targetRevision, action, rememberChoice)
         } catch (err) {
           if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
-          if (typeof err === 'string') {
-            setError(err)
-            setErrorKind('ipc')
-            void reconcileFnRef.current()
-            return
-          }
-          enterLostReply(err instanceof Error ? err.message : 'Close action timed out. Checking state…')
+          enterLostReply(formatCloseIpcError(err, 'Close action timed out. Checking state…'))
           return
         }
         if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
@@ -396,16 +392,22 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     setError(null)
     setErrorKind(null)
     try {
-      const raw = await invokeCloseCommand(adapter, 'begin_close_request', { source: 'stop-server' })
+      const parsed = await invokeBeginCloseRequest(adapter, 'stop-server')
       if (!mountedRef.current) return false
-      const parsed = parseCloseRequestSnapshot(raw)
-      if (parsed) applySnapshot(parsed)
+      if (!parsed) {
+        setError('Unexpected response from desktop shell. Checking state…')
+        setErrorKind('reconcile')
+        void reconcileFnRef.current()
+        return false
+      }
+      applySnapshot(parsed)
       return true
     } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : 'Failed to start stop-server request.')
+        setError(formatCloseIpcError(err, 'Failed to start stop-server request.'))
         setErrorKind('ipc')
       }
+      void reconcileFnRef.current()
       return false
     }
   }, [applySnapshot])
@@ -436,10 +438,16 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     try {
       const outcome = await invokeResolveClose(adapter, pending.requestId, pending.revision, 'cancel')
       if (!mountedRef.current || resolveGenRef.current !== myResolveGen) return
-      if (outcome) applySnapshot(outcome.snapshot)
+      if (!outcome) {
+        setError('Unexpected response from desktop shell. Checking state…')
+        setErrorKind('reconcile')
+        void reconcileFnRef.current()
+        return
+      }
+      applySnapshot(outcome.snapshot)
     } catch (err) {
       if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : 'Failed to cancel close request.')
+        setError(formatCloseIpcError(err, 'Failed to cancel close request.'))
         setErrorKind('ipc')
       }
       void reconcileFnRef.current()
@@ -504,21 +512,8 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   })
 
   return {
-    snapshot,
-    backendLifecycle,
-    busy,
-    forceQuitting,
-    error,
-    errorKind,
-    showHeadlessSaving,
-    pendingLostReplyReconcile,
-    reconcileExhausted,
-    lifecycleReconcileFailed,
-    isEditingLocked,
-    beginStopServer,
-    resolveChoice,
-    cancel,
-    retry,
-    forceQuit
+    snapshot, backendLifecycle, busy, forceQuitting, error, errorKind, showHeadlessSaving,
+    pendingLostReplyReconcile, reconcileExhausted, lifecycleReconcileFailed, isEditingLocked,
+    beginStopServer, resolveChoice, cancel, retry, forceQuit
   }
 }

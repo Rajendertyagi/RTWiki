@@ -662,3 +662,39 @@ async fn f6_lock_hierarchy_never_reads_shutdown_intent_under_close_manager_mutex
   mgr.on_external_shutdown_with_host(&host);
   assert!(snapshot_calls.load(Ordering::Acquire) >= 6);
 }
+
+#[test]
+fn f7_and_f11_window_op_drain_executes_shutdown_followup_and_idle_show_skips_active_exit() {
+  // F7: StopServer arrives while request_hide_main_with_host owns resolving = true,
+  // with a pending Ask close request. When hide finishes and drains, it must execute
+  // the post-StopServer Quit follow-up rather than stranding pending.
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  assert!(mgr.get_state_with_host(&host).pending.is_some());
+
+  let mgr_hook = Arc::clone(&mgr);
+  let host_hook = host.clone();
+  *host.on_hide_hook.lock().unwrap() = Some(Arc::new(move || {
+    host_hook.intent.request(ShutdownAction::StopServer);
+    mgr_hook.on_external_shutdown_with_host(&host_hook);
+  }));
+
+  assert_eq!(
+    mgr.request_hide_main_with_host(&host, None).unwrap(),
+    WindowOpOutcome::Completed
+  );
+  let after = mgr.get_state_with_host(&host);
+  assert!(after.pending.is_none());
+  assert!(!after.resolving);
+  assert_eq!(host.intent.action(), Some(ShutdownAction::Quit));
+  assert_eq!(after.last_resolution.unwrap().action, CloseResolveAction::Quit);
+
+  // F11: Idle Show must return SkippedExitActive and never call show_main when exit is active.
+  let shows_before = host.show_count.load(Ordering::Acquire);
+  assert_eq!(
+    mgr.request_show_main_with_host(&host).unwrap(),
+    WindowOpOutcome::SkippedExitActive
+  );
+  assert_eq!(host.show_count.load(Ordering::Acquire), shows_before);
+}

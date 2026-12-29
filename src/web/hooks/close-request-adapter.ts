@@ -129,6 +129,23 @@ export function pendingMatchesTarget(
   )
 }
 
+export function didTargetResolutionFail(
+  snapshot: CloseRequestSnapshot,
+  target: { requestId: number; revision: number }
+): boolean {
+  return (
+    snapshot.lastResolution?.requestId === target.requestId &&
+    snapshot.lastResolution.revision === target.revision &&
+    snapshot.lastResolution.status === 'failed'
+  )
+}
+
+export function formatCloseIpcError(err: unknown, fallback: string): string {
+  if (typeof err === 'string' && err.trim().length > 0) return err
+  if (err instanceof Error && err.message.trim().length > 0) return err.message
+  return fallback
+}
+
 export function errorMessageForFlush(
   reason: Exclude<DualFlushResult, { ok: true }>['reason']
 ): string {
@@ -177,6 +194,14 @@ export async function fetchCloseAndLifecycle(
     lifecycle,
     lifecycleOk: lifecycle !== null
   }
+}
+
+export async function invokeBeginCloseRequest(
+  adapter: CloseRequestAdapter,
+  source: 'stop-server'
+): Promise<CloseRequestSnapshot | null> {
+  const raw = await invokeCloseCommand(adapter, 'begin_close_request', { source })
+  return parseCloseRequestSnapshot(raw)
 }
 
 export async function invokeResolveClose(
