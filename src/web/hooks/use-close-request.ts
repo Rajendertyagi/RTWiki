@@ -220,10 +220,10 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     const myGen = reconcileGenRef.current
     try {
       const wakeups = wakeupsRef.current
-      const listenersOk = wakeups ? await wakeups.ensureListeners() : true
-      if (!mountedRef.current || myGen !== reconcileGenRef.current) return
+      if (wakeups) void wakeups.ensureListeners()
       const { close, closeOk, lifecycle, lifecycleOk } = await fetchCloseAndLifecycle(adapter)
       if (!mountedRef.current || myGen !== reconcileGenRef.current) return
+      const listenersOk = wakeups ? wakeups.areListenersReady() : true
       const mergedClose = close ? applySnapshot(close) : snapshotRef.current
       const mergedLifecycle = lifecycle ? applyBackendLifecycle(lifecycle) : lifecycleRef.current
       setLifecycleReconcileFailed(!lifecycleOk)

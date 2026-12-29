@@ -102,6 +102,11 @@ impl CloseRequestManager {
     self.lock_meta().pending_since = since;
   }
 
+  #[cfg(test)]
+  pub(crate) fn is_meta_locked_for_test(&self) -> bool {
+    self.meta.try_lock().is_err()
+  }
+
   pub(crate) fn snapshot_with_shutdown(&self, snap: ShutdownIntentSnapshot) -> CloseRequestSnapshot {
     let state = self.state_rx.borrow().clone();
     CloseRequestSnapshot {

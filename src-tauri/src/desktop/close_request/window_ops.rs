@@ -122,13 +122,14 @@ impl CloseRequestManager {
     host: &H,
     followup: Option<(u64, u64)>,
   ) -> Result<WindowOpOutcome, String> {
+    let exit_active = is_exit_active(&host.shutdown_snapshot());
     let (claimed, skipped_exit, superseded_emit) = {
       let mut meta = self.lock_meta();
       let mut did_claim = false;
       let mut did_skip_exit = false;
       let mut did_supersede = false;
       self.state_tx.send_if_modified(|state| {
-        if is_exit_active(&host.shutdown_snapshot()) {
+        if exit_active {
           did_skip_exit = true;
           if let Some((req_id, rev)) = followup {
             record_resolution(

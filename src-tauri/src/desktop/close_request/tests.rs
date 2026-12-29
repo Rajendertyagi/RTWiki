@@ -30,6 +30,7 @@ struct MockHost {
 
   on_hide_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
   on_stop_server_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+  on_shutdown_snapshot_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
   unresponsive_dialogs: Arc<Mutex<Vec<(u64, Box<dyn FnOnce(bool) + Send + 'static>)>>>,
 }
 
@@ -53,6 +54,7 @@ impl MockHost {
 
       on_hide_hook: Arc::new(Mutex::new(None)),
       on_stop_server_hook: Arc::new(Mutex::new(None)),
+      on_shutdown_snapshot_hook: Arc::new(Mutex::new(None)),
       unresponsive_dialogs: Arc::new(Mutex::new(Vec::new())),
     }
   }
@@ -60,6 +62,9 @@ impl MockHost {
 
 impl CloseHost for MockHost {
   fn shutdown_snapshot(&self) -> ShutdownIntentSnapshot {
+    if let Some(hook) = self.on_shutdown_snapshot_hook.lock().unwrap().clone() {
+      hook();
+    }
     self.intent.snapshot()
   }
 
@@ -604,4 +609,56 @@ async fn unresponsive_dialog_wait_and_quit_and_panic_unwind_recovery() {
   assert!(!after.resolving);
   assert_eq!(after.last_resolution.unwrap().status, CloseResolutionStatus::Failed);
   assert_eq!(after.pending.unwrap().revision, p.revision + 1);
+}
+
+#[tokio::test]
+async fn f6_lock_hierarchy_never_reads_shutdown_intent_under_close_manager_mutex() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Minimize);
+  let snapshot_calls = Arc::new(AtomicUsize::new(0));
+  let mgr_check = Arc::clone(&mgr);
+  let calls_check = Arc::clone(&snapshot_calls);
+  *host.on_shutdown_snapshot_hook.lock().unwrap() = Some(Arc::new(move || {
+    calls_check.fetch_add(1, Ordering::AcqRel);
+    assert!(
+      !mgr_check.is_meta_locked_for_test(),
+      "lock hierarchy violation: host.shutdown_snapshot() called while close-manager leaf mutex is held"
+    );
+  }));
+
+  // Direct hide, show, hide-with-followup, and hide-during-active-exit.
+  assert_eq!(
+    mgr.request_hide_main_with_host(&host, None).unwrap(),
+    WindowOpOutcome::Completed
+  );
+  assert_eq!(
+    mgr.request_show_main_with_host(&host).unwrap(),
+    WindowOpOutcome::Completed
+  );
+  assert_eq!(
+    mgr.request_hide_main_with_host(&host, Some((99, 1))).unwrap(),
+    WindowOpOutcome::Completed
+  );
+
+  // Trigger, resolve, and external shutdown paths.
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p = mgr.get_state_with_host(&host).pending.unwrap();
+  let _ = mgr
+    .resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Minimize,
+      None,
+    )
+    .await
+    .unwrap();
+
+  host.intent.request(ShutdownAction::Quit);
+  assert_eq!(
+    mgr.request_hide_main_with_host(&host, Some((100, 1))).unwrap(),
+    WindowOpOutcome::SkippedExitActive
+  );
+  mgr.on_external_shutdown_with_host(&host);
+  assert!(snapshot_calls.load(Ordering::Acquire) >= 6);
 }

@@ -738,4 +738,103 @@ describe('P2-6 useCloseRequest hook & editing-lock invariants', () => {
     expect(captured?.error).toBeTruthy()
     expect(captured?.busy).toBe(false)
   })
+
+  it('F5: stalled listen() never blocks snapshot reconciliation and cleans up late/duplicate unlisten', async () => {
+    const stalledCloseListen = deferred<() => void>()
+    let closeAttempts = 0
+    let staleUnlistenCalls = 0
+    let activeUnlistenCalls = 0
+    const activeHandlers = new Map<string, () => void>()
+    let closeReads = 0
+
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      timeoutMs: 25,
+      retryDelaysMs: [40, 80],
+      listen: async (event, handler) => {
+        if (event === CLOSE_REQUEST_EVENT) {
+          closeAttempts += 1
+          if (closeAttempts === 1) return stalledCloseListen.promise
+          activeHandlers.set(event, handler)
+          return () => {
+            activeUnlistenCalls += 1
+            activeHandlers.delete(event)
+          }
+        }
+        activeHandlers.set(event, handler)
+        return () => {
+          activeHandlers.delete(event)
+        }
+      },
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') {
+          closeReads += 1
+          return closeSnap({
+            snapshotVersion: closeReads,
+            lastRequestId: 7,
+            pending: { requestId: 7, revision: 1, sources: ['window-close'], effectiveAction: 'ask' }
+          })
+        }
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    // Mount must complete immediately with authoritative snapshot even while listen() is stalled.
+    await mountHook(async () => ({ ok: true }))
+    expect(closeAttempts).toBe(1)
+    expect(closeReads).toBe(1)
+    expect(captured?.snapshot?.pending?.requestId).toBe(7)
+
+    // After timeoutMs (25ms) + retryDelay (40ms), bounded retry re-attempts listen() and succeeds.
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 85))
+    })
+    expect(closeAttempts).toBe(2)
+    expect(activeHandlers.has(CLOSE_REQUEST_EVENT)).toBe(true)
+
+    // Late resolution of the stalled first listen() must immediately unlisten without replacing active handler.
+    await act(async () => {
+      stalledCloseListen.resolve(() => {
+        staleUnlistenCalls += 1
+      })
+      await new Promise<void>((r) => setTimeout(r, 5))
+    })
+    expect(staleUnlistenCalls).toBe(1)
+    expect(activeUnlistenCalls).toBe(0)
+    expect(activeHandlers.has(CLOSE_REQUEST_EVENT)).toBe(true)
+  })
+
+  it('F5: late listen() resolution after unmount immediately cleans up its subscription', async () => {
+    const lateCloseListen = deferred<() => void>()
+    let lateUnlistenCalls = 0
+    setCloseRequestAdapterForTests({
+      isNative: () => true,
+      timeoutMs: 200,
+      listen: async (event) => {
+        if (event === CLOSE_REQUEST_EVENT) return lateCloseListen.promise
+        return () => {}
+      },
+      invoke: async (cmd) => {
+        if (cmd === 'get_close_request_state') return closeSnap({ snapshotVersion: 2 })
+        if (cmd === 'get_backend_lifecycle') return lifecycleSnap()
+        return null
+      }
+    })
+
+    await mountHook(async () => ({ ok: true }))
+    expect(captured?.snapshot?.snapshotVersion).toBe(2)
+    const { act } = React as unknown as { act: (cb: () => Promise<void> | void) => Promise<void> }
+    await act(async () => {
+      root?.unmount()
+    })
+    root = null
+
+    lateCloseListen.resolve(() => {
+      lateUnlistenCalls += 1
+    })
+    await new Promise<void>((r) => setTimeout(r, 5))
+    expect(lateUnlistenCalls).toBe(1)
+  })
 })

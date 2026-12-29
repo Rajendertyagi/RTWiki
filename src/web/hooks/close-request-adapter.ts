@@ -205,37 +205,84 @@ export function subscribeCloseRequestWakeups(
   let disposed = false
   let unlistenClose: (() => void) | null = null
   let unlistenLifecycle: (() => void) | null = null
+  let closeGen = 0
+  let lifecycleGen = 0
+  let missedReadyCheck = false
   let attachInFlight: Promise<boolean> | null = null
 
   const wake = (): void => {
     if (!disposed) onWake()
   }
 
-  const areListenersReady = (): boolean => unlistenClose !== null && unlistenLifecycle !== null
+  const areListenersReady = (): boolean => {
+    const ready = unlistenClose !== null && unlistenLifecycle !== null
+    if (!ready) missedReadyCheck = true
+    return ready
+  }
+
+  const attachChannel = (
+    event: string,
+    getGen: () => number,
+    bumpGen: () => number,
+    isAttached: () => boolean,
+    setUnlisten: (fn: () => void) => void
+  ): Promise<void> => {
+    const myGen = bumpGen()
+    let timedOut = false
+    const raw = adapter.listen(event, wake).then(
+      (fn) => {
+        if (disposed || getGen() !== myGen || isAttached()) {
+          fn()
+          return
+        }
+        setUnlisten(fn)
+        if ((timedOut || missedReadyCheck) && unlistenClose !== null && unlistenLifecycle !== null) {
+          missedReadyCheck = false
+          wake()
+        }
+      },
+      () => {
+        // Rejection handled by bounded retry in reconcile().
+      }
+    )
+    return withTimeout(raw, adapter.timeoutMs, adapter.timer).catch(() => {
+      timedOut = true
+    })
+  }
 
   const ensureListeners = async (): Promise<boolean> => {
     if (disposed) return false
-    if (areListenersReady()) return true
+    if (unlistenClose !== null && unlistenLifecycle !== null) return true
     if (attachInFlight !== null) return attachInFlight
     const tasks: Array<Promise<void>> = []
     if (unlistenClose === null) {
       tasks.push(
-        adapter.listen(CLOSE_REQUEST_EVENT, wake).then((fn) => {
-          if (disposed) fn()
-          else unlistenClose = fn
-        })
+        attachChannel(
+          CLOSE_REQUEST_EVENT,
+          () => closeGen,
+          () => ++closeGen,
+          () => unlistenClose !== null,
+          (fn) => {
+            unlistenClose = fn
+          }
+        )
       )
     }
     if (unlistenLifecycle === null) {
       tasks.push(
-        adapter.listen(BACKEND_LIFECYCLE_EVENT, wake).then((fn) => {
-          if (disposed) fn()
-          else unlistenLifecycle = fn
-        })
+        attachChannel(
+          BACKEND_LIFECYCLE_EVENT,
+          () => lifecycleGen,
+          () => ++lifecycleGen,
+          () => unlistenLifecycle !== null,
+          (fn) => {
+            unlistenLifecycle = fn
+          }
+        )
       )
     }
     attachInFlight = Promise.allSettled(tasks)
-      .then(() => !disposed && areListenersReady())
+      .then(() => !disposed && unlistenClose !== null && unlistenLifecycle !== null)
       .finally(() => {
         attachInFlight = null
       })
@@ -254,6 +301,8 @@ export function subscribeCloseRequestWakeups(
     areListenersReady,
     dispose: () => {
       disposed = true
+      closeGen += 1
+      lifecycleGen += 1
       unlistenClose?.()
       unlistenLifecycle?.()
       unlistenClose = null
