@@ -231,26 +231,54 @@ export function resetCloseQuiesceForTests(): void {
   compositionEndWaiters.clear()
 }
 
-function captureRevisions(surfaces: readonly FlushableSurface[]): Map<string, number> {
-  const revisions = new Map<string, number>()
-  for (let i = 0; i < surfaces.length; i += 1) {
-    const snap = surfaces[i]?.getSettlementSnapshot?.()
-    if (snap?.kind === 'autosave' && snap.handle) {
-      revisions.set(`${i}:${snap.pageId}`, snap.handle.getCurrentRevision())
-    }
-  }
-  return revisions
+interface CapturedSurfaceState {
+  readonly kind: 'autosave' | 'file'
+  readonly pageId: string
+  readonly hasHandle: boolean
+  readonly revision: number | null
 }
 
-function didAnyRevisionAdvance(
-  before: ReadonlyMap<string, number>,
+function captureSurfaceStates(
+  surfaces: readonly FlushableSurface[]
+): Array<CapturedSurfaceState | null> {
+  return surfaces.map((surface) => {
+    const snap = surface.getSettlementSnapshot?.()
+    if (!snap) return null
+    if (snap.kind === 'autosave') {
+      return {
+        kind: 'autosave',
+        pageId: snap.pageId,
+        hasHandle: snap.handle !== null,
+        revision: snap.handle ? snap.handle.getCurrentRevision() : null
+      }
+    }
+    return {
+      kind: 'file',
+      pageId: snap.pageId,
+      hasHandle: false,
+      revision: null
+    }
+  })
+}
+
+function didAnySurfaceChange(
+  before: readonly (CapturedSurfaceState | null)[],
   surfaces: readonly FlushableSurface[]
 ): boolean {
   for (let i = 0; i < surfaces.length; i += 1) {
-    const snap = surfaces[i]?.getSettlementSnapshot?.()
-    if (snap?.kind === 'autosave' && snap.handle) {
-      const prev = before.get(`${i}:${snap.pageId}`)
-      if (prev !== undefined && snap.handle.getCurrentRevision() > prev) {
+    const prev = before[i] ?? null
+    const snap = surfaces[i]?.getSettlementSnapshot?.() ?? null
+    if (prev === null && snap === null) continue
+    if (prev === null || snap === null) return true
+    if (prev.kind !== snap.kind || prev.pageId !== snap.pageId) return true
+    if (snap.kind === 'autosave') {
+      const hasHandle = snap.handle !== null
+      if (prev.hasHandle !== hasHandle) return true
+      if (
+        snap.handle &&
+        prev.revision !== null &&
+        snap.handle.getCurrentRevision() > prev.revision
+      ) {
         return true
       }
     }
@@ -367,19 +395,19 @@ export async function runDualSurfaceFlushAndVerify(
     return { ok: false, reason: attachResult.reason }
   }
 
-  const beforeRevisions = captureRevisions(surfaces)
+  const beforeStates = captureSurfaceStates(surfaces)
   const firstPass = await flushAndWaitIdle(surfaces, deadline)
   if (!firstPass.ok) return firstPass
 
-  if (didAnyRevisionAdvance(beforeRevisions, surfaces) || !areSurfacesSettled(surfaces)) {
+  if (didAnySurfaceChange(beforeStates, surfaces) || !areSurfacesSettled(surfaces)) {
     if (hasPendingAttachmentMutations() || hasPendingMarkdownUploadWidgets()) {
       const attachPass2 = await waitForPendingAttachmentMutations(remainingMs())
       if (!attachPass2.settled) return { ok: false, reason: attachPass2.reason }
     }
-    const secondRevisions = captureRevisions(surfaces)
+    const secondStates = captureSurfaceStates(surfaces)
     const secondPass = await flushAndWaitIdle(surfaces, deadline)
     if (!secondPass.ok) return secondPass
-    if (didAnyRevisionAdvance(secondRevisions, surfaces) || !areSurfacesSettled(surfaces)) {
+    if (didAnySurfaceChange(secondStates, surfaces) || !areSurfacesSettled(surfaces)) {
       return { ok: false, reason: 'unsettled' }
     }
   }

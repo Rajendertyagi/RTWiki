@@ -82,7 +82,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
   const headlessTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
   const quitResetTimerRef = useRef<ReturnType<TimerAdapter['setTimeout']> | null>(null)
   const wakeupsRef = useRef<CloseRequestWakeupSubscription | null>(null)
-  const reconcileFnRef = useRef<() => Promise<void>>(async () => {})
+  const reconcileFnRef = useRef<() => Promise<boolean>>(async () => false)
   const syncQuiescenceLock = useCallback((): void => {
     const locked = computeEditingLocked({
       localInFlight: localInFlightRef.current,
@@ -216,12 +216,12 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
     [applySnapshot, clearLostReply, scheduleBoundedRetry, syncQuiescenceLock]
   )
 
-  const reconcile = useCallback(async (): Promise<void> => {
+  const reconcile = useCallback(async (): Promise<boolean> => {
     const adapter = getCloseRequestAdapter()
-    if (!mountedRef.current || !adapter.isNative()) return
+    if (!mountedRef.current || !adapter.isNative()) return false
     if (reconcileInFlightRef.current) {
       reconcileDirtyRef.current = true
-      return
+      return false
     }
     reconcileInFlightRef.current = true
     reconcileGenRef.current += 1
@@ -230,7 +230,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       const wakeups = wakeupsRef.current
       if (wakeups) void wakeups.ensureListeners()
       const { close, closeOk, lifecycle, lifecycleOk } = await fetchCloseAndLifecycle(adapter)
-      if (!mountedRef.current || myGen !== reconcileGenRef.current) return
+      if (!mountedRef.current || myGen !== reconcileGenRef.current) return false
       const listenersOk = wakeups ? wakeups.areListenersReady() : true
       const mergedClose = close ? applySnapshot(close) : snapshotRef.current
       const mergedLifecycle = lifecycle ? applyBackendLifecycle(lifecycle) : lifecycleRef.current
@@ -238,7 +238,7 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
       if (pendingLostReplyRef.current) {
         if (!closeOk || !lifecycleOk || !mergedClose) {
           scheduleBoundedRetry()
-          return
+          return false
         }
         await evaluateLostReplyAfterReconcile(mergedClose, mergedLifecycle, myGen)
         if (!listenersOk && !pendingLostReplyRef.current) scheduleBoundedRetry()
@@ -249,8 +249,10 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         clearTimerRef(retryTimerRef)
         setReconcileExhausted(false)
       }
+      return closeOk && lifecycleOk
     } catch {
       if (mountedRef.current) scheduleBoundedRetry()
+      return false
     } finally {
       reconcileInFlightRef.current = false
       if (reconcileDirtyRef.current && mountedRef.current) {
@@ -479,16 +481,23 @@ export function useCloseRequest(options: UseCloseRequestOptions): CloseRequestCo
         adapter.forceQuitReenableMs ?? CLOSE_REQUEST_FORCE_QUIT_REENABLE_MS,
         () => {
           if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-          void reconcileFnRef.current().finally(() => {
+          void reconcileFnRef.current().then((reconciledOk) => {
             if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-            if (!isCloseSnapshotShutdownActive(snapshotRef.current)) setForceQuitting(false)
+            if (reconciledOk && !isCloseSnapshotShutdownActive(snapshotRef.current)) {
+              setForceQuitting(false)
+            }
           })
         }
       )
     } catch {
       if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
-      setForceQuitting(false)
       setErr({ message: 'Could not quit RTWiki. Please close the window manually.', kind: 'ipc' })
+      void reconcileFnRef.current().then((reconciledOk) => {
+        if (!mountedRef.current || quitGenRef.current !== myQuitGen) return
+        if (reconciledOk && !isCloseSnapshotShutdownActive(snapshotRef.current)) {
+          setForceQuitting(false)
+        }
+      })
     }
   }, [])
 

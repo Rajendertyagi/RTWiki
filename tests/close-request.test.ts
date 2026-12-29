@@ -967,7 +967,12 @@ describe('F12 & F13 regressions', () => {
     resetCloseQuiesceForTests()
   })
 
-  it('F12: blockId === null uploads require new URL occurrences beyond baseline and ignore blockId-matched commits', () => {
+  afterEach(() => {
+    resetAttachmentMutationTrackerForTests()
+    resetCloseQuiesceForTests()
+  })
+
+  it('F12: blockId === null fails closed and only blockId-matched uploads settle on change', () => {
     type FakeBlock = { id: string; props?: { url?: string }; children?: FakeBlock[] }
     let doc: FakeBlock[] = [{ id: 'existing-1', props: { url: '/api/attachments/same' } }]
     const editor = {
@@ -980,16 +985,13 @@ describe('F12 & F13 regressions', () => {
     }
 
     const editorId = 1201
-    const tokenA = registerBlockNoteUploadToken(editorId, null)
-    const tokenB = registerBlockNoteUploadToken(editorId, null)
-    markBlockNoteUploadCompleted(tokenA, '/api/attachments/same', 1000, editor)
-    markBlockNoteUploadCompleted(tokenB, '/api/attachments/same', 1001, editor)
+    const tokenNull = registerBlockNoteUploadToken(editorId, null)
+    markBlockNoteUploadCompleted(tokenNull, '/api/attachments/same', 1000)
 
-    // Pre-existing occurrence must not settle either upload.
+    // Pre-existing or newly added blocks must never settle a null-blockId token.
     reconcileBlockNoteEditorChange(editorId, editor)
     expect(hasPendingAttachmentMutations()).toBe(true)
 
-    // Adding one new occurrence settles only the first upload.
     doc = [
       { id: 'existing-1', props: { url: '/api/attachments/same' } },
       { id: 'new-1', props: { url: '/api/attachments/same' } }
@@ -997,40 +999,81 @@ describe('F12 & F13 regressions', () => {
     reconcileBlockNoteEditorChange(editorId, editor)
     expect(hasPendingAttachmentMutations()).toBe(true)
 
-    // Adding a second new occurrence settles the second upload.
-    doc = [
-      { id: 'existing-1', props: { url: '/api/attachments/same' } },
-      { id: 'new-1', props: { url: '/api/attachments/same' } },
-      { id: 'new-2', props: { url: '/api/attachments/same' } }
-    ]
-    reconcileBlockNoteEditorChange(editorId, editor)
+    // Editor unmount releases remaining null-blockId tokens cleanly.
+    releaseBlockNoteEditorTokens(editorId)
     expect(hasPendingAttachmentMutations()).toBe(false)
 
-    // A blockId !== null commit must not satisfy a concurrent blockId === null token for the same URL.
-    doc = []
+    // Normal blockId-scoped token settles only when its own block carries the expected URL
+    // (another block with the same URL must not settle it while blk-1 still exists).
     const tokenWithId = registerBlockNoteUploadToken(editorId, 'blk-1')
-    const tokenNull = registerBlockNoteUploadToken(editorId, null)
-    markBlockNoteUploadCompleted(tokenWithId, '/api/attachments/shared', 2000, editor)
-    markBlockNoteUploadCompleted(tokenNull, '/api/attachments/shared', 2001, editor)
+    markBlockNoteUploadCompleted(tokenWithId, '/api/attachments/shared', 2000)
 
-    doc = [{ id: 'blk-1', props: { url: '/api/attachments/shared' } }]
+    doc = [
+      { id: 'blk-1', props: {} },
+      { id: 'other-1', props: { url: '/api/attachments/shared' } }
+    ]
     reconcileBlockNoteEditorChange(editorId, editor)
     expect(hasPendingAttachmentMutations()).toBe(true)
 
     doc = [
-      { id: 'blk-1', props: { url: '/api/attachments/shared' } },
-      { id: 'blk-2', props: { url: '/api/attachments/shared' } }
+      { id: 'other-1', props: { url: '/api/attachments/shared' } },
+      { id: 'blk-1', props: { url: '/api/attachments/shared' } }
     ]
     reconcileBlockNoteEditorChange(editorId, editor)
     expect(hasPendingAttachmentMutations()).toBe(false)
+  })
 
-    // Deleting a pre-existing block while a blockId === null upload is in flight must not stall settlement.
-    doc = [{ id: 'old-1', props: { url: '/api/attachments/replaced' } }]
-    const tokenReplaced = registerBlockNoteUploadToken(editorId, null)
-    markBlockNoteUploadCompleted(tokenReplaced, '/api/attachments/replaced', 3000, editor)
-    doc = [{ id: 'fresh-1', props: { url: '/api/attachments/replaced' } }]
-    reconcileBlockNoteEditorChange(editorId, editor)
-    expect(hasPendingAttachmentMutations()).toBe(false)
+  it('F15: runDualSurfaceFlushAndVerify re-drains when editor identity changes during flush', async () => {
+    const makeHandle = (rev: number) => ({
+      setPaused: () => {},
+      waitForIdle: async () => {},
+      acknowledgeOrDiscardRevision: () => true,
+      getCurrentRevision: () => rev,
+      getPendingSnapshot: () => null
+    })
+
+    // Case 1: pageId changes during pass 1, then stays stable during pass 2 -> settles after re-drain.
+    let activePageId = 'page-1'
+    let activeHandle = makeHandle(1)
+    let flushCount = 0
+    const swapOnceSurface: FlushableSurface = {
+      flush: async () => {
+        flushCount += 1
+        if (flushCount === 1) {
+          activePageId = 'page-2'
+          activeHandle = makeHandle(0)
+        }
+        return true
+      },
+      getSettlementSnapshot: () => ({
+        kind: 'autosave',
+        pageId: activePageId,
+        handle: activeHandle
+      })
+    }
+    const swapOnceResult = await runDualSurfaceFlushAndVerify([swapOnceSurface])
+    expect(swapOnceResult).toEqual({ ok: true })
+    expect(flushCount).toBe(2)
+
+    // Case 2: pageId changes on both passes -> fails closed as unsettled.
+    let thrashIdx = 0
+    let thrashFlushes = 0
+    const thrashSurface: FlushableSurface = {
+      flush: async () => {
+        thrashFlushes += 1
+        thrashIdx += 1
+        return true
+      },
+      getSettlementSnapshot: () => ({
+        kind: 'autosave',
+        pageId: `page-${thrashIdx}`,
+        handle: makeHandle(0)
+      })
+    }
+    const thrashResult = await runDualSurfaceFlushAndVerify([thrashSurface])
+    expect(thrashResult).toEqual({ ok: false, reason: 'unsettled' })
+    expect(thrashFlushes).toBe(2)
+    expect(thrashIdx).toBe(2)
   })
 
   it('F13: buildDualCloseSurfaces reads updated editor refs live instead of capturing stale callbacks', async () => {
