@@ -126,8 +126,16 @@ async function openContextMenu(page: Page, id: string): Promise<void> {
 
 /** Picks a "Sort children by" entry from the open context menu. */
 async function pickBranchSort(page: Page, label: string): Promise<void> {
-  await page.getByRole('menuitem', { name: 'Sort children by' }).hover()
-  await page.getByRole('menuitem', { name: label }).click()
+  const target = page.getByTestId('tree-sort-children')
+  const option = page.getByRole('menuitem', { name: label })
+  await expect(async () => {
+    // Mantine Menu.Sub opens on hover after openDelay (80ms). A single hover
+    // can be missed in CI when the menu is still settling, so retry the hover
+    // until the submenu option is actually visible.
+    await target.hover()
+    await expect(option).toBeVisible({ timeout: 1_500 })
+  }).toPass({ timeout: 10_000 })
+  await option.click()
 }
 
 /** Seeds a parent with Charlie/Alpha/Bravo children in that creation order. */

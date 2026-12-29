@@ -557,6 +557,7 @@ export class PageTreeHost {
     // scrollTop (scroll anchoring / applyActive), leaving blank rows.
     const scroller = (tree as unknown as { element?: HTMLElement }).element
     const savedScrollTop = scroller?.scrollTop ?? 0
+    const oldRowHeight = rowHeightPxForDensity(this.density)
     // Mutate the row-height option before load() so the recreated nodes
     // render at the new density (plan Phase 14); the update('any') below
     // then paints them without a second density pass.
@@ -584,8 +585,12 @@ export class PageTreeHost {
     // is preserved (consistent with applyActive's keepScroll intent);
     // applyActive below may still scroll to an off-screen active node.
     if (this.tree !== tree) return
-    if (scroller && savedScrollTop !== 0) {
-      scroller.scrollTop = savedScrollTop
+    const targetScrollTop =
+      densityChanged && oldRowHeight > 0
+        ? Math.round((savedScrollTop * rowHeightPxForDensity(nextDensity)) / oldRowHeight)
+        : savedScrollTop
+    if (scroller && targetScrollTop !== 0) {
+      scroller.scrollTop = targetScrollTop
       this.tree.update('scroll' as WbChangeType, { immediate: true })
     }
     if (this.tree !== tree) return
@@ -658,11 +663,14 @@ export class PageTreeHost {
    * virtual window at the new height. Expansion, selection, focus and
    * the active page are node state, not layout state, so they all survive
    * untouched — no snapshot/re-seed recreate is needed. The scroll
-   * position is re-pinned afterwards (the browser clamps it to the new
-   * maximum when dense rows shrink the content).
+   * position is re-pinned to the same logical row offset: pixel scrollTop
+   * is scaled by the row-height ratio so the same rows stay in the
+   * viewport when row heights change.
    */
   setDensity(density: TreeDensity): void {
     if (density === this.density) return
+    const oldRowHeight = rowHeightPxForDensity(this.density)
+    const newRowHeight = rowHeightPxForDensity(density)
     this.applyDensityOption(density)
     const tree = this.tree
     if (!tree) return
@@ -670,8 +678,13 @@ export class PageTreeHost {
     const savedScrollTop = scroller?.scrollTop ?? 0
     tree.update('any' as WbChangeType, { immediate: true })
     if (this.tree !== tree) return
-    if (scroller && scroller.scrollTop !== savedScrollTop) {
-      scroller.scrollTop = savedScrollTop
+    // Preserve logical scroll position across row-height changes. Restoring the
+    // old pixel offset shifts the viewport when rows shrink/grow, which can
+    // virtualize previously-visible rows out of the DOM.
+    const targetScrollTop =
+      oldRowHeight > 0 ? Math.round((savedScrollTop * newRowHeight) / oldRowHeight) : savedScrollTop
+    if (scroller && scroller.scrollTop !== targetScrollTop) {
+      scroller.scrollTop = targetScrollTop
       tree.update('scroll' as WbChangeType, { immediate: true })
     }
   }
