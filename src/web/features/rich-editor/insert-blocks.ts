@@ -9,6 +9,8 @@ import {
   diagramTemplateOptions
 } from './blocks/diagram-template-catalog.js'
 import { pickDocument } from './blocks/document-picker.js'
+import { isCloseQuiesced } from '../../services/close-quiesce.js'
+import { beginAttachmentMutation, endAttachmentMutation } from './blocks/attachment-upload.js'
 import { uploadDocument } from './blocks/document-upload.js'
 import { pickImage } from './blocks/image-picker.js'
 import { uploadImage } from './blocks/image-upload.js'
@@ -642,20 +644,20 @@ function imageEntry(): InsertEntry {
       const replaceAnchor = isEmptyParagraph(anchor)
 
       void pickImage()
-        .then((file) => (file ? uploadImage(file) : null))
-        .then((url) => {
-          if (!url) return
-          const block = { type: 'image', props: { url } } as never
-          if (replaceAnchor) editor.updateBlock(anchor, block)
-          else editor.insertBlocks([block], anchor, 'after')
-          editor.focus()
+        .then(async (file) => {
+          if (!file || isCloseQuiesced()) return
+          const token = beginAttachmentMutation()
+          try {
+            const url = await uploadImage(file)
+            const block = { type: 'image', props: { url } } as never
+            if (replaceAnchor) editor.updateBlock(anchor, block)
+            else editor.insertBlocks([block], anchor, 'after')
+            editor.focus()
+          } finally {
+            endAttachmentMutation(token)
+          }
         })
         .catch(() => {
-          // The message is already on screen - uploadImage owns it, because
-          // paste and drop fail through code this app does not run. All that is
-          // left is to hand the caret back, so the user can carry on typing where
-          // they left off. A cancelled dialog never reaches here: the picker
-          // resolves null instead of rejecting.
           editor.focus()
         })
     }
@@ -690,30 +692,20 @@ function documentEntry(): InsertEntry {
       const replaceAnchor = isEmptyParagraph(anchor)
 
       void pickDocument()
-        // The name travels alongside the URL so the card shows the file the user
-        // chose. It is taken from the picked `File`, not from the server response,
-        // so `uploadDocument` keeps the single-value shape it shares with
-        // `uploadImage`.
-        .then((file) => (file ? uploadDocument(file).then((url) => ({ file, url })) : null))
-        .then((picked) => {
-          if (!picked) return
-          // RTWiki's own `documentBlock`, not BlockNote's built-in `file`: the
-          // built-in renders the name in a `div` rather than an anchor, so the
-          // attachment would not be clickable, and it has nowhere to put the three
-          // actions a document now offers.
-          const block = {
-            type: 'documentBlock',
-            props: { url: picked.url, name: picked.file.name }
-          } as never
-          if (replaceAnchor) editor.updateBlock(anchor, block)
-          else editor.insertBlocks([block], anchor, 'after')
-          editor.focus()
+        .then(async (file) => {
+          if (!file || isCloseQuiesced()) return
+          const token = beginAttachmentMutation()
+          try {
+            const url = await uploadDocument(file)
+            const block = { type: 'documentBlock', props: { url, name: file.name } } as never
+            if (replaceAnchor) editor.updateBlock(anchor, block)
+            else editor.insertBlocks([block], anchor, 'after')
+            editor.focus()
+          } finally {
+            endAttachmentMutation(token)
+          }
         })
         .catch(() => {
-          // The message is already on screen - uploadDocument owns it. All that
-          // is left is to hand the caret back, so the user can carry on typing
-          // where they left off. A cancelled dialog never reaches here: the
-          // picker resolves null instead of rejecting.
           editor.focus()
         })
     }

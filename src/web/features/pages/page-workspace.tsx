@@ -2,8 +2,12 @@ import { Box, Skeleton, Stack } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
-import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
+import type {
+  FileNoteSurfaceSettlement,
+  SurfaceSettlementSnapshot
+} from '../../services/close-quiesce.js'
 import type { PendingFileNotePayload } from '../../services/pages-conflict.js'
 import type { FileNoteStatus } from '../file-note/file-note-workspace.js'
 import { HtmlPlaceholder } from '../html/html-placeholder.js'
@@ -64,6 +68,7 @@ interface PageWorkspaceProps {
   onDuplicate: () => void
   onDelete: () => void
   onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
+  onSettlementRef?: (fn: (() => SurfaceSettlementSnapshot | null) | null) => void
   onSaveStateChange: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -97,6 +102,7 @@ export function PageWorkspace({
   onDuplicate,
   onDelete,
   onFlushRef,
+  onSettlementRef,
   onSaveStateChange,
   onEditorStatusChange,
   onFileNoteStatusChange,
@@ -125,6 +131,7 @@ export function PageWorkspace({
     resolveError,
     reloadEpoch,
     registerAutosaveHandle,
+    getAutosaveHandle,
     notifyLocalEdit,
     saveContent,
     rename,
@@ -142,8 +149,21 @@ export function PageWorkspace({
     onDuplicateCreated
   })
 
-  const hasToolbarRow = true
+  const fileSettlementRef = useRef<(() => FileNoteSurfaceSettlement) | null>(null)
+  const handleFileSettlementRef = useCallback((fn: (() => FileNoteSurfaceSettlement) | null) => {
+    fileSettlementRef.current = fn
+  }, [])
+  useEffect(() => {
+    if (!onSettlementRef) return
+    onSettlementRef(() =>
+      effectivePage.pageType === 'file'
+        ? (fileSettlementRef.current?.() ?? null)
+        : { kind: 'autosave', pageId: effectivePage.id, handle: getAutosaveHandle() }
+    )
+    return () => onSettlementRef(null)
+  }, [onSettlementRef, effectivePage.id, effectivePage.pageType, getAutosaveHandle])
 
+  const hasToolbarRow = true
   return (
     <div className={classes.workspace}>
       {hasToolbarRow && (
@@ -339,6 +359,7 @@ export function PageWorkspace({
           onPageReplaced={adoptConfirmedPage}
           onBack={onBack}
           onFlushRef={onFlushRef}
+          onFileSettlementRef={handleFileSettlementRef}
           onSaveStateChange={onSaveStateChange}
           onRichEditorReady={setRichEditor}
           onToolbarReady={setHtmlToolbar}
@@ -380,6 +401,7 @@ function PageEditors({
   onPageReplaced,
   onBack,
   onFlushRef,
+  onFileSettlementRef,
   onSaveStateChange,
   onRichEditorReady,
   onToolbarReady,
@@ -408,6 +430,7 @@ function PageEditors({
   onPageReplaced?: (page: Page) => void
   onBack: () => void
   onFlushRef: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
+  onFileSettlementRef?: (fn: (() => FileNoteSurfaceSettlement) | null) => void
   onSaveStateChange: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -550,6 +573,7 @@ function PageEditors({
           onPageReplaced={onPageReplaced}
           onReportConflict={onReportFileNoteConflict}
           onFlushRef={onFlushRef}
+          onSettlementRef={onFileSettlementRef}
           onSaveStateChange={onSaveStateChange}
           onFileNoteStatusChange={onFileNoteStatusChange}
           onToolbarReady={onFileToolbarReady}

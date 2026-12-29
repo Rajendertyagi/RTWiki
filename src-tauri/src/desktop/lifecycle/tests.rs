@@ -1,13 +1,12 @@
 use super::exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
 };
-use super::{claim_close_prompt, release_close_prompt, run_desktop_exit_executor};
+use super::run_desktop_exit_executor;
 use crate::core::config::RuntimePaths;
 use crate::core::shutdown_intent::{CommittedExit, ShutdownAction, ShutdownIntent};
+use crate::desktop::close_request::CloseRequestManager;
 use crate::desktop::settings::CloseBehavior;
-use crate::desktop::state::{
-  BackendEntry, BackendSlot, ClosePromptClaim, ClosePromptSignal, ShellState,
-};
+use crate::desktop::state::{BackendEntry, BackendSlot, ShellState};
 use crate::shell::lifecycle::{
   PendingReason, ShutdownExitClass, ShutdownOutcome, ShutdownState, StartupRecoveryGate,
 };
@@ -44,8 +43,7 @@ fn empty_shell_state() -> ShellState {
     port_override: None,
     shutdown_intent: Arc::new(ShutdownIntent::new()),
     geometry: Arc::new(crate::geom::GeometrySaver::new()),
-    close_prompt_signal: ClosePromptSignal::new(),
-    close_prompt_open: Mutex::new(None),
+    close_request: Arc::new(CloseRequestManager::new()),
     window_revealed: AtomicBool::new(false),
     close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
     startup_recovery: Arc::new(StartupRecoveryGate::new()),
@@ -267,23 +265,6 @@ fn settled_failed_startup_requires_committed_fatal_quit_for_exit_code_one() {
   ));
 }
 
-#[test]
-fn a_timed_out_close_prompt_can_be_reopened_immediately() {
-  let open = Mutex::new(None);
-  assert!(matches!(
-    claim_close_prompt(&open),
-    ClosePromptClaim::Granted
-  ));
-  assert!(matches!(
-    claim_close_prompt(&open),
-    ClosePromptClaim::Duplicate
-  ));
-  release_close_prompt(&open);
-  assert!(
-    matches!(claim_close_prompt(&open), ClosePromptClaim::Granted),
-    "the next close click must not be ignored for the grace period"
-  );
-}
 
 #[tokio::test]
 async fn exit_executor_ignores_stop_server_holds_during_recovery_and_commits_borrowed_quit() {

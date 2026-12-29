@@ -323,7 +323,7 @@ describe('inline style objects', () => {
         'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
       'src/web/features/file-note/document-viewer.tsx:838':
         'office-engine useThemeRoot host style for the SheetTabs strip: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',
-      'src/web/features/file-note/file-note-workspace.tsx:749':
+      'src/web/features/file-note/file-note-workspace.tsx:738':
         'office-engine themeStyle host style for the ADR-053 ebar slot in the shared toolbar row: carries only --de-* custom properties from fileNoteEngineTheme (memoized themeStyle output), no layout or paint literals'
     }
 

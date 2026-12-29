@@ -30,13 +30,8 @@ async function box(page: Page, selector: string): Promise<Box> {
   return b
 }
 
-async function installNativeBridge(
-  page: Page,
-  options: { closeBehavior?: 'ok' | 'reject' } = {}
-): Promise<void> {
-  await installTauriMock(page, {
-    closeBehavior: options.closeBehavior === 'reject' ? 'reject' : 'minimize'
-  })
+async function installNativeBridge(page: Page): Promise<void> {
+  await installTauriMock(page, { closeBehavior: 'minimize' })
 }
 
 test.describe('Native window chrome', () => {
@@ -171,11 +166,8 @@ test.describe('Native window chrome', () => {
       .toContain('plugin:window|toggle_maximize')
   })
 
-  test('close falls back to the shell when the behaviour read fails', async ({ page }) => {
-    // The setting is read from disk by a Tauri command, so it can fail. The
-    // shell's CloseRequested handler re-reads the same setting, so deferring to
-    // it is always a valid answer — the button must never become a dead control.
-    await installNativeBridge(page, { closeBehavior: 'reject' })
+  test('close delegates directly to the native shell window close', async ({ page }) => {
+    await installNativeBridge(page)
     await page.setViewportSize(DESKTOP)
     await page.goto('/')
 

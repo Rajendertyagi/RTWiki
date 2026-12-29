@@ -1,6 +1,6 @@
-use super::lifecycle::quit_app;
+use super::close_request::{CloseRequestManager, WindowOpOutcome};
 use super::settings::CloseBehavior;
-use super::state::{backend_entry, BackendEntry, ShellState};
+use super::state::ShellState;
 use crate::features::settings::service as settings_service;
 use crate::geom;
 use std::sync::atomic::Ordering;
@@ -9,28 +9,43 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 pub(crate) fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
   app.get_webview_window("main")
 }
-pub(crate) fn show_main(app: &AppHandle) {
-  if let Some(window) = main_window(app) {
-    let _ = window.show();
-    let _ = window.set_focus();
+
+pub(crate) fn show_main(app: &AppHandle) -> Result<(), String> {
+  let window = main_window(app).ok_or_else(|| "main window is unavailable".to_string())?;
+  window.show().map_err(|err| err.to_string())?;
+  if let Err(err) = window.unminimize() {
+    log::warn!("Best-effort window.unminimize() failed after show(): {err}");
   }
+  if let Err(err) = window.set_focus() {
+    log::warn!("Best-effort window.set_focus() failed after show(): {err}");
+  }
+  Ok(())
 }
 
-/// Reveals the main window exactly once, after the real app page has loaded.
-/// The frontend's `app_ready` command calls this; the atomic guard makes
-/// repeated calls no-ops.
+pub(crate) fn hide_main(app: &AppHandle) -> Result<(), String> {
+  save_geometry(app);
+  let window = main_window(app).ok_or_else(|| "main window is unavailable".to_string())?;
+  window.hide().map_err(|err| err.to_string())
+}
+
+/// Reveals the main window once after the real app page has loaded.
+/// Never latches `window_revealed` on `Queued`, `SkippedExitActive`, or `Err`.
 pub(crate) fn reveal_main_window(app: &AppHandle) {
   let Some(state) = app.try_state::<ShellState>() else {
     return;
   };
-  if state
-    .window_revealed
-    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-    .is_err()
-  {
+  if state.window_revealed.load(Ordering::Acquire) {
     return;
   }
-  show_main(app);
+  match CloseRequestManager::request_show_main(app) {
+    Ok(WindowOpOutcome::Completed) => {
+      state.window_revealed.store(true, Ordering::Release);
+    }
+    Ok(WindowOpOutcome::Queued | WindowOpOutcome::SkippedExitActive) => {}
+    Err(err) => {
+      log::warn!("reveal_main_window failed; leaving window_revealed=false for fallback retry: {err}");
+    }
+  }
 }
 /// Captures the current geometry and records it for the coalescing writer.
 /// The write itself (throttle, worker) lives in [`geom::GeometrySaver`], so this
@@ -71,7 +86,7 @@ pub(crate) fn cached_close_behavior(app: &AppHandle) -> CloseBehavior {
     .unwrap_or(CloseBehavior::Ask)
 }
 
-fn store_close_behavior(app: &AppHandle, behavior: CloseBehavior) {
+pub(crate) fn store_close_behavior(app: &AppHandle, behavior: CloseBehavior) {
   if let Some(state) = app.try_state::<ShellState>() {
     *state
       .close_behavior
@@ -91,19 +106,8 @@ pub(crate) fn resolve_close_behavior(
     .unwrap_or(remembered)
 }
 
-/// Refreshes the close-behaviour cache through the backend's DB worker and
-/// returns the value now cached. A missing backend (still starting, borrowed
-/// or failed) or a failed read keeps the remembered value.
-pub(crate) async fn refresh_close_behavior(app: &AppHandle) -> CloseBehavior {
-  let Some(BackendEntry::Running(backend)) = backend_entry(app) else {
-    return cached_close_behavior(app);
-  };
-  let worker = backend.database();
-  refresh_close_behavior_from(app, &worker).await
-}
-
-/// [`refresh_close_behavior`] against an explicit worker, for the startup path
-/// that has the worker before the backend is published.
+/// Refreshes the close-behaviour cache through an explicit DB worker, for the
+/// startup path that has the worker before the backend is published.
 pub(crate) async fn refresh_close_behavior_from(
   app: &AppHandle,
   worker: &crate::core::db::DbWorker,
@@ -117,15 +121,6 @@ pub(crate) async fn refresh_close_behavior_from(
   refreshed
 }
 
-/// Tauri invoke command: refresh and return the current close behaviour.
-/// Called by the JS `<WindowChrome>` component on every close-button press so
-/// the behaviour always reflects the latest Settings selection without
-/// restart. The read goes through the DB worker; the close event itself only
-/// reads the cache.
-#[tauri::command]
-pub(crate) async fn get_close_behavior(app: AppHandle) -> String {
-  refresh_close_behavior(&app).await.as_str().to_string()
-}
 
 /// Called by the frontend once React has actually mounted and rendered. This
 /// is the authoritative "the app is on screen" signal: WebView2 fires
@@ -139,41 +134,6 @@ pub(crate) fn app_ready(app: AppHandle) {
   reveal_main_window(&app);
 }
 
-/// Called by the in-app close dialog on mount. Proves a listener exists and
-/// clears any prompt flag left behind by a webview reload, so a close press is
-/// never emitted into the void. Mirrors Codeg's close-prompt handshake.
-#[tauri::command]
-pub(crate) fn close_dialog_ready(app: AppHandle) {
-  log::info!("close_dialog_ready invoked");
-  if let Some(state) = app.try_state::<ShellState>() {
-    state.close_prompt_signal.set_ready();
-    if let Ok(mut guard) = state.close_prompt_open.lock() {
-      *guard = None;
-    }
-  }
-}
-
-/// Resolves an outstanding close prompt. Releases the prompt flag first so a
-/// persistence failure can never wedge the close button, then carries out the
-/// chosen action. `action` is "minimize", "quit" or "cancel".
-#[tauri::command]
-pub(crate) fn resolve_close_request(app: AppHandle, action: String) {
-  if let Some(state) = app.try_state::<ShellState>() {
-    if let Ok(mut guard) = state.close_prompt_open.lock() {
-      *guard = None;
-    }
-  }
-  match action.as_str() {
-    "minimize" => {
-      save_geometry(&app);
-      if let Some(window) = main_window(&app) {
-        let _ = window.hide();
-      }
-    }
-    "quit" => quit_app(&app),
-    _ => {}
-  }
-}
 
 #[cfg(test)]
 mod tests {

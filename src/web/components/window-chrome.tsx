@@ -17,7 +17,6 @@
  * Double-click on a non-interactive part of the band toggles maximize.
  */
 
-import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow, type Window as TauriWindow } from '@tauri-apps/api/window'
 import { useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
@@ -29,16 +28,8 @@ interface WindowChromeProps {
   tabStrip?: React.ReactNode
 }
 
-type CloseBehavior = 'minimize' | 'quit' | 'ask'
-
 /** Interactive elements that must not trigger window drag or double-click maximize. */
 const INTERACTIVE_SELECTOR = 'button, [role="tab"], a, input, select, textarea'
-
-/** Reads the current close behaviour from data/desktop.json, never stale. */
-async function readCloseBehavior(): Promise<CloseBehavior> {
-  const behavior = await invoke<string>('get_close_behavior')
-  return behavior === 'quit' || behavior === 'ask' ? behavior : 'minimize'
-}
 
 function reportFailure(action: string): (error: unknown) => void {
   return (error) => {
@@ -108,24 +99,14 @@ export function WindowChrome({ tabStrip }: WindowChromeProps): React.ReactElemen
   }
 
   /**
-   * The shell's CloseRequested handler owns the decision (it re-reads the
-   * setting itself, shows the native prompt for "ask", and quits cleanly), so
-   * the button only has to choose between hiding to the tray and asking the
-   * shell to close the window.
-   *
-   * If the behaviour read fails, defer to the shell anyway: it re-reads the
-   * same file, so `close()` is always a valid answer and the control is never
-   * left dead with no visible response.
+   * The Rust shell's CloseRequested handler owns the close decision and routes
+   * it through CloseRequestManager so every close path flushes unsaved work
+   * consistently.
    */
   const handleClose = (): void => {
     const appWindow = windowRef.current
     if (!appWindow) return
-    void readCloseBehavior()
-      .then((behavior) => (behavior === 'minimize' ? appWindow.hide() : appWindow.close()))
-      .catch((error) => {
-        reportFailure('read close behavior')(error)
-        return appWindow.close()
-      })
+    void appWindow.close().catch(reportFailure('close window'))
   }
 
   /** Double-click on empty chrome toggles maximize. */

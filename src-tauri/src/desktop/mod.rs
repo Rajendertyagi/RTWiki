@@ -8,6 +8,7 @@
 
 mod backend;
 pub(crate) mod backend_lifecycle;
+pub(crate) mod close_request;
 mod health;
 mod lifecycle;
 mod logging;

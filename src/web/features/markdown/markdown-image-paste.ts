@@ -6,8 +6,14 @@ import {
   StateEffect,
   StateField
 } from '@codemirror/state'
-import { Decoration, EditorView, WidgetType } from '@codemirror/view'
+import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view'
 import { UI_TEXT } from '../../config/index.js'
+import { isCloseQuiesced } from '../../services/close-quiesce.js'
+import {
+  beginAttachmentMutation,
+  endAttachmentMutation,
+  registerMarkdownUploadProbe
+} from '../rich-editor/blocks/attachment-upload.js'
 import { uploadImage } from '../rich-editor/blocks/image-upload.js'
 
 /**
@@ -225,6 +231,7 @@ export async function insertImagesFromFiles(
   files: Iterable<File>,
   options: InsertImagesOptions = {}
 ): Promise<void> {
+  if (isCloseQuiesced()) return
   const imageFiles = Array.from(files).filter((file) => file.type.startsWith('image/'))
   if (imageFiles.length === 0) return
   if (isViewDestroyed(view)) return
@@ -249,31 +256,36 @@ export async function insertImagesFromFiles(
     )
   })
 
-  for (const job of jobs) {
-    if (isViewDestroyed(view)) return
-    let url: string
-    try {
-      url = await upload(job.file)
-    } catch {
-      // `uploadImage` already showed the one error notification; removing
-      // this widget is the whole cleanup, and no other widget is touched.
-      if (!isViewDestroyed(view)) {
-        view.dispatch({ effects: removeUploadWidgetEffect.of(job.id) })
+  const batchToken = beginAttachmentMutation()
+  try {
+    for (const job of jobs) {
+      if (isViewDestroyed(view)) return
+      let url: string
+      try {
+        url = await upload(job.file)
+      } catch {
+        // `uploadImage` already showed the one error notification; removing
+        // this widget is the whole cleanup, and no other widget is touched.
+        if (!isViewDestroyed(view)) {
+          view.dispatch({ effects: removeUploadWidgetEffect.of(job.id) })
+        }
+        continue
       }
-      continue
-    }
 
-    if (isViewDestroyed(view)) return
-    const pos = findUploadWidgetPos(view.state, job.id)
-    if (pos === null || pos < 0 || pos > view.state.doc.length) {
-      // The widget's position no longer exists (its field was reset under
-      // it): insert nothing rather than guessing a place.
-      continue
+      if (isViewDestroyed(view)) return
+      const pos = findUploadWidgetPos(view.state, job.id)
+      if (pos === null || pos < 0 || pos > view.state.doc.length) {
+        // The widget's position no longer exists (its field was reset under
+        // it): insert nothing rather than guessing a place.
+        continue
+      }
+      view.dispatch({
+        changes: { from: pos, to: pos, insert: `![${job.alt}](${url})` },
+        effects: removeUploadWidgetEffect.of(job.id)
+      })
     }
-    view.dispatch({
-      changes: { from: pos, to: pos, insert: `![${job.alt}](${url})` },
-      effects: removeUploadWidgetEffect.of(job.id)
-    })
+  } finally {
+    endAttachmentMutation(batchToken)
   }
 }
 
@@ -309,8 +321,25 @@ export function handleMarkdownImageDrop(event: DragEvent, view: EditorView): boo
  * field plus the DOM event handlers. Static — it reads no changing state —
  * so it belongs in the workspace's `[]`-memoized extra extensions.
  */
+const markdownUploadProbePlugin = ViewPlugin.fromClass(
+  class {
+    private readonly unregister: () => void
+    constructor(view: EditorView) {
+      this.unregister = registerMarkdownUploadProbe(() => {
+        if (isViewDestroyed(view)) return false
+        const field = view.state.field(markdownUploadField, false)
+        return field !== undefined && field.size > 0
+      })
+    }
+    destroy(): void {
+      this.unregister()
+    }
+  }
+)
+
 export const markdownImagePasteExtension: Extension = [
   markdownUploadField,
+  markdownUploadProbePlugin,
   EditorView.domEventHandlers({
     paste: handleMarkdownImagePaste,
     drop: handleMarkdownImageDrop

@@ -11,34 +11,39 @@ pub(crate) mod exit_policy;
 mod tests;
 
 use super::backend_lifecycle::publish_failure;
-use super::state::{BackendEntry, BackendSlot, ClosePromptClaim, ShellState};
-use super::window::{cached_close_behavior, save_geometry};
-use crate::core::shutdown_intent::{CommittedExit, LifecycleCause, ShutdownAction, ShutdownIntent};
+use super::close_request::{is_exit_active, CloseRequestManager, CloseTriggerSource};
+use super::state::{BackendEntry, BackendSlot, ShellState};
+use super::window::{cached_close_behavior, main_window, save_geometry};
+use crate::core::shutdown_intent::{
+  CommittedExit, LifecycleCause, ShutdownAction, ShutdownIntent, ShutdownIntentSnapshot,
+  ShutdownRequestResult,
+};
 use crate::shell::lifecycle::{Lifecycle, ShutdownWait, StartupRecoveryGate};
 use exit_policy::{
   decide_window_close, exit_action_for_code, should_prevent_exit, WindowCloseDecision,
 };
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// Event emitted to the frontend when a window close needs confirmation.
-/// Mirrored by the in-app close dialog in close-dialog.tsx.
+/// Event emitted to the frontend whenever authoritative close-request or
+/// external shutdown state changes.
 pub(crate) const CLOSE_REQUEST_EVENT: &str = "rtwiki:close-request";
 
-/// How long a close prompt may go unanswered before it is treated as lost and
-/// the safe default (hide to tray) is applied. Prevents a dead close button.
-pub(crate) const CLOSE_PROMPT_GRACE: Duration = Duration::from_secs(10);
-/// How long a close press waits for the in-app dialog to signal readiness
-/// before falling back to hiding to the tray.
-pub(crate) const CLOSE_PROMPT_READY_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Requests an application quit on the shared upgrade-only `ShutdownIntent`
+/// and returns the atomic [`ShutdownRequestResult`] without re-entering
+/// `CloseRequestManager::on_external_shutdown`.
+pub(crate) fn quit_app_with_result(app: &AppHandle) -> ShutdownRequestResult {
+  request_exit_action_with_result(app, ShutdownAction::Quit, "quit")
+}
 
-/// Requests an application quit on the shared upgrade-only `ShutdownIntent`.
-/// Idempotent across tray Quit, close dialog, `CloseBehavior::Quit`, and OS
-/// `ExitRequested`.
+/// Requests an application quit on the shared upgrade-only `ShutdownIntent`
+/// and notifies `CloseRequestManager` so external shutdowns push fresh wire
+/// snapshots even in `Borrowed`/`Stopped` modes.
 pub(crate) fn quit_app(app: &AppHandle) {
-  request_exit_action(app, ShutdownAction::Quit, "quit");
+  let _ = request_exit_action_with_result(app, ShutdownAction::Quit, "quit");
+  CloseRequestManager::on_external_shutdown(app);
 }
 
 /// Requests an application restart on the shared upgrade-only `ShutdownIntent`.
@@ -46,29 +51,45 @@ pub(crate) fn quit_app(app: &AppHandle) {
 /// after sequence-matched `Finished(Restart)` (`NF15`).
 #[allow(dead_code)]
 pub(crate) fn request_restart_app(app: &AppHandle) {
-  request_exit_action(app, ShutdownAction::Restart, "restart");
+  let _ = request_exit_action_with_result(app, ShutdownAction::Restart, "restart");
+  CloseRequestManager::on_external_shutdown(app);
 }
 
-fn request_exit_action(app: &AppHandle, action: ShutdownAction, reason: &str) {
+fn request_exit_action_with_result(
+  app: &AppHandle,
+  action: ShutdownAction,
+  reason: &str,
+) -> ShutdownRequestResult {
   let Some(state) = app.try_state::<ShellState>() else {
     log::warn!("Exit action ({action:?}, {reason}) with no shell state");
-    return;
+    return ShutdownRequestResult {
+      snapshot: ShutdownIntentSnapshot {
+        action: None,
+        initiating_cause: None,
+        sequence: 0,
+        exit_committed: false,
+        fatal: false,
+      },
+      accepted: false,
+      upgraded: false,
+    };
   };
   // Capture final window geometry BEFORE recording exit intent so the
   // coordinator cannot flush and seal `GeometrySaver` first (`M-01`).
   if action.is_exit_action() {
     save_geometry(app);
   }
-  let snap = state
+  let result = state
     .shutdown_intent
-    .request_with_cause(action, LifecycleCause::Exit);
+    .request_with_cause_result(action, LifecycleCause::Exit);
   log::info!(
-    "Desktop exit intent recorded ({reason}): requested={action:?}, effective={:?}, seq={}",
-    snap.action,
-    snap.sequence
+    "Desktop exit intent recorded ({reason}): requested={action:?}, effective={:?}, seq={}, accepted={}",
+    result.snapshot.action,
+    result.snapshot.sequence,
+    result.accepted
   );
+  result
 }
-
 /// Spawns the single persistent desktop exit executor task for the lifetime of
 /// the Tauri app (`GC-C3`).
 ///
@@ -289,128 +310,76 @@ pub(crate) fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri:
   ) {
     api.prevent_exit();
     let action = exit_action_for_code(code);
-    request_exit_action(app, action, "exit-requested");
+    let _ = request_exit_action_with_result(app, action, "exit-requested");
+    CloseRequestManager::on_external_shutdown(app);
   }
 }
 
-/// Claims the close prompt: a second press while a dialog is up is a
-/// duplicate; an unanswered prompt past the grace is lost.
-pub(crate) fn claim_close_prompt(open: &Mutex<Option<Instant>>) -> ClosePromptClaim {
-  match open.lock() {
-    Ok(mut guard) => {
-      if guard
-        .map(|at| at.elapsed() < CLOSE_PROMPT_GRACE)
-        .unwrap_or(false)
-      {
-        ClosePromptClaim::Duplicate
-      } else {
-        *guard = Some(Instant::now());
-        ClosePromptClaim::Granted
-      }
+/// True when the desktop loopback SPA is live and eligible to own the flush
+/// close-request state machine (`P2-6` live-SPA eligibility gate).
+fn is_live_spa_eligible(app: &AppHandle) -> bool {
+  let Some(state) = app.try_state::<ShellState>() else {
+    return false;
+  };
+  main_window(app).is_some()
+    && state.window_revealed.load(Ordering::Acquire)
+    && !state.is_loopback_stopped_or_recovering()
+    && !state.shutdown_intent.is_requested()
+}
+
+/// Handles tray menu `"quit"`: routes through `CloseRequestManager` when the
+/// live desktop SPA is eligible so unsaved edits can flush, otherwise invokes
+/// `quit_app` directly (atomically escalating `StopServer -> Quit`).
+pub(crate) fn handle_tray_quit(app: &AppHandle) {
+  if is_live_spa_eligible(app) {
+    if let Some(state) = app.try_state::<ShellState>() {
+      state
+        .close_request
+        .trigger_native_with_host(app, CloseTriggerSource::TrayQuit);
+      return;
     }
-    Err(_) => ClosePromptClaim::Unavailable,
   }
-}
-
-/// Releases an unanswered prompt so the next close press is not treated as a
-/// duplicate for the rest of the grace period.
-pub(crate) fn release_close_prompt(open: &Mutex<Option<Instant>>) {
-  if let Ok(mut guard) = open.lock() {
-    *guard = None;
-  }
+  quit_app(app);
 }
 
 /// Safety-net handler for `WindowEvent::CloseRequested`, reconciled against
-/// `ShutdownIntent` via [`decide_window_close`] (Pre-C3 Gate #3).
+/// `ShutdownIntent` via [`decide_window_close`] and `CloseRequestManager` (`P2-6`).
 pub(crate) fn handle_window_close_requested(
   app: &AppHandle,
-  win: &WebviewWindow,
+  _win: &WebviewWindow,
   api: &tauri::CloseRequestApi,
 ) {
+  api.prevent_close();
+  if is_live_spa_eligible(app) {
+    if let Some(state) = app.try_state::<ShellState>() {
+      state
+        .close_request
+        .trigger_native_with_host(app, CloseTriggerSource::WindowClose);
+      return;
+    }
+  }
+
   let behavior = cached_close_behavior(app);
-  // Only suppress normal window close when an app exit (`Quit` or `Restart`)
-  // is in progress — never when only `StopServer` has been requested/finished (`M-02`).
+  // Only suppress normal window close when an app exit (`Quit`, `Restart`, or
+  // fatal) is in progress — never when only `StopServer` has been requested (`M-02`).
   let exit_in_progress = app
     .try_state::<ShellState>()
-    .map(|s| {
-      s.shutdown_intent
-        .action()
-        .is_some_and(|a| a.is_exit_action())
-    })
-    .unwrap_or(false);
+    .is_some_and(|s| is_exit_active(&s.shutdown_intent.snapshot()));
 
-  api.prevent_close();
   match decide_window_close(behavior, exit_in_progress) {
     WindowCloseDecision::SuppressPrompt => {
       log::info!("Window close prompt suppressed: application exit already in flight");
     }
     WindowCloseDecision::HideToTray => {
-      save_geometry(app);
-      let _ = win.hide();
-    }
-    WindowCloseDecision::RequestQuit => {
-      quit_app(app);
-    }
-    WindowCloseDecision::PromptUser => {
-      let state = app.try_state::<ShellState>();
-      let ready = state
-        .as_ref()
-        .map(|s| s.close_prompt_signal.is_ready())
-        .unwrap_or(false);
-      let claim = match state.as_ref() {
-        Some(s) => claim_close_prompt(&s.close_prompt_open),
-        None => ClosePromptClaim::Unavailable,
-      };
-      match claim {
-        ClosePromptClaim::Duplicate => {}
-        ClosePromptClaim::Granted if ready && app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() => {}
-        ClosePromptClaim::Granted => {
-          let retry_app = app.clone();
-          let retry_win = win.clone();
-          std::thread::spawn(move || {
-            let ready = retry_app
-              .try_state::<ShellState>()
-              .map(|s| {
-                s.close_prompt_signal
-                  .wait_timeout(CLOSE_PROMPT_READY_TIMEOUT)
-              })
-              .unwrap_or(false);
-            // Recheck whether an app exit started while waiting (`M-02`).
-            let exit_started = retry_app
-              .try_state::<ShellState>()
-              .map(|s| {
-                s.shutdown_intent
-                  .action()
-                  .is_some_and(|a| a.is_exit_action())
-              })
-              .unwrap_or(false);
-            if exit_started {
-              if let Some(state) = retry_app.try_state::<ShellState>() {
-                release_close_prompt(&state.close_prompt_open);
-              }
-              return;
-            }
-            if ready && retry_app.emit(CLOSE_REQUEST_EVENT, ()).is_ok() {
-              log::info!("Close dialog handshake completed on retry");
-              return;
-            }
-            log::warn!("Close dialog handshake failed; hiding to tray");
-            if let Some(state) = retry_app.try_state::<ShellState>() {
-              release_close_prompt(&state.close_prompt_open);
-            }
-            save_geometry(&retry_app);
-            let _ = retry_win.hide();
-          });
-        }
-        ClosePromptClaim::Unavailable => {
-          save_geometry(app);
-          let _ = win.hide();
-        }
+      if let Err(err) = CloseRequestManager::request_hide_main(app, None) {
+        log::warn!("Ineligible-SPA HideToTray failed: {err}");
       }
+    }
+    WindowCloseDecision::RequestQuit | WindowCloseDecision::PromptUser => {
+      quit_app(app);
     }
   }
 }
-
 /// Records fatal quit intent (exit code `1`), claims the idempotent
 /// non-blocking error dialog, and lets the persistent exit executor settle all
 /// owned resources and await dialog dismissal before calling `app.exit(1)`
@@ -427,6 +396,7 @@ pub(crate) fn request_fatal_exit_with_cause(
   let (snap, dialog_tx) = state
     .shutdown_intent
     .request_fatal_quit_with_dialog_cause(cause);
+  CloseRequestManager::on_external_shutdown(app);
   log::error!(
     "Fatal desktop exit requested (seq={}, fatal={}, dialog_claimed={}): {message}",
     snap.sequence,

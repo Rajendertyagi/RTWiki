@@ -118,3 +118,236 @@ export function readAttachmentUrl(payload: unknown): string | null {
   const url = attachment.url
   return typeof url === 'string' && url.length > 0 ? url : null
 }
+
+// ---- Attachment mutation & BlockNote commit correlation tracker (P2-6 D3/D4) ----
+
+export interface BlockNoteUploadToken {
+  readonly tokenId: number
+  readonly editorInstanceId: number
+  readonly blockId: string | null
+  expectedUrl: string | null
+  uploadedAtMs: number | null
+}
+
+export interface BlockNoteLikeBlock {
+  readonly id?: string
+  readonly props?: Record<string, unknown>
+  readonly children?: readonly BlockNoteLikeBlock[]
+}
+
+export interface BlockNoteLikeEditor {
+  readonly document: readonly BlockNoteLikeBlock[]
+  getBlock: (id: string) => BlockNoteLikeBlock | undefined
+}
+
+export type AttachmentWaitResult =
+  | { settled: true }
+  | { settled: false; reason: 'attachment-commit-timeout' | 'attachment-upload-timeout' }
+
+export const BLOCKNOTE_COMMIT_GRACE_MS = 1_000
+
+let nextMutationTokenId = 1
+const genericMutationTokens = new Set<number>()
+const blockNoteUploadTokens = new Map<number, BlockNoteUploadToken>()
+const mutationChangeListeners = new Set<() => void>()
+const markdownUploadProbes = new Set<() => boolean>()
+
+function notifyMutationChange(): void {
+  for (const listener of Array.from(mutationChangeListeners)) listener()
+}
+
+export function beginAttachmentMutation(): number {
+  const id = nextMutationTokenId
+  nextMutationTokenId += 1
+  genericMutationTokens.add(id)
+  return id
+}
+
+export function endAttachmentMutation(tokenId: number): void {
+  if (genericMutationTokens.delete(tokenId)) {
+    notifyMutationChange()
+  }
+}
+
+export function registerBlockNoteUploadToken(
+  editorInstanceId: number,
+  blockId: string | null
+): number {
+  const tokenId = nextMutationTokenId
+  nextMutationTokenId += 1
+  blockNoteUploadTokens.set(tokenId, {
+    tokenId,
+    editorInstanceId,
+    blockId,
+    expectedUrl: null,
+    uploadedAtMs: null
+  })
+  return tokenId
+}
+
+export function markBlockNoteUploadCompleted(
+  tokenId: number,
+  expectedUrl: string,
+  nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now()
+): void {
+  const token = blockNoteUploadTokens.get(tokenId)
+  if (!token) return
+  token.expectedUrl = expectedUrl
+  token.uploadedAtMs = nowMs
+  notifyMutationChange()
+}
+
+export function releaseBlockNoteUploadToken(tokenId: number): void {
+  if (blockNoteUploadTokens.delete(tokenId)) {
+    notifyMutationChange()
+  }
+}
+
+export function releaseBlockNoteEditorTokens(editorInstanceId: number): void {
+  let removed = false
+  for (const [tokenId, token] of blockNoteUploadTokens) {
+    if (token.editorInstanceId === editorInstanceId) {
+      blockNoteUploadTokens.delete(tokenId)
+      removed = true
+    }
+  }
+  if (removed) notifyMutationChange()
+}
+
+function treeContainsBlockUrl(
+  blocks: readonly BlockNoteLikeBlock[] | undefined,
+  expectedUrl: string
+): boolean {
+  if (!blocks) return false
+  for (const block of blocks) {
+    if (block.props && block.props.url === expectedUrl) return true
+    if (block.children && treeContainsBlockUrl(block.children, expectedUrl)) return true
+  }
+  return false
+}
+
+/**
+ * Called in `RichEditorInner`'s `editor.onChange` immediately AFTER synchronous
+ * `notifyEdit(content)`. Releases each pending token for `editorInstanceId`
+ * whose upload has completed (`expectedUrl !== null`) iff the target block now
+ * carries `expectedUrl`, its placeholder was deleted, or (when `blockId === null`)
+ * the document tree contains `expectedUrl`.
+ */
+export function reconcileBlockNoteEditorChange(
+  editorInstanceId: number,
+  editor: BlockNoteLikeEditor
+): void {
+  let changed = false
+  for (const [tokenId, token] of Array.from(blockNoteUploadTokens.entries())) {
+    if (token.editorInstanceId !== editorInstanceId || token.expectedUrl === null) continue
+    if (token.blockId !== null) {
+      const block = editor.getBlock(token.blockId)
+      if (!block || block.props?.url === token.expectedUrl) {
+        blockNoteUploadTokens.delete(tokenId)
+        changed = true
+      }
+    } else if (treeContainsBlockUrl(editor.document, token.expectedUrl)) {
+      blockNoteUploadTokens.delete(tokenId)
+      changed = true
+    }
+  }
+  if (changed) notifyMutationChange()
+}
+
+export function hasPendingAttachmentMutations(): boolean {
+  return genericMutationTokens.size > 0 || blockNoteUploadTokens.size > 0
+}
+
+export function registerMarkdownUploadProbe(probe: () => boolean): () => void {
+  markdownUploadProbes.add(probe)
+  return () => {
+    markdownUploadProbes.delete(probe)
+  }
+}
+
+export function hasPendingMarkdownUploadWidgets(): boolean {
+  for (const probe of markdownUploadProbes) {
+    try {
+      if (probe()) return true
+    } catch {
+      // Ignore torn-down view probe errors.
+    }
+  }
+  return false
+}
+
+/**
+ * Waits for admitted attachment mutations to settle within `remainingMs` (and
+ * within `commitGraceMs` from `uploadedAtMs` for BlockNote tokens awaiting
+ * `onChange` commit).
+ *
+ * CRITICAL: Never evicts an unsettled BlockNote token on timeout — elapsed time
+ * fails the current flush while preserving tracking until confirmed commit,
+ * cancellation/failure, or editor unmount.
+ */
+export async function waitForPendingAttachmentMutations(
+  remainingMs: number,
+  commitGraceMs: number = BLOCKNOTE_COMMIT_GRACE_MS
+): Promise<AttachmentWaitResult> {
+  if (!hasPendingAttachmentMutations()) return { settled: true }
+  const nowFn = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+  const deadline = nowFn() + Math.max(0, remainingMs)
+
+  return await new Promise<AttachmentWaitResult>((resolve) => {
+    let done = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = (result: AttachmentWaitResult): void => {
+      if (done) return
+      done = true
+      mutationChangeListeners.delete(evaluate)
+      if (timer !== null) clearTimeout(timer)
+      resolve(result)
+    }
+
+    const evaluate = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (!hasPendingAttachmentMutations()) {
+        finish({ settled: true })
+        return
+      }
+      const now = nowFn()
+      let earliestCommitDeadline = Number.POSITIVE_INFINITY
+      for (const token of blockNoteUploadTokens.values()) {
+        if (token.expectedUrl !== null && token.uploadedAtMs !== null) {
+          const tokenDeadline = token.uploadedAtMs + commitGraceMs
+          if (now >= tokenDeadline) {
+            finish({ settled: false, reason: 'attachment-commit-timeout' })
+            return
+          }
+          if (tokenDeadline < earliestCommitDeadline) earliestCommitDeadline = tokenDeadline
+        }
+      }
+      if (now >= deadline) {
+        const hasUploadedUncommitted = Array.from(blockNoteUploadTokens.values()).some(
+          (t) => t.expectedUrl !== null
+        )
+        finish({
+          settled: false,
+          reason: hasUploadedUncommitted ? 'attachment-commit-timeout' : 'attachment-upload-timeout'
+        })
+        return
+      }
+      const nextWakeMs = Math.max(1, Math.min(deadline, earliestCommitDeadline) - now)
+      timer = setTimeout(evaluate, nextWakeMs)
+    }
+
+    mutationChangeListeners.add(evaluate)
+    evaluate()
+  })
+}
+
+export function resetAttachmentMutationTrackerForTests(): void {
+  genericMutationTokens.clear()
+  blockNoteUploadTokens.clear()
+  mutationChangeListeners.clear()
+  markdownUploadProbes.clear()
+}

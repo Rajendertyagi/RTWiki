@@ -1,6 +1,6 @@
-use super::lifecycle::quit_app;
+use super::close_request::CloseRequestManager;
+use super::lifecycle::handle_tray_quit;
 use super::state::shell_port;
-use super::window::show_main;
 use crate::shell::browser_mode::open_in_browser;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::AppHandle;
@@ -56,10 +56,14 @@ fn toggle_autostart(app: &AppHandle) {
 
 pub(crate) fn on_menu(app: &AppHandle, event: MenuEvent) {
   match event.id.as_ref() {
-    "open" => show_main(app),
+    "open" => {
+      if let Err(err) = CloseRequestManager::request_show_main(app) {
+        log::warn!("Tray open failed: {err}");
+      }
+    }
     "browser" => open_in_browser(shell_port(app)),
     "autostart" => toggle_autostart(app),
-    "quit" => quit_app(app),
+    "quit" => handle_tray_quit(app),
     _ => {}
   }
 }

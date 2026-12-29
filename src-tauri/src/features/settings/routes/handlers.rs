@@ -204,8 +204,7 @@ pub(crate) async fn put_desktop_settings(
     Ok(written) => {
       // The shell's in-memory close-behaviour cache is updated only after
       // the write succeeded: a native close (Alt+F4, taskbar) then never
-      // reads a stale startup value, even when `get_close_behavior` was
-      // never invoked. A refused write changes nothing.
+      // reads a stale startup value. A refused write changes nothing.
       state.notify_desktop_settings(&written);
       Json(json!({
         "closeBehavior": written.close_behavior,

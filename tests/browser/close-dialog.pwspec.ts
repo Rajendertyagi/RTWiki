@@ -1,22 +1,22 @@
 import { expect, test } from '@playwright/test'
-import { emitTauriEvent, getInvokedTauriCommands, installTauriMock } from './utils/tauri-mock.js'
+import {
+  getInvokedTauriCalls,
+  getInvokedTauriCommands,
+  installTauriMock,
+  triggerMockCloseRequest
+} from './utils/tauri-mock.js'
 
 /**
- * In-app close dialog (Tauri shell only).
- *
- * The Rust shell emits `rtwiki:close-request` when the saved close behavior is
- * "ask". These tests install the shared official `@tauri-apps/api/mocks`
- * bridge with event mocking enabled so the real React dialog can be exercised
- * without a compiled shell. Settings calls go to the real throwaway test server
- * started by Playwright.
+ * In-app close dialog (Tauri shell only, P2-6 authoritative close-request protocol).
  */
 
 test.describe('In-app close dialog', () => {
   test('shows three actions and a remember checkbox on close request', async ({ page }) => {
-    await installTauriMock(page)
+    await installTauriMock(page, { closeBehavior: 'ask' })
     await page.goto('/')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('get_close_request_state')
 
-    await emitTauriEvent(page, 'rtwiki:close-request')
+    await triggerMockCloseRequest(page, { source: 'window-close', effectiveAction: 'ask' })
 
     await expect(page.getByRole('dialog')).toBeVisible()
     await expect(page.getByText('Close RTWiki?')).toBeVisible()
@@ -26,42 +26,49 @@ test.describe('In-app close dialog', () => {
     await expect(page.getByRole('checkbox', { name: 'Remember my choice' })).toBeVisible()
   })
 
-  test('minimize hides the window without saving when remember is unchecked', async ({ page }) => {
-    await installTauriMock(page)
+  test('minimize resolves via resolve_close_request without rememberChoice when unchecked', async ({
+    page
+  }) => {
+    await installTauriMock(page, { closeBehavior: 'ask' })
     await page.goto('/')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('get_close_request_state')
 
-    await emitTauriEvent(page, 'rtwiki:close-request')
+    await triggerMockCloseRequest(page, { source: 'window-close', effectiveAction: 'ask' })
     await page.getByRole('button', { name: 'Minimize to tray' }).click()
 
     await expect.poll(() => getInvokedTauriCommands(page)).toContain('resolve_close_request')
-    const invoked = await getInvokedTauriCommands(page)
-    expect(invoked).toContain('close_dialog_ready')
+    const calls = await getInvokedTauriCalls(page)
+    const resolveCall = calls.find((c) => c.cmd === 'resolve_close_request')
+    expect(resolveCall?.args).toMatchObject({ action: 'minimize', rememberChoice: false })
+    await expect(page.getByRole('dialog')).toBeHidden()
   })
 
-  test('remember saves the chosen behavior through the settings API', async ({ page }) => {
-    await installTauriMock(page)
+  test('remember passes rememberChoice: true to resolve_close_request', async ({ page }) => {
+    await installTauriMock(page, { closeBehavior: 'ask' })
     await page.goto('/')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('get_close_request_state')
 
-    await emitTauriEvent(page, 'rtwiki:close-request')
+    await triggerMockCloseRequest(page, { source: 'window-close', effectiveAction: 'ask' })
     await page.getByRole('checkbox', { name: 'Remember my choice' }).check()
     await page.getByRole('button', { name: 'Minimize to tray' }).click()
 
-    const saved = await page.evaluate(async () => {
-      const res = await fetch('/api/settings/desktop')
-      return (await res.json()) as { closeBehavior: string; rememberCloseChoice: boolean }
-    })
-    expect(saved.closeBehavior).toBe('minimize')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('resolve_close_request')
+    const calls = await getInvokedTauriCalls(page)
+    const resolveCall = calls.find((c) => c.cmd === 'resolve_close_request')
+    expect(resolveCall?.args).toMatchObject({ action: 'minimize', rememberChoice: true })
   })
 
-  test('cancel dismisses the dialog without acting on the window', async ({ page }) => {
-    await installTauriMock(page)
+  test('cancel dismisses the dialog via resolve_close_request(cancel)', async ({ page }) => {
+    await installTauriMock(page, { closeBehavior: 'ask' })
     await page.goto('/')
+    await expect.poll(() => getInvokedTauriCommands(page)).toContain('get_close_request_state')
 
-    await emitTauriEvent(page, 'rtwiki:close-request')
+    await triggerMockCloseRequest(page, { source: 'window-close', effectiveAction: 'ask' })
     await page.getByRole('button', { name: 'Cancel' }).click()
 
     await expect(page.getByRole('dialog')).toBeHidden()
-    const invoked = await getInvokedTauriCommands(page)
-    expect(invoked).toContain('resolve_close_request')
+    const calls = await getInvokedTauriCalls(page)
+    const cancelCall = calls.find((c) => c.cmd === 'resolve_close_request')
+    expect(cancelCall?.args).toMatchObject({ action: 'cancel' })
   })
 })

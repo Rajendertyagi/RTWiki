@@ -31,6 +31,7 @@ import {
   placeholder
 } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
+import { registerCompositionProbe } from '../../services/close-quiesce.js'
 import { domCompletionSource } from '../code/dom-completion.js'
 import { EDITOR_LANGUAGES, loadEditorLanguage } from '../code/editor-language-loader.js'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
@@ -187,6 +188,8 @@ export interface UseCodeMirrorResult {
  * undo/redo and search all dispatch through this same view, so they can
  * never reset or bypass the draft contract.
  */
+let nextCodeMirrorProbeId = 1
+
 export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResult {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -286,7 +289,12 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       })
     })
     viewRef.current = view
+    const unregisterProbe = registerCompositionProbe(
+      `cm-${nextCodeMirrorProbeId++}`,
+      () => view.composing || view.compositionStarted
+    )
     return () => {
+      unregisterProbe()
       view.destroy()
       viewRef.current = null
     }

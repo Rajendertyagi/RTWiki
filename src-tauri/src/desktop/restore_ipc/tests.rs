@@ -1,8 +1,8 @@
 use super::RestoreReadiness;
 use crate::core::config::RuntimePaths;
+use crate::desktop::close_request::CloseRequestManager;
 use crate::desktop::state::{
-  BackendEntry, BackendSlot, ClosePromptSignal, ShellState, StartupRecoveryKind,
-  StartupRecoveryPayload,
+  BackendEntry, BackendSlot, ShellState, StartupRecoveryKind, StartupRecoveryPayload,
 };
 use crate::geom::GeometrySaver;
 use crate::shell::lifecycle::StartupRecoveryGate;
@@ -17,8 +17,7 @@ fn shell_state() -> ShellState {
     port_override: None,
     shutdown_intent: Arc::new(crate::core::shutdown_intent::ShutdownIntent::new()),
     geometry: Arc::new(GeometrySaver::new()),
-    close_prompt_signal: ClosePromptSignal::new(),
-    close_prompt_open: Mutex::new(None),
+    close_request: Arc::new(CloseRequestManager::new()),
     window_revealed: AtomicBool::new(false),
     close_behavior: Arc::new(Mutex::new(crate::desktop::settings::CloseBehavior::Ask)),
     startup_recovery: Arc::new(StartupRecoveryGate::new()),

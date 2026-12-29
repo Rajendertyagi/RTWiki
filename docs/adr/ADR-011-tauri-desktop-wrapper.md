@@ -178,15 +178,15 @@ changes apply immediately with no restart:
 - `ask` (default) emits `rtwiki:close-request` to the frontend, which shows an
   in-app dialog with three actions — Minimize to tray, Exit RTWiki, Cancel —
   and a "Remember my choice" checkbox. Checking it persists the chosen
-  behavior through the settings API, so the shell acts directly next time.
-  The dialog calls `close_dialog_ready` immediately on mount — before and
-  independently of the `listen()` promise — so the shell knows a listener exists
-  before it emits; it re-arms after the listener registers. The shell retries the
-  emit for up to 1.5s when the handshake is not yet complete, and logs the
-  fallback instead of failing silently. A prompt flag with a 10s grace ignores
-  duplicate presses and expires a lost prompt. If no listener is ready or
-  delivery fails, the shell hides to tray — the safe default that discards
-  nothing. Quit stays on the tray menu in every mode.
+  behavior through `resolve_close_request` (`rememberChoice: true`), so the
+  shell acts directly next time. Close triggers (`WindowClose`, tray `Quit`,
+  and in-app `StopServer`) are coordinated by `CloseRequestManager` via a
+  3-command IPC surface (`get_close_request_state`, `begin_close_request`,
+  `resolve_close_request`) plus `rtwiki:close-request` push events, ensuring
+  editors quiesce and flush before minimizing, stopping, or quitting. If the
+  WebView does not respond to a repeated close press, a non-blocking native
+  dialog offers Wait or Quit without saving. Quit stays on the tray menu in
+  every mode.
 - `rememberCloseChoice` (default `false`) pre-checks that box in the dialog;
   it is exposed as a checkbox in Settings → Desktop app.
 - The settings are meaningless in a browser, so the controls are disabled there.

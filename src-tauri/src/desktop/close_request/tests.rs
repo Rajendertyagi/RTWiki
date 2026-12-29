@@ -1,0 +1,607 @@
+use super::types::ResolveCloseStatus;
+use super::*;
+use crate::core::shutdown_intent::{
+  LifecycleCause, ShutdownAction, ShutdownIntent, ShutdownRequestResult,
+};
+use crate::desktop::settings::CloseBehavior;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+#[derive(Clone)]
+struct MockHost {
+  intent: Arc<ShutdownIntent>,
+  behavior: Arc<Mutex<CloseBehavior>>,
+  owned_running: Arc<AtomicBool>,
+  emit_ok: Arc<AtomicBool>,
+  emit_count: Arc<AtomicUsize>,
+  show_count: Arc<AtomicUsize>,
+  hide_count: Arc<AtomicUsize>,
+  window_revealed: Arc<AtomicBool>,
+  show_result: Arc<Mutex<Result<(), String>>>,
+  hide_result: Arc<Mutex<Result<(), String>>>,
+  hide_panic: Arc<AtomicBool>,
+  persist_result: Arc<Mutex<Result<(), String>>>,
+  persisted_behaviors: Arc<Mutex<Vec<CloseBehavior>>>,
+  persist_gate: Arc<Mutex<Option<(Arc<Notify>, Arc<Notify>)>>>,
+
+  on_hide_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+  on_stop_server_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+  unresponsive_dialogs: Arc<Mutex<Vec<(u64, Box<dyn FnOnce(bool) + Send + 'static>)>>>,
+}
+
+impl MockHost {
+  fn new(behavior: CloseBehavior) -> Self {
+    Self {
+      intent: Arc::new(ShutdownIntent::new()),
+      behavior: Arc::new(Mutex::new(behavior)),
+      owned_running: Arc::new(AtomicBool::new(true)),
+      emit_ok: Arc::new(AtomicBool::new(true)),
+      emit_count: Arc::new(AtomicUsize::new(0)),
+      show_count: Arc::new(AtomicUsize::new(0)),
+      hide_count: Arc::new(AtomicUsize::new(0)),
+      window_revealed: Arc::new(AtomicBool::new(false)),
+      show_result: Arc::new(Mutex::new(Ok(()))),
+      hide_result: Arc::new(Mutex::new(Ok(()))),
+      hide_panic: Arc::new(AtomicBool::new(false)),
+      persist_result: Arc::new(Mutex::new(Ok(()))),
+      persisted_behaviors: Arc::new(Mutex::new(Vec::new())),
+      persist_gate: Arc::new(Mutex::new(None)),
+
+      on_hide_hook: Arc::new(Mutex::new(None)),
+      on_stop_server_hook: Arc::new(Mutex::new(None)),
+      unresponsive_dialogs: Arc::new(Mutex::new(Vec::new())),
+    }
+  }
+}
+
+impl CloseHost for MockHost {
+  fn shutdown_snapshot(&self) -> ShutdownIntentSnapshot {
+    self.intent.snapshot()
+  }
+
+  fn close_behavior(&self) -> CloseBehavior {
+    *self.behavior.lock().unwrap()
+  }
+
+  fn is_owned_running_backend(&self) -> bool {
+    self.owned_running.load(Ordering::Acquire)
+  }
+
+  fn emit_close_request(&self) -> bool {
+    self.emit_count.fetch_add(1, Ordering::AcqRel);
+    self.emit_ok.load(Ordering::Acquire)
+  }
+
+  fn show_main(&self) -> Result<(), String> {
+    self.show_count.fetch_add(1, Ordering::AcqRel);
+    self.show_result.lock().unwrap().clone()
+  }
+
+  fn hide_main(&self) -> Result<(), String> {
+    if self.hide_panic.load(Ordering::Acquire) {
+      panic!("simulated hide_main panic");
+    }
+    if let Some(hook) = self.on_hide_hook.lock().unwrap().clone() {
+      hook();
+    }
+    self.hide_count.fetch_add(1, Ordering::AcqRel);
+    self.hide_result.lock().unwrap().clone()
+  }
+
+  fn mark_window_revealed(&self) {
+    self.window_revealed.store(true, Ordering::Release);
+  }
+
+  fn quit_with_result(&self) -> ShutdownRequestResult {
+    self
+      .intent
+      .request_with_cause_result(ShutdownAction::Quit, LifecycleCause::Exit)
+  }
+
+  fn stop_server_with_result(&self) -> ShutdownRequestResult {
+    let res = self
+      .intent
+      .request_with_cause_result(ShutdownAction::StopServer, LifecycleCause::UserStop);
+    if let Some(hook) = self.on_stop_server_hook.lock().unwrap().clone() {
+      hook();
+    }
+    res
+  }
+
+  fn persist_close_behavior(
+    &self,
+    behavior: CloseBehavior,
+  ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+    let host = self.clone();
+    Box::pin(async move {
+      let gate = host.persist_gate.lock().unwrap().clone();
+      if let Some((entered, release)) = gate {
+        entered.notify_one();
+        release.notified().await;
+      }
+      let res = host.persist_result.lock().unwrap().clone();
+      if res.is_ok() {
+        host.persisted_behaviors.lock().unwrap().push(behavior);
+        *host.behavior.lock().unwrap() = behavior;
+      }
+      res
+    })
+  }
+
+  fn show_unresponsive_dialog(
+    &self,
+    request_id: u64,
+    on_result: Box<dyn FnOnce(bool) + Send + 'static>,
+  ) {
+    self
+      .unresponsive_dialogs
+      .lock()
+      .unwrap()
+      .push((request_id, on_result));
+  }
+}
+
+#[test]
+fn single_source_projection_and_monotonic_activity_stamp() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+
+  let s1 = mgr.get_state_with_host(&host);
+  let t1 = mgr.last_frontend_activity_ms();
+  assert!(s1.pending.is_none());
+  assert!(!s1.resolving);
+  assert_eq!(s1.shutdown_action, None);
+  assert_eq!(s1.shutdown_sequence, 0);
+
+  host.intent.request(ShutdownAction::StopServer);
+  let s2 = mgr.get_state_with_host(&host);
+  let t2 = mgr.last_frontend_activity_ms();
+  assert!(t2 >= t1);
+  assert_eq!(s2.snapshot_version, s1.snapshot_version);
+  assert_eq!(s2.shutdown_action, Some(ShutdownAction::StopServer));
+  assert_eq!(s2.shutdown_sequence, 1);
+}
+
+#[tokio::test]
+async fn shutdown_escalation_stop_server_to_quit_and_show_during_stop_server() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Quit);
+
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p = mgr.get_state_with_host(&host).pending.unwrap();
+  assert_eq!(p.effective_action, CloseEffectiveAction::Quit);
+
+  // StopServer becomes active before Quit resolves: Quit MUST still escalate.
+  host.intent.request(ShutdownAction::StopServer);
+  let out = mgr
+    .resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Quit,
+      None,
+    )
+    .await
+    .unwrap();
+  assert_eq!(out.status, ResolveCloseStatus::Accepted);
+  assert_eq!(out.snapshot.shutdown_action, Some(ShutdownAction::Quit));
+  assert_eq!(
+    out.snapshot.last_resolution.unwrap().status,
+    CloseResolutionStatus::Accepted
+  );
+
+  // StopServer -> Restart preserved; tray open still reveals during StopServer.
+  let mgr2 = Arc::new(CloseRequestManager::new());
+  let host2 = MockHost::new(CloseBehavior::Ask);
+  host2.intent.request(ShutdownAction::StopServer);
+  let show_outcome = mgr2.request_show_main_with_host(&host2).unwrap();
+  assert_eq!(show_outcome, WindowOpOutcome::Completed);
+  assert!(host2.window_revealed.load(Ordering::Acquire));
+  host2.intent.request(ShutdownAction::Restart);
+  assert_eq!(host2.intent.action(), Some(ShutdownAction::Restart));
+}
+
+#[tokio::test]
+async fn post_stop_server_followup_quit_and_ask_escalate_natively() {
+  for behavior in [CloseBehavior::Quit, CloseBehavior::Ask] {
+    let mgr = Arc::new(CloseRequestManager::new());
+    let host = MockHost::new(behavior);
+    let snap = mgr.begin_stop_server_with_host(&host).unwrap();
+    let p = snap.pending.unwrap();
+
+    // Inject WindowClose during Phase 2c of StopServer.
+    let mgr_hook = Arc::clone(&mgr);
+    let host_hook = host.clone();
+    *host.on_stop_server_hook.lock().unwrap() = Some(Arc::new(move || {
+      mgr_hook.trigger_native_with_host(&host_hook, CloseTriggerSource::WindowClose);
+    }));
+
+    let out = mgr
+      .resolve_with_host(
+        host.clone(),
+        p.request_id,
+        p.revision,
+        CloseResolveAction::StopServer,
+        None,
+      )
+      .await
+      .unwrap();
+    assert_eq!(out.status, ResolveCloseStatus::Accepted);
+    assert!(out.snapshot.pending.is_none());
+    assert_eq!(out.snapshot.shutdown_action, Some(ShutdownAction::Quit));
+  }
+}
+
+#[tokio::test]
+async fn deferred_minimize_followup_records_outcome_only_after_hide_main() {
+  // 1) Successful deferred hide_main -> Accepted only after execution.
+  {
+    let mgr = Arc::new(CloseRequestManager::new());
+    let host = MockHost::new(CloseBehavior::Minimize);
+    let snap = mgr.begin_stop_server_with_host(&host).unwrap();
+    let p = snap.pending.unwrap();
+
+    let saw_not_accepted_before_hide = Arc::new(AtomicBool::new(false));
+    let mgr_stop = Arc::clone(&mgr);
+    let host_stop = host.clone();
+    *host.on_stop_server_hook.lock().unwrap() = Some(Arc::new(move || {
+      mgr_stop.trigger_native_with_host(&host_stop, CloseTriggerSource::WindowClose);
+    }));
+    let mgr_hide = Arc::clone(&mgr);
+    let host_hide = host.clone();
+    let flag = Arc::clone(&saw_not_accepted_before_hide);
+    *host.on_hide_hook.lock().unwrap() = Some(Arc::new(move || {
+      let lr = mgr_hide.snapshot_with_shutdown(host_hide.shutdown_snapshot()).last_resolution;
+      // Before hide_main returns, lastResolution must still be StopServer (not Minimize Accepted).
+      if lr.is_some_and(|r| r.action == CloseResolveAction::StopServer) {
+        flag.store(true, Ordering::Release);
+      }
+    }));
+
+    let out = mgr
+      .resolve_with_host(
+        host.clone(),
+        p.request_id,
+        p.revision,
+        CloseResolveAction::StopServer,
+        None,
+      )
+      .await
+      .unwrap();
+    assert!(saw_not_accepted_before_hide.load(Ordering::Acquire));
+    assert_eq!(host.hide_count.load(Ordering::Acquire), 1);
+    assert!(out.snapshot.pending.is_none());
+    let lr = out.snapshot.last_resolution.unwrap();
+    assert_eq!(lr.action, CloseResolveAction::Minimize);
+    assert_eq!(lr.status, CloseResolutionStatus::Accepted);
+  }
+
+  // 2) Failed deferred hide_main -> Failed (never Accepted).
+  {
+    let mgr = Arc::new(CloseRequestManager::new());
+    let host = MockHost::new(CloseBehavior::Minimize);
+    *host.hide_result.lock().unwrap() = Err("hide failed".to_string());
+    let snap = mgr.begin_stop_server_with_host(&host).unwrap();
+    let p = snap.pending.unwrap();
+
+    let mgr_stop = Arc::clone(&mgr);
+    let host_stop = host.clone();
+    *host.on_stop_server_hook.lock().unwrap() = Some(Arc::new(move || {
+      mgr_stop.trigger_native_with_host(&host_stop, CloseTriggerSource::WindowClose);
+    }));
+
+    let out = mgr
+      .resolve_with_host(
+        host.clone(),
+        p.request_id,
+        p.revision,
+        CloseResolveAction::StopServer,
+        None,
+      )
+      .await
+      .unwrap();
+    assert!(out.snapshot.pending.is_none());
+    let lr = out.snapshot.last_resolution.unwrap();
+    assert_eq!(lr.action, CloseResolveAction::Minimize);
+    assert_eq!(lr.status, CloseResolutionStatus::Failed);
+  }
+
+  // 3) Deferred Minimize overridden by request_show_main -> Superseded.
+  {
+    let mgr = Arc::new(CloseRequestManager::new());
+    let host = MockHost::new(CloseBehavior::Minimize);
+    let snap = mgr.begin_stop_server_with_host(&host).unwrap();
+    let p = snap.pending.unwrap();
+
+    let mgr_stop = Arc::clone(&mgr);
+    let host_stop = host.clone();
+    *host.on_stop_server_hook.lock().unwrap() = Some(Arc::new(move || {
+      mgr_stop.trigger_native_with_host(&host_stop, CloseTriggerSource::WindowClose);
+      let outcome = mgr_stop.request_show_main_with_host(&host_stop).unwrap();
+      assert_eq!(outcome, WindowOpOutcome::Queued);
+    }));
+
+    let out = mgr
+      .resolve_with_host(
+        host.clone(),
+        p.request_id,
+        p.revision,
+        CloseResolveAction::StopServer,
+        None,
+      )
+      .await
+      .unwrap();
+    assert_eq!(host.hide_count.load(Ordering::Acquire), 0);
+    assert_eq!(host.show_count.load(Ordering::Acquire), 1);
+    let lr = out.snapshot.last_resolution.unwrap();
+    assert_eq!(lr.action, CloseResolveAction::Minimize);
+    assert_eq!(lr.status, CloseResolutionStatus::Superseded);
+  }
+}
+
+#[tokio::test]
+async fn d2_late_unclaimed_resolve_rejected_after_cancel_and_busy_during_phase2() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p = mgr.get_state_with_host(&host).pending.unwrap();
+
+  let cancel = mgr
+    .resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Cancel,
+      None,
+    )
+    .await
+    .unwrap();
+  assert_eq!(cancel.status, ResolveCloseStatus::Accepted);
+  assert!(cancel.snapshot.pending.is_none());
+
+  let late = mgr
+    .resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Quit,
+      None,
+    )
+    .await
+    .unwrap();
+  assert_eq!(late.status, ResolveCloseStatus::Ignored);
+  assert_eq!(host.intent.action(), None);
+
+  // Cancel while another resolve is in Phase 2a returns Busy.
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p2 = mgr.get_state_with_host(&host).pending.unwrap();
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  *host.persist_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+
+  let rx = mgr
+    .start_resolve_with_host(
+      host.clone(),
+      p2.request_id,
+      p2.revision,
+      CloseResolveAction::Minimize,
+      Some(true),
+    )
+    .unwrap();
+  entered.notified().await;
+
+  let busy = mgr
+    .resolve_with_host(
+      host.clone(),
+      p2.request_id,
+      p2.revision,
+      CloseResolveAction::Cancel,
+      None,
+    )
+    .await
+    .unwrap();
+  assert_eq!(busy.status, ResolveCloseStatus::Busy);
+  release.notify_one();
+  let done = rx.await.unwrap().unwrap();
+  assert_eq!(done.status, ResolveCloseStatus::Accepted);
+}
+
+#[test]
+fn d5_external_shutdown_emits_and_clears_pending_without_clearing_resolving() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+  host.owned_running.store(false, Ordering::Release); // Borrowed mode
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let emits_before = host.emit_count.load(Ordering::Acquire);
+
+  host.intent.request(ShutdownAction::Quit);
+  mgr.on_external_shutdown_with_host(&host);
+
+  let snap = mgr.get_state_with_host(&host);
+  assert!(snap.pending.is_none());
+  assert_eq!(snap.shutdown_action, Some(ShutdownAction::Quit));
+  assert!(host.emit_count.load(Ordering::Acquire) > emits_before);
+}
+
+#[tokio::test]
+async fn d6_e1_window_op_outcomes_reveal_latch_and_hide_failure_recovery() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+
+  // Failed show_main must not latch window_revealed; retry succeeds.
+  *host.show_result.lock().unwrap() = Err("not ready".to_string());
+  assert!(mgr.request_show_main_with_host(&host).is_err());
+  assert!(!host.window_revealed.load(Ordering::Acquire));
+  *host.show_result.lock().unwrap() = Ok(());
+  assert_eq!(
+    mgr.request_show_main_with_host(&host).unwrap(),
+    WindowOpOutcome::Completed
+  );
+  assert!(host.window_revealed.load(Ordering::Acquire));
+
+  // While resolving == true, request_show_main returns Queued without latching immediately.
+
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p = mgr.get_state_with_host(&host).pending.unwrap();
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  *host.persist_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+  let rx = mgr
+    .start_resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Minimize,
+      Some(true),
+    )
+    .unwrap();
+  entered.notified().await;
+
+  host.window_revealed.store(false, Ordering::Release);
+  let queued = mgr.request_show_main_with_host(&host).unwrap();
+  assert_eq!(queued, WindowOpOutcome::Queued);
+  assert!(!host.window_revealed.load(Ordering::Acquire));
+  release.notify_one();
+  let _ = rx.await.unwrap().unwrap();
+  assert!(host.window_revealed.load(Ordering::Acquire));
+
+  // Failed hide_main in Phase 2c restores pending with revision + 1 and returns Err.
+  *host.persist_gate.lock().unwrap() = None;
+  *host.hide_result.lock().unwrap() = Err("os hide error".to_string());
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p2 = mgr.get_state_with_host(&host).pending.unwrap();
+  let err = mgr
+    .resolve_with_host(
+      host.clone(),
+      p2.request_id,
+      p2.revision,
+      CloseResolveAction::Minimize,
+      None,
+    )
+    .await
+    .unwrap_err();
+  assert!(err.contains("os hide error"));
+  let after = mgr.get_state_with_host(&host);
+  assert_eq!(after.last_resolution.unwrap().status, CloseResolutionStatus::Failed);
+  let restored = after.pending.unwrap();
+  assert_eq!(restored.request_id, p2.request_id);
+  assert_eq!(restored.revision, p2.revision + 1);
+}
+
+#[tokio::test]
+async fn remember_choice_scope_borrowed_guard_and_phase2a_stale_upgrade() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+
+  // Borrowed server rejects StopServer and rememberChoice.
+  host.owned_running.store(false, Ordering::Release);
+  assert!(mgr.begin_stop_server_with_host(&host).is_err());
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let p = mgr.get_state_with_host(&host).pending.unwrap();
+  let err = mgr
+    .resolve_with_host(
+      host.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Minimize,
+      Some(true),
+    )
+    .await
+    .unwrap_err();
+  assert!(err.contains("server started elsewhere"));
+
+  // TrayQuit + rememberChoice is rejected by scope guard.
+  host.owned_running.store(true, Ordering::Release);
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::TrayQuit);
+  let p_tray = mgr.get_state_with_host(&host).pending.unwrap();
+  assert!(mgr
+    .resolve_with_host(
+      host.clone(),
+      p_tray.request_id,
+      p_tray.revision,
+      CloseResolveAction::Quit,
+      Some(true),
+    )
+    .await
+    .is_err());
+
+  // Higher-priority trigger during Phase 2a yields Stale while preference stays persisted.
+  let mgr2 = Arc::new(CloseRequestManager::new());
+  let host2 = MockHost::new(CloseBehavior::Ask);
+  mgr2.trigger_native_with_host(&host2, CloseTriggerSource::WindowClose);
+  let p2 = mgr2.get_state_with_host(&host2).pending.unwrap();
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  *host2.persist_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
+  let rx = mgr2
+    .start_resolve_with_host(
+      host2.clone(),
+      p2.request_id,
+      p2.revision,
+      CloseResolveAction::Minimize,
+      Some(true),
+    )
+    .unwrap();
+  entered.notified().await;
+  mgr2.trigger_native_with_host(&host2, CloseTriggerSource::TrayQuit);
+  release.notify_one();
+  let out = rx.await.unwrap().unwrap();
+  assert_eq!(out.status, ResolveCloseStatus::Stale);
+  assert_eq!(
+    *host2.persisted_behaviors.lock().unwrap(),
+    vec![CloseBehavior::Minimize]
+  );
+  assert_eq!(
+    out.snapshot.pending.unwrap().effective_action,
+    CloseEffectiveAction::Quit
+  );
+}
+
+#[tokio::test]
+async fn unresponsive_dialog_wait_and_quit_and_panic_unwind_recovery() {
+  let mgr = Arc::new(CloseRequestManager::new());
+  let host = MockHost::new(CloseBehavior::Ask);
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  mgr.set_pending_since_for_test(Some(Instant::now() - Duration::from_secs(5)));
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+
+  let (req_id, cb) = host.unresponsive_dialogs.lock().unwrap().pop().unwrap();
+  // Wait refreshes pending_since and re-emits.
+  cb(false);
+  assert!(mgr.get_state_with_host(&host).pending.is_some());
+
+  // Trigger again after threshold and choose Quit without saving (escalates over StopServer).
+  host.intent.request(ShutdownAction::StopServer);
+  mgr.set_pending_since_for_test(Some(Instant::now() - Duration::from_secs(5)));
+  mgr.trigger_native_with_host(&host, CloseTriggerSource::WindowClose);
+  let (req_id2, cb2) = host.unresponsive_dialogs.lock().unwrap().pop().unwrap();
+  assert_eq!(req_id2, req_id);
+  cb2(true);
+  assert_eq!(host.intent.action(), Some(ShutdownAction::Quit));
+  assert!(mgr.get_state_with_host(&host).pending.is_none());
+
+  // Panic inside Phase 2c unwinds ExecutorOwnershipGuard and releases resolving + restores pending.
+  let mgr2 = Arc::new(CloseRequestManager::new());
+  let host2 = MockHost::new(CloseBehavior::Minimize);
+  host2.hide_panic.store(true, Ordering::Release);
+  mgr2.trigger_native_with_host(&host2, CloseTriggerSource::WindowClose);
+  let p = mgr2.get_state_with_host(&host2).pending.unwrap();
+  let res = mgr2
+    .resolve_with_host(
+      host2.clone(),
+      p.request_id,
+      p.revision,
+      CloseResolveAction::Minimize,
+      None,
+    )
+    .await;
+  assert!(res.is_err());
+  let after = mgr2.get_state_with_host(&host2);
+  assert!(!after.resolving);
+  assert_eq!(after.last_resolution.unwrap().status, CloseResolutionStatus::Failed);
+  assert_eq!(after.pending.unwrap().revision, p.revision + 1);
+}

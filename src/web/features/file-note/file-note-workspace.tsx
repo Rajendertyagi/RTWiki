@@ -38,6 +38,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
+import { type FileNoteSurfaceSettlement, isCloseQuiesced } from '../../services/close-quiesce.js'
 import { convertPage, PageVersionConflictError } from '../../services/pages-api.js'
 import type { PendingFileNotePayload } from '../../services/pages-conflict.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -83,6 +84,7 @@ export interface FileNoteWorkspaceProps {
     pendingConvertTarget?: string
   ) => void
   onFlushRef?: (fn: (() => Promise<boolean | 'cancelled'>) | null) => void
+  onSettlementRef?: (fn: (() => FileNoteSurfaceSettlement) | null) => void
   onSaveStateChange?: (state: {
     isDirty: boolean
     saveState: StatusSaveState
@@ -126,6 +128,7 @@ export default function FileNoteWorkspace({
   onPageReplaced,
   onReportConflict,
   onFlushRef,
+  onSettlementRef,
   onSaveStateChange,
   onFileNoteStatusChange,
   onToolbarReady
@@ -548,8 +551,12 @@ export default function FileNoteWorkspace({
 
   useEffect(() => {
     onFlushRef?.(flush)
-    return () => onFlushRef?.(null)
-  }, [flush, onFlushRef])
+    onSettlementRef?.(() => ({
+      kind: 'file', pageId, dirty: dirtyRef.current, saving: savingRef.current,
+      converting: convertingRef.current, hasPendingRetry: pendingRetryRef.current !== null
+    }))
+    return () => { onFlushRef?.(null); onSettlementRef?.(null) }
+  }, [flush, onFlushRef, onSettlementRef, pageId])
 
   // Resolve any pending flush prompt as cancel on unmount.
   useEffect(() => {
@@ -579,7 +586,7 @@ export default function FileNoteWorkspace({
       detectedFormat: string,
       expectedVersionOverride?: number
     ): Promise<void> => {
-      if (savingRef.current || readOnly) return
+      if (savingRef.current || readOnly || isCloseQuiesced()) return
       savingRef.current = true
       const wasDirty = dirtyRef.current
       const expectedVersion = expectedVersionOverride ?? currentVersionRef.current
@@ -588,13 +595,7 @@ export default function FileNoteWorkspace({
       setActionError(null)
       onSaveStateChange?.({ isDirty: true, saveState: 'saving' })
       try {
-        const result = await replaceFileNoteRevision(
-          file,
-          pageId,
-          expectedVersion,
-          displayName,
-          detectedFormat
-        )
+        const result = await replaceFileNoteRevision(file, pageId, expectedVersion, displayName, detectedFormat)
         currentVersionRef.current = result.page.version
         onPageReplaced?.(result.page)
         saveFailedRef.current = false
@@ -609,14 +610,7 @@ export default function FileNoteWorkspace({
         savingRef.current = false
       }
     },
-    [
-      pageId,
-      readOnly,
-      onPageReplaced,
-      onSaveStateChange,
-      handleRevisionFailure,
-      setPendingRetryPayload
-    ]
+    [pageId, readOnly, onPageReplaced, onSaveStateChange, handleRevisionFailure, setPendingRetryPayload]
   )
 
   const handleFileChosen = useCallback(
@@ -630,12 +624,7 @@ export default function FileNoteWorkspace({
   const retryPendingUpload = useCallback(async (): Promise<void> => {
     const pending = pendingRetryRef.current
     if (!pending) return
-    await uploadFileRevision(
-      pending.file,
-      pending.displayName,
-      pending.detectedFormat,
-      pending.expectedVersion
-    )
+    await uploadFileRevision(pending.file, pending.displayName, pending.detectedFormat, pending.expectedVersion)
   }, [uploadFileRevision])
 
   const quickCreateBlank = useCallback(
@@ -653,7 +642,7 @@ export default function FileNoteWorkspace({
   }, [])
 
   const handleConvertToHtml = useCallback(async (): Promise<void> => {
-    if (convertingRef.current || savingRef.current || readOnly) return
+    if (convertingRef.current || savingRef.current || readOnly || isCloseQuiesced()) return
     const versionBefore = currentVersionRef.current
     if (dirtyRef.current || editingRef.current) {
       const ok = await flush()

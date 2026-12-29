@@ -1,6 +1,7 @@
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { isCloseQuiesced } from '../../services/close-quiesce.js'
 import { PageVersionConflictError } from '../../services/pages-api.js'
 import {
   bumpEditorGeneration,
@@ -101,7 +102,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
   // version arrives (e.g. from QuickEdit or background refresh). Dirty or
   // conflicted editors are never touched here.
   useEffect(() => {
-    if (conflict !== null || resolving) return
+    if (conflict !== null || resolving || isCloseQuiesced()) return
     if (page.version <= baseVersionRef.current) return
     const handle = autosaveHandleRef.current
     if (!handle) return
@@ -398,6 +399,7 @@ export function useWorkspaceConflict(options: UseWorkspaceConflictOptions) {
     resolveError,
     reloadEpoch,
     registerAutosaveHandle,
+    getAutosaveHandle: () => autosaveHandleRef.current,
     notifyLocalEdit,
     saveContent,
     rename,

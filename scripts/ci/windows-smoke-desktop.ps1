@@ -290,30 +290,25 @@ try {
   Write-Host 'ROOT OK: GET / serves the SPA'
 
   # A2 proof: with closeBehavior="ask", clicking X must show the in-app close
-  # dialog. The Rust shell only emits rtwiki:close-request when the frontend's
-  # close_dialog_ready handshake has armed it; this asserts the real dialog is
-  # visible through Windows UI Automation, then cancels it so the shell lives on.
+  # dialog. Wait for the frontend's app_ready log before sending WM_CLOSE so the
+  # assertion tests the P2-6 close dialog rather than cold mount timing.
   $askBody = '{"closeBehavior":"ask","rememberCloseChoice":false}'
   Invoke-WebRequest "$Base/api/settings/desktop" -Method PUT -Body $askBody `
     -Headers @{ 'Content-Type' = 'application/json' } -UseBasicParsing | Out-Null
 
-  # The frontend arms the handshake on mount. On a loaded CI runner that mount
-  # can outlast the shell's 1.5s retry window, after which the shell hides to
-  # tray and no dialog ever appears. Wait for the explicit readiness log before
-  # clicking X so the assertion tests the dialog, not mount timing.
   $shellLog = Join-Path $appDir 'logs/rtwiki-shell.log'
   $readyDeadline = (Get-Date).AddSeconds(30)
-  $handshakeArmed = $false
+  $spaReady = $false
   while ((Get-Date) -lt $readyDeadline) {
     if ((Test-Path $shellLog -PathType Leaf) -and
-        (Select-String -Path $shellLog -SimpleMatch 'close_dialog_ready invoked' -Quiet)) {
-      $handshakeArmed = $true
+        (Select-String -Path $shellLog -SimpleMatch 'app_ready invoked' -Quiet)) {
+      $spaReady = $true
       break
     }
     Start-Sleep -Milliseconds 250
   }
-  if (-not $handshakeArmed) { throw 'A2: frontend close_dialog_ready handshake never armed' }
-  Write-Host 'A2 HANDSHAKE OK: frontend armed the close dialog listener'
+  if (-not $spaReady) { throw 'A2: frontend app_ready never logged' }
+  Write-Host 'A2 READY OK: frontend mounted and armed close-request reconciliation'
 
   $p.Refresh()
   if (-not $p.CloseMainWindow()) { throw 'A2: could not send WM_CLOSE to the shell' }

@@ -5,6 +5,11 @@ import { IconArrowLeft, IconArrowsMaximize } from '@tabler/icons-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
+import {
+  isCloseQuiesced,
+  registerQuiesceContainer,
+  type SurfaceSettlementSnapshot
+} from '../../services/close-quiesce.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
 import { PageWorkspace } from '../pages/page-workspace.js'
 import classes from './quick-edit-dialog.module.css'
@@ -38,6 +43,7 @@ export interface QuickEditHandle {
   flush: () => Promise<boolean>
   isDirty: () => boolean
   getActivePageId: () => string | null
+  getSettlementSnapshot: () => SurfaceSettlementSnapshot | null
 }
 
 export interface QuickEditDialogProps {
@@ -94,6 +100,7 @@ export function QuickEditDialog({
   const [maximizeError, setMaximizeError] = useState<string | null>(null)
   const [adoptedSnapshot, setAdoptedSnapshot] = useState<Page | null>(null)
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+  const settlementRef = useRef<(() => SurfaceSettlementSnapshot | null) | null>(null)
   const isDirtyRef = useRef(false)
   const lastSnapshotRef = useRef<Page | null>(null)
   const opBusyRef = useRef(false)
@@ -151,13 +158,18 @@ export function QuickEditDialog({
     onRegisterHandle?.({
       flush,
       isDirty: () => isDirtyRef.current,
-      getActivePageId: () => currentIdRef.current ?? null
+      getActivePageId: () => currentIdRef.current ?? null,
+      getSettlementSnapshot: () => settlementRef.current?.() ?? null
     })
     return () => onRegisterHandle?.(null)
   }, [flush, onRegisterHandle])
 
+  const registerModalContainer = useCallback((el: HTMLDivElement | null): void => {
+    registerQuiesceContainer('quick-edit', el)
+  }, [])
+
   const runGuarded = useCallback((task: (gen: number) => Promise<void>): void => {
-    if (opBusyRef.current) return
+    if (opBusyRef.current || isCloseQuiesced()) return
     opBusyRef.current = true
     const gen = opGenRef.current
     void task(gen).finally(() => {
@@ -218,6 +230,7 @@ export function QuickEditDialog({
   }, [runGuarded, flush, onDuplicate, currentId])
 
   const handleMaximize = useCallback((): void => {
+    if (isCloseQuiesced()) return
     setMaximizeError(null)
     runGuarded(async (gen) => {
       const ok = await flush()
@@ -252,6 +265,13 @@ export function QuickEditDialog({
   const handleFlushRef = useCallback((fn: (() => Promise<boolean | 'cancelled'>) | null): void => {
     flushRef.current = fn
   }, [])
+
+  const handleSettlementRef = useCallback(
+    (fn: (() => SurfaceSettlementSnapshot | null) | null): void => {
+      settlementRef.current = fn
+    },
+    []
+  )
 
   const adoptConfirmed = useCallback((confirmed: Page): void => {
     if (confirmed.id !== currentIdRef.current) return
@@ -312,6 +332,7 @@ export function QuickEditDialog({
 
   return (
     <Modal
+      ref={registerModalContainer}
       opened
       onClose={close}
       centered
@@ -383,6 +404,7 @@ export function QuickEditDialog({
         onDelete={handleDelete}
         onBack={goBack}
         onFlushRef={handleFlushRef}
+        onSettlementRef={handleSettlementRef}
         onSaveStateChange={handleSaveStateChange}
         onEditorStatusChange={handleEditorStatusChange}
         onHistoryRestored={refreshPages}

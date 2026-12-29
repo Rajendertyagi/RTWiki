@@ -72,6 +72,7 @@ import {
   saveWorkspaceSession,
   type WorkspaceStorage
 } from './features/workspace/workspace-session.js'
+import { useCloseRequest } from './hooks/use-close-request.js'
 import { usePagesController } from './hooks/use-pages-controller.js'
 import { useRestoreOperation } from './hooks/use-restore-operation.js'
 import { AppShellLayout } from './layout/app-shell.js'
@@ -83,6 +84,13 @@ import {
   type ImportPreview,
   previewImport
 } from './services/import-api.js'
+import {
+  type FlushableSurface,
+  isCloseQuiesced,
+  registerQuiesceContainer,
+  runDualSurfaceFlushAndVerify,
+  type SurfaceSettlementSnapshot
+} from './services/close-quiesce.js'
 import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
 import { formatFileNoteStatus } from './util/format-size.js'
@@ -142,13 +150,35 @@ export function App(): JSX.Element {
   const [pendingFlushError, setPendingFlushError] = useState<string | null>(null)
   // 'cancelled' stops navigation without showing the save-failure banner.
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
+  const mainSettlementRef = useRef<(() => SurfaceSettlementSnapshot | null) | null>(null)
   const mainIsDirtyRef = useRef(false)
   const quickEditHandleRef = useRef<{
     flush: () => Promise<boolean>
     isDirty: () => boolean
     getActivePageId: () => string | null
+    getSettlementSnapshot: () => SurfaceSettlementSnapshot | null
   } | null>(null)
-
+  const registerMainContainer = useCallback((el: HTMLDivElement | null): void => {
+    registerQuiesceContainer('main', el)
+  }, [])
+  const handleMainSettlementRef = useCallback((fn: (() => SurfaceSettlementSnapshot | null) | null): void => {
+    mainSettlementRef.current = fn
+  }, [])
+  const flushAndVerifyForClose = useCallback(() => {
+    const surfaces: FlushableSurface[] = []
+    if (quickEditHandleRef.current) {
+      const qe = quickEditHandleRef.current
+      surfaces.push({ flush: () => qe.flush(), getSettlementSnapshot: () => qe.getSettlementSnapshot() })
+    }
+    if (flushRef.current || mainSettlementRef.current) {
+      surfaces.push({
+        flush: () => (flushRef.current ? flushRef.current() : Promise.resolve(true)),
+        getSettlementSnapshot: () => mainSettlementRef.current?.() ?? null
+      })
+    }
+    return runDualSurfaceFlushAndVerify(surfaces)
+  }, [])
+  const closeRequest = useCloseRequest({ flushAndVerify: flushAndVerifyForClose })
   const flushQuietly = useCallback(async (): Promise<boolean> => {
     if (quickEditHandleRef.current?.isDirty()) {
       const qeOk = await quickEditHandleRef.current.flush()
@@ -236,16 +266,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (controller.loading || sessionReadyRef.current) return
     sessionReadyRef.current = true
-    // A `?page=<id>` URL names the page to open, but it must not *replace* the
-    // workspace.
-    //
-    // This branch used to `return` before the session was read, so any reload
-    // with the parameter present opened that one page and dropped every other
-    // open tab - and then rewrote the session with just that page, making the
-    // loss permanent. The app writes `?page=` into the URL itself on every
-    // navigation, so this was not an edge case: open two pages, reload, and one
-    // of them was gone. The deep link is now additive - the session restores,
-    // and the linked page is ensured open and made active.
+    // A `?page=<id>` URL is additive: restore the session, then ensure the linked page is open and active.
     const deepLinkId = new URLSearchParams(window.location.search).get('page')
     const deepLinkPage = deepLinkId ? controller.pages.find((p) => p.id === deepLinkId) : undefined
     const storage = workspaceStorageRef.current
@@ -295,12 +316,7 @@ export function App(): JSX.Element {
       )
     }
 
-    // "Nothing to restore" means neither tabs nor expansion. A session holding
-    // only an expanded subtree - every tab closed, the tree still open where you
-    // left it - is a real state and must be kept. An earlier version of this
-    // block tested `tabs.length === 0` alone, which wiped that expansion: the
-    // check conflated "no pages" with "nothing", and closing every tab then
-    // reloading lost the tree shape.
+    // Keep a session holding only an expanded subtree (even with zero open tabs).
     if (tabs.length === 0 && restoredExpansion === 0) {
       debugLog('navigation', 'nav_session_invalid_discarded', { code: 'no_valid_pages' })
       saveWorkspaceSession(storage, {
@@ -463,67 +479,37 @@ export function App(): JSX.Element {
     })
   }, [])
 
-  /**
-   * There is deliberately **no** flush on `pagehide` or `visibilitychange`.
-   *
-   * Up to `PROVISIONAL_AUTOSAVE_DEBOUNCE_MS` of typing is
-   * lost when the document is torn down, and prescribed flushing the controller on
-   * those two events. That was built here, measured, and **removed**: it is a
-   * design error, not a fault in the implementation.
-   *
-   * Two reasons, and the second is the one that decided it.
-   *
-   * 1. **The write is not deliverable.** Neither event lets the page await
-   *    anything. A browser tears the document down as soon as the handler returns,
-   *    so an in-flight `PATCH` is usually cancelled. The fix would trade a certain
-   *    two-second loss for an *unreliable* save.
-   * 2. **A background write races the app's optimistic concurrency.** Page writes
-   *    are version-checked: a stale `version` is refused with 409. Every existing
-   *    flush is user-initiated and awaited, so a conflict surfaces to whoever
-   *    caused it. A flush fired by the browser on teardown is neither, and it
-   *    lands between a read and a write belonging to someone else — a second tab,
-   *    or the user themselves — turning their edit into a conflict they did not
-   *    cause and cannot explain.
-   *
-   * Measured: adding the listeners took the browser suite from 5 failures to 12,
-   * every one a rename-and-navigate spec. Removing them returned it to 5, and
-   * those 5 are `backup-panel`, which is flaky independently of this and failed on
-   * the unmodified baseline too.
-   *
-   * The loss this would have prevented is real and is still real. Its fix belongs
-   * with the draft-in-`IndexedDB` option that entry weighs and rejects on privacy
-   * grounds — the owner's decision, because it means a second copy of private note
-   * content in the browser profile. What must not happen is shipping a "fix" that
-   * breaks version-checked writes to close a two-second window.
-   */
-  useEffect(() => {
-    // Deliberately empty. The comment above is the point: someone reaching for a
-    // lifecycle handler here should meet the measurement before the idea.
-  }, [])
+  // Deliberately no flush on `pagehide`/`visibilitychange`: unawaited teardown
+  // writes race optimistic version concurrency; desktop closes use P2-6 close_request.
 
   const handleStop = useCallback((): void => {
     setStopDialogOpen(true)
   }, [])
 
   const handleStopConfirm = useCallback(async (): Promise<void> => {
+    setStopDialogOpen(false)
+    if (isNative) {
+      const ok = await closeRequest.beginStopServer()
+      if (!ok) {
+        setShutdownStatus('error')
+        setShutdownError(UI_TEXT.stopError)
+      }
+      return
+    }
     if (!shutdownToken) {
       setShutdownError(UI_TEXT.stopError)
       setShutdownStatus('error')
-      setStopDialogOpen(false)
       return
     }
     setShutdownStatus('stopping')
     setShutdownError(null)
-    setStopDialogOpen(false)
     const result = await requestShutdown(shutdownToken)
-    if (result.success) {
-      setShutdownStatus('stopped')
-    } else {
+    if (result.success) setShutdownStatus('stopped')
+    else {
       setShutdownStatus('error')
       setShutdownError(result.error ?? UI_TEXT.stopError)
     }
-  }, [shutdownToken])
-
+  }, [shutdownToken, closeRequest])
   const handleCreateRich = (): void => {
     setNewDialogType('rich')
     setNewDialogOpen(true)
@@ -574,6 +560,11 @@ export function App(): JSX.Element {
       })()
     }
     const onPopState = (): void => {
+      if (isCloseQuiesced()) {
+        const prev = committedHistoryRef.current
+        if (prev) window.history.pushState({ pageId: prev.id }, '', prev.url)
+        return
+      }
       const targetId = new URLSearchParams(window.location.search).get('page') ?? null
       if (popstateFlushRef.current) {
         pendingPopstateRef.current = { targetId }
@@ -588,6 +579,7 @@ export function App(): JSX.Element {
 
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
+      if (isCloseQuiesced()) return false
       if (!(await flushQuietly())) return false
       setEditorStatus(null)
       setFileNoteStatus(null)
@@ -616,7 +608,7 @@ export function App(): JSX.Element {
    */
   const openQuickEdit = useCallback(
     async (id: string, backPageId?: string | null): Promise<void> => {
-      if (!(await flushQuietly())) return
+      if (isCloseQuiesced() || !(await flushQuietly())) return
       setQuickEditStack(backPageId ? [backPageId, id] : [id])
     },
     [flushQuietly]
@@ -673,7 +665,7 @@ export function App(): JSX.Element {
   /** Confirm commits every prepared page in one server-side transaction. */
   const handleConfirmImport = useCallback(
     async (items?: readonly ImportItemFields[]): Promise<void> => {
-      if (importPreview === null) return
+      if (importPreview === null || isCloseQuiesced()) return
       setImportConfirming(true)
       setImportConfirmError(null)
       try {
@@ -925,6 +917,7 @@ export function App(): JSX.Element {
    */
   const handleUploadFile = useCallback(
     async (file: File, title: string): Promise<void> => {
+      if (isCloseQuiesced()) return
       const trimmed = title.trim()
       const resolvedTitle = (trimmed !== '' ? trimmed : importedNoteTitle(file.name)).slice(0, 200)
       const preview = await previewImport(file, { intent: 'file-note', title: resolvedTitle })
@@ -953,7 +946,7 @@ export function App(): JSX.Element {
   }
 
   const handleDeleteConfirm = async (): Promise<void> => {
-    if (!deleteTarget || deleteConfirmingRef.current) return
+    if (!deleteTarget || deleteConfirmingRef.current || isCloseQuiesced()) return
     deleteConfirmingRef.current = true
     setDeleteConfirming(true)
     try {
@@ -1028,9 +1021,9 @@ export function App(): JSX.Element {
   }
 
   const handleDuplicate = async (id: string): Promise<void> => {
+    if (isCloseQuiesced()) return
     await controller.duplicatePage(id)
   }
-
   const handleWorkspaceDuplicate = async (): Promise<void> => {
     if (!controller.selectedPage) return
     if (!(await flushQuietly())) return
@@ -1065,11 +1058,10 @@ export function App(): JSX.Element {
   )
 
   const handleWorkspaceClose = async (): Promise<void> => {
-    // Back arrow navigates to the direct parent page, not the dashboard root.
+    if (isCloseQuiesced()) return
     const parentId = controller.selectedPage?.parentId ?? null
     void handleSelectPage(parentId)
   }
-
   if (shutdownStatus === 'stopped') {
     return (
       <>
@@ -1245,7 +1237,7 @@ export function App(): JSX.Element {
           region and page workspaces bind to a definite height. Never a
           scroll container — scrolling belongs to the dashboard region and
           the per-page-type editor surfaces. */}
-        <Stack gap={0} flex={1} mih={0} miw={0}>
+        <Stack ref={registerMainContainer} gap={0} flex={1} mih={0} miw={0}>
           {controller.mutationError ? (
             <Alert
               icon={<IconAlertCircle size={16} />}
@@ -1344,6 +1336,7 @@ export function App(): JSX.Element {
               onFlushRef={(fn) => {
                 flushRef.current = fn
               }}
+              onSettlementRef={handleMainSettlementRef}
               onSaveStateChange={(state) => {
                 mainIsDirtyRef.current = state.isDirty
                 setPageSaveState(state.saveState)
@@ -1460,7 +1453,7 @@ export function App(): JSX.Element {
 
       <ShortcutHelpModal opened={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      <CloseDialog />
+      <CloseDialog controller={closeRequest} />
       <BackendLifecycleOverlay
         hasRestoreBanner={isRestoreStatusBannerVisible(restoreOperation)}
         hasStopScreen={false}

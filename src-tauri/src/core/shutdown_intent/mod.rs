@@ -61,6 +61,14 @@ pub struct ShutdownIntentSnapshot {
   pub fatal: bool,
 }
 
+/// Atomic outcome of [`ShutdownIntent::request_with_cause_result`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShutdownRequestResult {
+  pub snapshot: ShutdownIntentSnapshot,
+  pub accepted: bool,
+  pub upgraded: bool,
+}
+
 /// Atomically committed exit decision returned by
 /// [`ShutdownIntent::commit_exit_action`] (`F1`, `GC-H6`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +140,25 @@ impl ShutdownIntent {
     action: ShutdownAction,
     cause: LifecycleCause,
   ) -> ShutdownIntentSnapshot {
-    let (snapshot, upgraded) = {
+    self.request_with_cause_result(action, cause).snapshot
+  }
+
+  /// Synchronously requests `action`, atomically recording first-writer-wins
+  /// `initiating_cause` and reporting whether the request was accepted
+  /// (`!exit_committed && !fatal && upgraded`).
+  pub fn request_with_cause_result(
+    &self,
+    action: ShutdownAction,
+    cause: LifecycleCause,
+  ) -> ShutdownRequestResult {
+    let result = {
       let mut state = self.lock_state();
       if state.exit_committed || state.fatal {
-        return Self::snapshot_from(&state);
+        return ShutdownRequestResult {
+          snapshot: Self::snapshot_from(&state),
+          accepted: false,
+          upgraded: false,
+        };
       }
       let upgraded = match state.action {
         None => true,
@@ -151,12 +174,16 @@ impl ShutdownIntent {
           closer();
         }
       }
-      (Self::snapshot_from(&state), upgraded)
+      ShutdownRequestResult {
+        snapshot: Self::snapshot_from(&state),
+        accepted: upgraded,
+        upgraded,
+      }
     };
-    if upgraded {
+    if result.upgraded {
       self.notify.notify_waiters();
     }
-    snapshot
+    result
   }
 
   /// Requests `ShutdownAction::StopServer` and associates it with the exact

@@ -24,9 +24,9 @@
 //! (`decorations(false)`); the frontend renders its own title bar + tab strip
 //! via `<WindowChrome>` in `src/web/components/window-chrome.tsx`. Close
 //! behaviour is held in a small in-memory cache that the backend refreshes
-//! through the DB worker (`get_close_behavior`) and updates after a successful
-//! settings write, so Settings changes apply without restart and the close
-//! handler never opens the database.
+//! through the DB worker and updates after a successful settings write, so
+//! Settings changes apply without restart and the close handler never opens
+//! the database.
 //!
 //! The Rust-side `on_close_request` handler acts as a safety net: it fires
 //! whenever `win.close()` is called (including from the JS chrome), so the
@@ -160,7 +160,11 @@ pub fn run() {
         // instead of a no-op.
         let no_open = args.iter().any(|a| a == "--no-open");
         match shell::browser_mode::second_launch_action(main_window(app).is_some(), no_open) {
-          shell::browser_mode::SecondLaunchAction::FocusWindow => show_main(app),
+          shell::browser_mode::SecondLaunchAction::FocusWindow => {
+            if let Err(err) = crate::desktop::close_request::CloseRequestManager::request_show_main(app) {
+              log::warn!("Second-launch focus window failed: {err}");
+            }
+          }
           shell::browser_mode::SecondLaunchAction::OpenBrowser => {
             shell::browser_mode::open_in_browser(shell_port(app));
           }
@@ -177,12 +181,11 @@ pub fn run() {
     .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_dialog::init())
     .on_menu_event(on_menu)
-    // Register the close-behaviour command so the frontend chrome can read
-    // it fresh on every click (no restart needed).
+    // Register authoritative close-request, lifecycle, and restore commands.
     .invoke_handler(tauri::generate_handler![
-      get_close_behavior,
-      close_dialog_ready,
-      resolve_close_request,
+      crate::desktop::close_request::get_close_request_state,
+      crate::desktop::close_request::begin_close_request,
+      crate::desktop::close_request::resolve_close_request,
       app_ready,
       crate::desktop::restore_ipc::restart_server,
       crate::desktop::restore_ipc::quit_application,
@@ -208,8 +211,7 @@ pub fn run() {
         port_override,
         shutdown_intent: Arc::new(ShutdownIntent::new()),
         geometry: Arc::new(geom::GeometrySaver::new()),
-        close_prompt_signal: ClosePromptSignal::new(),
-        close_prompt_open: Mutex::new(None),
+        close_request: Arc::new(crate::desktop::close_request::CloseRequestManager::new()),
         window_revealed: AtomicBool::new(false),
         close_behavior: Arc::new(Mutex::new(CloseBehavior::Ask)),
         startup_recovery: Arc::new(StartupRecoveryGate::new()),
@@ -235,7 +237,11 @@ pub fn run() {
           } = event
           {
             if button == MouseButton::Left && button_state == MouseButtonState::Up {
-              show_main(tray.app_handle());
+              if let Err(err) = crate::desktop::close_request::CloseRequestManager::request_show_main(
+                tray.app_handle(),
+              ) {
+                log::warn!("Tray icon click reveal failed: {err}");
+              }
             }
           }
         });

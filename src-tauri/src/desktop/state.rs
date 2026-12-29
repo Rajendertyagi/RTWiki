@@ -13,14 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-/// Outcome of trying to claim the single outstanding close prompt.
-pub(crate) enum ClosePromptClaim {
-  Granted,
-  /// A dialog is already up; this press is a duplicate.
-  Duplicate,
-  /// No state or a poisoned lock; fall back to the safe default.
-  Unavailable,
-}
 
 /// Pre-bind startup failure surfaced by the desktop shell before HTTP exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -156,62 +148,6 @@ impl BackendSlot {
   }
 }
 
-/// One-shot readiness handshake between the in-app close dialog and the
-/// shell's close handler.
-pub(crate) struct ClosePromptSignal {
-  ready: Mutex<bool>,
-  wake: Condvar,
-}
-
-impl ClosePromptSignal {
-  pub(crate) fn new() -> Self {
-    Self {
-      ready: Mutex::new(false),
-      wake: Condvar::new(),
-    }
-  }
-
-  pub(crate) fn is_ready(&self) -> bool {
-    *self
-      .ready
-      .lock()
-      .unwrap_or_else(|poisoned| poisoned.into_inner())
-  }
-
-  /// Marks the dialog listener ready and wakes every waiter.
-  pub(crate) fn set_ready(&self) {
-    let mut ready = self
-      .ready
-      .lock()
-      .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *ready = true;
-    self.wake.notify_all();
-  }
-
-  /// Waits up to `timeout` for readiness: immediately when already ready,
-  /// otherwise until notified or the timeout expires (`false`).
-  pub(crate) fn wait_timeout(&self, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    let mut ready = self
-      .ready
-      .lock()
-      .unwrap_or_else(|poisoned| poisoned.into_inner());
-    loop {
-      if *ready {
-        return true;
-      }
-      let now = Instant::now();
-      if now >= deadline {
-        return false;
-      }
-      ready = self
-        .wake
-        .wait_timeout(ready, deadline - now)
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .0;
-    }
-  }
-}
 
 /// Shared shell state stored in Tauri's managed state.
 ///
@@ -233,12 +169,8 @@ pub(crate) struct ShellState {
   /// Coalesced window-geometry persistence through the backend's DB worker.
   /// The writer is attached once the embedded backend owns the database.
   pub(crate) geometry: Arc<GeometrySaver>,
-  /// Set by the in-app close dialog on mount; without a listener, emitting a
-  /// close request would show nothing and leave the press unanswered.
-  pub(crate) close_prompt_signal: ClosePromptSignal,
-  /// Timestamp of an outstanding close prompt, used to ignore duplicate presses
-  /// and to expire a prompt that never reached a listener.
-  pub(crate) close_prompt_open: Mutex<Option<Instant>>,
+  /// Authoritative close-request state machine and window-op serializer (`P2-6`).
+  pub(crate) close_request: Arc<super::close_request::CloseRequestManager>,
   /// Guards the one-time reveal of the main window after the app page loads.
   pub(crate) window_revealed: AtomicBool,
   /// Last-known close behavior, read synchronously by the close handler.
@@ -375,42 +307,6 @@ mod tests {
   use super::*;
   use std::thread;
 
-  #[test]
-  fn ready_before_wait_returns_immediately() {
-    let signal = ClosePromptSignal::new();
-    signal.set_ready();
-    let started = Instant::now();
-    assert!(signal.wait_timeout(Duration::from_secs(5)));
-    assert!(
-      started.elapsed() < Duration::from_millis(500),
-      "an already-ready signal must not wait"
-    );
-  }
-
-  #[test]
-  fn ready_during_wait_wakes_the_waiter() {
-    let signal = Arc::new(ClosePromptSignal::new());
-    let waiter = {
-      let signal = Arc::clone(&signal);
-      thread::spawn(move || signal.wait_timeout(Duration::from_secs(5)))
-    };
-    thread::sleep(Duration::from_millis(100));
-    signal.set_ready();
-    assert!(waiter.join().expect("waiter thread finishes"));
-  }
-
-  #[test]
-  fn wait_is_bounded_by_the_timeout() {
-    let signal = ClosePromptSignal::new();
-    let started = Instant::now();
-    assert!(!signal.wait_timeout(Duration::from_millis(150)));
-    let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
-    assert!(
-      elapsed < Duration::from_secs(5),
-      "bounded, not a hang: {elapsed:?}"
-    );
-  }
 
   fn poison_slot(slot: &Arc<BackendSlot>) {
     let poisoner = Arc::clone(slot);

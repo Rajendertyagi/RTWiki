@@ -13,6 +13,7 @@ import { IconAlertCircle } from '@tabler/icons-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { reportClientError } from '../../diagnostics/error-reporter.js'
+import { registerCompositionProbe } from '../../services/close-quiesce.js'
 import { updatePage } from '../../services/pages-api.js'
 import { getTheme, RTWIKI_SCROLL } from '../../theme/registry.js'
 import { createSyntaxHighlightingExtension } from '../code/blocknote-shiki.js'
@@ -24,7 +25,12 @@ import { mapAutosaveStatus } from '../workspace/save-state.js'
 import { buildBlockNoteTheme } from './blocknote-theme.js'
 import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
 import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
-import { uploadAttachment } from './blocks/upload-attachment.js'
+import {
+  type BlockNoteLikeEditor,
+  reconcileBlockNoteEditorChange,
+  releaseBlockNoteEditorTokens
+} from './blocks/attachment-upload.js'
+import { createTrackedBlockNoteUploader } from './blocks/upload-attachment.js'
 import {
   containUnknownBlocks,
   createDefaultDocument,
@@ -320,6 +326,8 @@ interface InnerProps {
   onQuickEditPage?: (pageId: string) => void
 }
 
+let nextRichEditorInstanceId = 1
+
 function RichEditorInner(props: InnerProps): JSX.Element {
   const {
     pageId,
@@ -349,26 +357,21 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   // Shared Shiki syntax highlighter (empty deps keeps BlockNote extensions stable).
   const syntaxHighlightingExtension = useMemo(() => createSyntaxHighlightingExtension(), [])
 
+  const editorInstanceIdRef = useRef<number>(0)
+  if (editorInstanceIdRef.current === 0) {
+    editorInstanceIdRef.current = nextRichEditorInstanceId++
+  }
+  const editorHandleRef = useRef<BlockNoteLikeEditor | null>(null)
+  const trackedUploadFile = useMemo(
+    () => createTrackedBlockNoteUploader(editorInstanceIdRef.current, () => editorHandleRef.current),
+    []
+  )
+
   const editor = useCreateBlockNote(
     {
       extensions: [spellcheckExtension, syntaxHighlightingExtension],
       schema: rtwikiBlockSchema,
-      // BlockNote routes the file picker, paste and drop through this one hook.
-      // It dispatches on the browser's reported type purely to decide *which
-      // uploader's failure message* the user should see; the server identifies
-      // the file from its own bytes either way, so this cannot make an
-      // unacceptable file acceptable.
-      //
-      // It has to dispatch rather than call one uploader: a single `uploadImage`
-      // meant a dropped PDF was reported as "That image could not be added",
-      // which is both wrong and unactionable. Two uploaders remain - the request
-      // shape and the size check are shared by `uploadDocument` - so there is no
-      // second request path to keep in step.
-      //
-      // The returned URL is what gets stored in the block, which keeps the
-      // document canonical BlockNote JSON (ADR-004) with the attachment
-      // catalogue - not the file - as the source of truth.
-      uploadFile: uploadAttachment,
+      uploadFile: trackedUploadFile,
       initialContent: initialDocument as unknown as RTWikiPartialBlock[],
       dictionary: {
         ...en,
@@ -381,15 +384,10 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     [pageId]
   )
 
-  // Phase 4: the editor follows the app scheme, not the OS scheme. The
-  // `{ light, dark }` pair carries concrete resolved colours; the context
-  // below selects which half applies, so `data-mantine-color-scheme` on
-  // `.bn-mantine` always matches the app scheme.
+  // Phase 4: editor follows app scheme, not OS scheme.
   const colorScheme = useComputedColorScheme('light')
   const mantineTheme = useMantineTheme()
-  // The Mantine theme object carries no RTWiki id; the active id lives on
-  // documentElement (set by the bootstrap / ThemeProvider), as in
-  // preview-frame.tsx. It keys per-theme surface overrides (Phase 5).
+  // Per-theme surface overrides keyed by data-rtwiki-theme (Phase 5).
   const blocknoteTheme = useMemo(() => {
     const themeId = document.documentElement.getAttribute('data-rtwiki-theme') ?? undefined
     return buildBlockNoteTheme(
@@ -398,17 +396,9 @@ function RichEditorInner(props: InnerProps): JSX.Element {
       themeId ? getTheme(themeId).definition.canvas : undefined
     )
   }, [mantineTheme])
-  // Spell check is a user preference and its personal dictionary belongs to the
-  // reader, so both come from the versioned editor preference store rather than
-  // being hard-coded here. The hook loads the dictionary into the holder the
-  // extension's plugin reads; it never mutates the editor view.
+  // Spell check & personal dictionary from versioned editor preferences.
   const editorPrefs = useEditorPreferences()
-  useSpellcheck(
-    editor,
-    spellcheckHolderRef.current,
-    editorPrefs.spellCheck,
-    editorPrefs.personalWords
-  )
+  useSpellcheck(editor, spellcheckHolderRef.current, editorPrefs.spellCheck, editorPrefs.personalWords)
   const [outline, setOutline] = useState<DocumentOutlineEntry[]>(() =>
     extractOutline(initialDocument)
   )
@@ -417,15 +407,24 @@ function RichEditorInner(props: InnerProps): JSX.Element {
   }, [editor, readOnly])
 
   useEffect(() => {
+    editorHandleRef.current = editor as unknown as BlockNoteLikeEditor
+    const instanceId = editorInstanceIdRef.current
+    const unregisterProbe = registerCompositionProbe(`pm-${instanceId}`, () =>
+      Boolean((editor as unknown as { prosemirrorView?: { composing?: boolean } }).prosemirrorView?.composing)
+    )
+    return () => {
+      unregisterProbe()
+      releaseBlockNoteEditorTokens(instanceId)
+      editorHandleRef.current = null
+    }
+  }, [editor])
+
+  useEffect(() => {
     onEditorReady?.(editor)
     return () => onEditorReady?.(null)
   }, [editor, onEditorReady])
 
-  // Place the caret in the document on open and keep claiming focus briefly:
-  // Mantine's Modal restores focus to its trigger after the create dialog
-  // closes, which can land after a single immediate focus call. The grace
-  // window reclaims focus from non-input targets only, so deliberate focus
-  // moves (search box, tree navigation) are respected.
+  // Reclaim caret focus briefly after dialog close while respecting deliberate focus targets.
   useEffect(() => {
     let cancelled = false
     const startedAt = Date.now()
@@ -484,6 +483,10 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     const subscription = editor.onChange(() => {
       const content = JSON.stringify(editor.document)
       notifyEdit(content)
+      reconcileBlockNoteEditorChange(
+        editorInstanceIdRef.current,
+        editor as unknown as BlockNoteLikeEditor
+      )
       setOutline(extractOutline(editor.document))
     })
     return () => {

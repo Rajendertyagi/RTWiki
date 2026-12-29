@@ -1,0 +1,361 @@
+//! Serialized main-window show/hide ownership, terminating deferred window-op
+//! drain, and external-shutdown notification (`P2-6` Parts 2 & 4).
+
+use super::types::{
+  is_exit_active, record_resolution, take_post_shutdown_followup_locked, CloseExecutionMeta,
+  CloseHost, CloseRequestState, CloseResolutionStatus, CloseResolveAction, PendingWindowOp,
+  PostShutdownNativeAction, WindowOpOutcome,
+};
+use super::CloseRequestManager;
+use crate::desktop::state::ShellState;
+use crate::desktop::window::{hide_main, show_main};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager};
+
+struct WindowOpOwnershipGuard<H: CloseHost> {
+  manager: Arc<CloseRequestManager>,
+  host: H,
+  armed: bool,
+}
+
+impl<H: CloseHost> WindowOpOwnershipGuard<H> {
+  fn new(manager: Arc<CloseRequestManager>, host: H) -> Self {
+    Self {
+      manager,
+      host,
+      armed: true,
+    }
+  }
+
+  fn disarm(&mut self) {
+    self.armed = false;
+  }
+}
+
+impl<H: CloseHost> Drop for WindowOpOwnershipGuard<H> {
+  fn drop(&mut self) {
+    if self.armed {
+      self
+        .manager
+        .drain_pending_window_ops_and_release_resolving_with_host(&self.host);
+    }
+  }
+}
+
+impl CloseRequestManager {
+  pub(super) fn queue_show_locked(
+    meta: &mut CloseExecutionMeta,
+    state: &mut CloseRequestState,
+  ) -> bool {
+    let mut modified = false;
+    if let Some(PendingWindowOp::Hide {
+      followup: Some((req_id, rev)),
+    }) = meta.pending_window_op
+    {
+      record_resolution(
+        state,
+        req_id,
+        rev,
+        CloseResolveAction::Minimize,
+        CloseResolutionStatus::Superseded,
+      );
+      state.snapshot_version = state.snapshot_version.saturating_add(1);
+      modified = true;
+    }
+    meta.pending_window_op = Some(PendingWindowOp::Show);
+    modified
+  }
+
+  pub(crate) fn request_show_main(app: &AppHandle) -> Result<WindowOpOutcome, String> {
+    let Some(state) = app.try_state::<ShellState>() else {
+      return show_main(app).map(|()| WindowOpOutcome::Completed);
+    };
+    state.close_request.request_show_main_with_host(app)
+  }
+
+  pub(crate) fn request_show_main_with_host<H: CloseHost>(
+    self: &Arc<Self>,
+    host: &H,
+  ) -> Result<WindowOpOutcome, String> {
+    let claimed = {
+      let mut meta = self.lock_meta();
+      let mut did_claim = false;
+      self.state_tx.send_if_modified(|state| {
+        if state.resolving {
+          Self::queue_show_locked(&mut meta, state)
+        } else {
+          state.resolving = true;
+          state.snapshot_version = state.snapshot_version.saturating_add(1);
+          did_claim = true;
+          true
+        }
+      });
+      did_claim
+    };
+    if !claimed {
+      return Ok(WindowOpOutcome::Queued);
+    }
+    let mut guard = WindowOpOwnershipGuard::new(Arc::clone(self), host.clone());
+    let res = host.show_main();
+    if res.is_ok() {
+      host.mark_window_revealed();
+    }
+    self.drain_pending_window_ops_and_release_resolving_with_host(host);
+    guard.disarm();
+    res.map(|()| WindowOpOutcome::Completed)
+  }
+
+  pub(crate) fn request_hide_main(
+    app: &AppHandle,
+    followup: Option<(u64, u64)>,
+  ) -> Result<WindowOpOutcome, String> {
+    let Some(state) = app.try_state::<ShellState>() else {
+      return hide_main(app).map(|()| WindowOpOutcome::Completed);
+    };
+    state
+      .close_request
+      .request_hide_main_with_host(app, followup)
+  }
+
+  pub(crate) fn request_hide_main_with_host<H: CloseHost>(
+    self: &Arc<Self>,
+    host: &H,
+    followup: Option<(u64, u64)>,
+  ) -> Result<WindowOpOutcome, String> {
+    if is_exit_active(&host.shutdown_snapshot()) {
+      if let Some((req_id, rev)) = followup {
+        {
+          let _meta = self.lock_meta();
+          self.state_tx.send_if_modified(|state| {
+            record_resolution(
+              state,
+              req_id,
+              rev,
+              CloseResolveAction::Minimize,
+              CloseResolutionStatus::Superseded,
+            );
+            state.snapshot_version = state.snapshot_version.saturating_add(1);
+            true
+          });
+        }
+        let _ = host.emit_close_request();
+      }
+      return Ok(WindowOpOutcome::SkippedExitActive);
+    }
+    let (claimed, superseded_emit) = {
+      let mut meta = self.lock_meta();
+      let mut did_claim = false;
+      let mut did_supersede = false;
+      self.state_tx.send_if_modified(|state| {
+        if state.resolving {
+          match meta.pending_window_op {
+            None => {
+              meta.pending_window_op = Some(PendingWindowOp::Hide { followup });
+              false
+            }
+            Some(PendingWindowOp::Hide { followup: prev }) => {
+              let mut modified = false;
+              if let Some((prev_id, prev_rev)) = prev {
+                record_resolution(
+                  state,
+                  prev_id,
+                  prev_rev,
+                  CloseResolveAction::Minimize,
+                  CloseResolutionStatus::Superseded,
+                );
+                state.snapshot_version = state.snapshot_version.saturating_add(1);
+                did_supersede = true;
+                modified = true;
+              }
+              meta.pending_window_op = Some(PendingWindowOp::Hide { followup });
+              modified
+            }
+            Some(PendingWindowOp::Show) => {
+              if let Some((req_id, rev)) = followup {
+                record_resolution(
+                  state,
+                  req_id,
+                  rev,
+                  CloseResolveAction::Minimize,
+                  CloseResolutionStatus::Superseded,
+                );
+                state.snapshot_version = state.snapshot_version.saturating_add(1);
+                did_supersede = true;
+                true
+              } else {
+                false
+              }
+            }
+          }
+        } else {
+          state.resolving = true;
+          state.snapshot_version = state.snapshot_version.saturating_add(1);
+          did_claim = true;
+          true
+        }
+      });
+      (did_claim, did_supersede)
+    };
+    if !claimed {
+      if superseded_emit {
+        let _ = host.emit_close_request();
+      }
+      return Ok(WindowOpOutcome::Queued);
+    }
+    let mut guard = WindowOpOwnershipGuard::new(Arc::clone(self), host.clone());
+    let res = host.hide_main();
+    if let Some((req_id, rev)) = followup {
+      let status = if res.is_ok() {
+        CloseResolutionStatus::Accepted
+      } else {
+        CloseResolutionStatus::Failed
+      };
+      let _meta = self.lock_meta();
+      self.state_tx.send_if_modified(|state| {
+        record_resolution(state, req_id, rev, CloseResolveAction::Minimize, status);
+        state.snapshot_version = state.snapshot_version.saturating_add(1);
+        true
+      });
+    }
+    self.drain_pending_window_ops_and_release_resolving_with_host(host);
+    guard.disarm();
+    res.map(|()| WindowOpOutcome::Completed)
+  }
+
+  pub(super) fn drain_pending_window_ops_and_release_resolving_with_host<H: CloseHost>(
+    &self,
+    host: &H,
+  ) {
+    loop {
+      let exit_active = is_exit_active(&host.shutdown_snapshot());
+      let next_op = {
+        let mut meta = self.lock_meta();
+        match meta.pending_window_op.take() {
+          Some(op) if !exit_active => Some(op),
+          discarded => {
+            self.state_tx.send_if_modified(|state| {
+              if let Some(PendingWindowOp::Hide {
+                followup: Some((req_id, rev)),
+              }) = discarded
+              {
+                record_resolution(
+                  state,
+                  req_id,
+                  rev,
+                  CloseResolveAction::Minimize,
+                  CloseResolutionStatus::Superseded,
+                );
+              }
+              state.resolving = false;
+              state.snapshot_version = state.snapshot_version.saturating_add(1);
+              true
+            });
+            None
+          }
+        }
+      };
+      match next_op {
+        Some(PendingWindowOp::Show) => match host.show_main() {
+          Ok(()) => host.mark_window_revealed(),
+          Err(err) => log::warn!("Deferred show_main failed: {err}"),
+        },
+        Some(PendingWindowOp::Hide { followup }) => {
+          let res = host.hide_main();
+          if let Some((req_id, rev)) = followup {
+            let status = if res.is_ok() {
+              CloseResolutionStatus::Accepted
+            } else {
+              CloseResolutionStatus::Failed
+            };
+            let _meta = self.lock_meta();
+            self.state_tx.send_if_modified(|state| {
+              record_resolution(state, req_id, rev, CloseResolveAction::Minimize, status);
+              state.snapshot_version = state.snapshot_version.saturating_add(1);
+              true
+            });
+          }
+          if let Err(err) = res {
+            log::warn!("Deferred hide_main failed: {err}");
+          }
+        }
+        None => {
+          let _ = host.emit_close_request();
+          break;
+        }
+      }
+    }
+  }
+
+  pub(super) fn execute_post_shutdown_action<H: CloseHost>(
+    self: &Arc<Self>,
+    host: &H,
+    action: PostShutdownNativeAction,
+  ) {
+    match action {
+      PostShutdownNativeAction::None => {}
+      PostShutdownNativeAction::QuitFollowup {
+        request_id,
+        revision,
+      } => {
+        let res = host.quit_with_result();
+        let status = if res.accepted {
+          CloseResolutionStatus::Accepted
+        } else {
+          CloseResolutionStatus::Superseded
+        };
+        let _meta = self.lock_meta();
+        self.state_tx.send_if_modified(|state| {
+          record_resolution(state, request_id, revision, CloseResolveAction::Quit, status);
+          state.snapshot_version = state.snapshot_version.saturating_add(1);
+          true
+        });
+      }
+      PostShutdownNativeAction::HideFollowup {
+        request_id,
+        revision,
+      } => {
+        let _ = self.request_hide_main_with_host(host, Some((request_id, revision)));
+      }
+    }
+  }
+
+  pub(crate) fn on_external_shutdown(app: &AppHandle) {
+    if let Some(state) = app.try_state::<ShellState>() {
+      state.close_request.on_external_shutdown_with_host(app);
+    }
+  }
+
+  pub(crate) fn on_external_shutdown_with_host<H: CloseHost>(self: &Arc<Self>, host: &H) {
+    let snap = host.shutdown_snapshot();
+    let post = {
+      let mut meta = self.lock_meta();
+      let mut post_action = PostShutdownNativeAction::None;
+      self.state_tx.send_if_modified(|state| {
+        if is_exit_active(&snap)
+          && matches!(meta.pending_window_op, Some(PendingWindowOp::Hide { .. }))
+        {
+          if let Some(PendingWindowOp::Hide {
+            followup: Some((req_id, rev)),
+          }) = meta.pending_window_op.take()
+          {
+            record_resolution(
+              state,
+              req_id,
+              rev,
+              CloseResolveAction::Minimize,
+              CloseResolutionStatus::Superseded,
+            );
+          }
+        }
+        if !state.resolving && state.pending.is_some() {
+          post_action = take_post_shutdown_followup_locked(&mut meta, state, &snap, false);
+        }
+        state.snapshot_version = state.snapshot_version.saturating_add(1);
+        true
+      });
+      post_action
+    };
+    self.execute_post_shutdown_action(host, post);
+    let _ = host.emit_close_request();
+  }
+}
