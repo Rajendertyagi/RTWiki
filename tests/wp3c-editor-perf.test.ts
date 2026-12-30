@@ -171,12 +171,23 @@ describe('WP-3C: Shared Shiki HighlighterCore singleton adapter', () => {
       (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('rust')
     ).rejects.toThrow(/Unsupported code language/)
 
+    // Aliases not registered by the loaded Shiki grammar reject cleanly so BlockNote
+    // caches them as unsupported instead of retrying loadLanguage on every transaction.
+    await expect(
+      (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('tsx')
+    ).rejects.toThrow(/did not register language identifier/)
+
     // Markdown preview highlights using the exact same shared instance.
     const mdOut = await highlightToTokens('const x = 1', 'js', 'dark')
     expect(mdOut.kind).toBe('highlighted')
 
-    // Explicit dispose resets the singleton cleanly.
+    // Explicit dispose resets the singleton AND clears BlockNote's global symbol caches.
+    const globalCache = globalThis as Record<symbol, unknown>
+    globalCache[Symbol.for('blocknote.shikiHighlighterPromise')] = Promise.resolve(bnHighlighter)
+    globalCache[Symbol.for('blocknote.shikiParser')] = () => []
     disposeHighlighter()
+    expect(globalCache[Symbol.for('blocknote.shikiHighlighterPromise')]).toBeUndefined()
+    expect(globalCache[Symbol.for('blocknote.shikiParser')]).toBeUndefined()
     const nextCore = await getHighlighter()
     expect(nextCore).not.toBe(sharedCore)
     __resetHighlighterForTests()

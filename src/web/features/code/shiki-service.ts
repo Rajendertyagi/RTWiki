@@ -229,6 +229,11 @@ export function disposeHighlighter(): void {
   highlighterPromise = null
   languagePromises.clear()
   themePromises.clear()
+  // Also clear BlockNote's global SyntaxHighlightingExtension symbol caches so a
+  // subsequent editor never reuses a parser bound to the disposed HighlighterCore.
+  const globalCache = globalThis as Record<symbol, unknown>
+  delete globalCache[Symbol.for('blocknote.shikiHighlighterPromise')]
+  delete globalCache[Symbol.for('blocknote.shikiParser')]
 }
 
 /**

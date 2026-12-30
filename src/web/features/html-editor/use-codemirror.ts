@@ -86,8 +86,14 @@ export function selectionCountLabel(count: number): string {
 let domCompletionModulePromise: Promise<typeof import('../code/dom-completion.js')> | null = null
 
 const lazyDomCompletionSource: CompletionSource = async (context) => {
-  domCompletionModulePromise ??= import('../code/dom-completion.js')
+  if (context.aborted) return null
+  domCompletionModulePromise ??= import('../code/dom-completion.js').catch((cause: unknown) => {
+    // Clear rejected promise so a transient failure does not disable completion for the session.
+    domCompletionModulePromise = null
+    throw cause
+  })
   const { domCompletionSource } = await domCompletionModulePromise
+  if (context.aborted) return null
   return domCompletionSource(context)
 }
 

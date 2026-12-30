@@ -62,10 +62,7 @@ import {
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
 import type { StatusSaveState } from './features/workspace/save-state.js'
-import {
-  createWorkspaceStatusStore,
-  type WorkspaceStatusStore
-} from './features/workspace/status-store.js'
+import { createWorkspaceStatusStore } from './features/workspace/status-store.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
 import {
   loadWorkspaceSession,
@@ -156,11 +153,7 @@ export function App(): JSX.Element {
   const mainIsDirtyRef = useRef(false)
   // Isolated external store for the global status bar (useSyncExternalStore)
   // so caret moves and save-state changes never re-render App, Sidebar, or TabStrip.
-  const statusStoreRef = useRef<WorkspaceStatusStore | null>(null)
-  if (!statusStoreRef.current) {
-    statusStoreRef.current = createWorkspaceStatusStore()
-  }
-  const statusStore = statusStoreRef.current
+  const [statusStore] = useState(createWorkspaceStatusStore)
   const quickEditHandleRef = useRef<{
     flush: () => Promise<boolean>
     isDirty: () => boolean

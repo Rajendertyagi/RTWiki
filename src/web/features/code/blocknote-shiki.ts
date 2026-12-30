@@ -61,6 +61,12 @@ export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<n
           for (const lang of langs) {
             if (typeof lang === 'string') {
               await loadCodeLanguage(lang)
+              // BlockNote checks `getLoadedLanguages().includes(lang)` on the next pass;
+              // throw if the loaded grammar does not register this exact name/alias so
+              // BlockNote caches it as unsupported instead of retrying loadLanguage in a loop.
+              if (!target.getLoadedLanguages().includes(lang)) {
+                throw new Error(`Shiki grammar did not register language identifier: ${lang}`)
+              }
             } else {
               await target.loadLanguage(lang)
             }
