@@ -268,7 +268,7 @@ pub fn restore_living_page_core(
   if deleted_at.is_some() {
     return Ok(None);
   }
-  let next_version = checked_next_version(current_version.unwrap_or(1))?;
+  let next_version = checked_next_version(current_version.unwrap_or(0))?;
 
   let revision = &options.revision;
   let now = now_iso();

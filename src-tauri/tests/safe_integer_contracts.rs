@@ -455,6 +455,57 @@ async fn repo_cores_refuse_version_overflow_and_unsafe_stored_positions() {
         PageError::Database(CoreError::IntegrityFailed(_))
       ));
 
+      // 3b. restore_living_page_core refuses corrupted stored version 0.
+      // (pages.version is NOT NULL in SQLite; restore_living_page_core also uses
+      // .unwrap_or(0) for defense-in-depth instead of defaulting missing versions to 1.)
+      conn
+        .execute(
+          "UPDATE pages SET version = 0 WHERE id = ?",
+          rusqlite::params![page.id],
+        )
+        .expect("set version 0");
+      let rev_zero = rtwiki_lib::features::pages::models::RevisionSnapshot {
+        id: "33333333-3333-4333-8333-333333333334".to_string(),
+        page_id: page.id.clone(),
+        version: 1,
+        title: "Old".to_string(),
+        content: "old".to_string(),
+        page_type: rtwiki_lib::features::pages::models::PageType::Markdown,
+        parent_id: None,
+        position: 1,
+        search_content: Some("old".to_string()),
+        children_snapshot: None,
+        links_snapshot: None,
+        capture_kind: rtwiki_lib::features::pages::models::RevisionCaptureKind::BeforeUpdate,
+        actor: None,
+        captured_at: "2026-12-30T10:00:00.000Z".to_string(),
+        created_at: page.created_at.clone(),
+        icon: None,
+        color: None,
+        is_template: false,
+        is_snippet: false,
+      };
+      let err_zero_restore = restore_living_page_core(
+        conn,
+        &page.id,
+        &RestoreLivingPageCoreOptions {
+          revision: rev_zero,
+          links: vec![],
+          search_content: "old".to_string(),
+        },
+      )
+      .expect_err("living restore must reject stored version 0");
+      assert!(matches!(
+        err_zero_restore,
+        PageError::Database(CoreError::IntegrityFailed(_))
+      ));
+      conn
+        .execute(
+          "UPDATE pages SET version = ? WHERE id = ?",
+          rusqlite::params![MAX_SAFE_JS_INT, page.id],
+        )
+        .expect("restore ceiling version");
+
       // 4. restore_page_core (from trash) refuses version + 1 overflow.
       repo::soft_delete_page_core(conn, &page.id, "body", RecoveryActor::LocalClient)
         .expect("soft delete");
