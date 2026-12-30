@@ -68,6 +68,14 @@ fn if_none_match_rfc9110_byte_oriented_rules() {
     &headers_with(&[b" , , \"other\" , , W/\"att-123\" , "]),
     tag
   ));
+  assert!(if_none_match_matches(
+    &headers_with(&[b"", b"\"att-123\""]),
+    tag
+  ));
+  assert!(if_none_match_matches(
+    &headers_with(&[b"\"att-123\"", b""]),
+    tag
+  ));
 
   // Valid non-UTF-8 obs-text bytes (0x80..=0xFF) in opaque-tag.
   assert!(if_none_match_matches(
@@ -102,7 +110,18 @@ fn if_none_match_rfc9110_byte_oriented_rules() {
     &headers_with(&[b"*", b"\"att-123\""]),
     tag
   ));
+  assert!(!if_none_match_matches(
+    &headers_with(&[b"\"att-123\"", b"*"]),
+    tag
+  ));
   assert!(!if_none_match_matches(&headers_with(&[b"*, *"]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"*", b"*"]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"*", b""]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"", b"*"]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"*", b"   "]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"\t", b"*"]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b"*, "]), tag));
+  assert!(!if_none_match_matches(&headers_with(&[b", *"]), tag));
 
   // Malformed headers fail closed (never match).
   assert!(!if_none_match_matches(

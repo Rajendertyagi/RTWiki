@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn apply_pragmas_preserves_durability_and_sets_bounded_cache_size() {
+fn apply_pragmas_preserves_durability_and_sqlite_defaults() {
   let path = std::env::temp_dir().join(format!(
     "rtwiki-pragmas-apply-{}.sqlite",
     uuid::Uuid::new_v4()
@@ -18,7 +18,10 @@ fn apply_pragmas_preserves_durability_and_sets_bounded_cache_size() {
   assert_eq!(read_pragma(&conn, "foreign_keys"), Some(1));
   assert_eq!(read_pragma(&conn, "busy_timeout"), Some(BUSY_TIMEOUT_MS));
   assert_eq!(read_pragma(&conn, "synchronous"), Some(SYNCHRONOUS_FULL));
-  assert_eq!(read_pragma(&conn, "cache_size"), Some(CACHE_SIZE_KIB));
+  // Bundled SQLite defaults remain untouched (no speculative tuning overrides).
+  assert_eq!(read_pragma(&conn, "cache_size"), Some(-2000));
+  assert_eq!(read_pragma(&conn, "temp_store"), Some(0));
+  assert_eq!(read_pragma(&conn, "mmap_size"), Some(0));
   drop(conn);
   for suffix in ["", "-wal", "-shm"] {
     let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));

@@ -28,15 +28,18 @@ fn is_etagc(byte: u8) -> bool {
 /// - Scans quoted entity-tags directly (never splits on commas inside quotes).
 /// - Tolerates empty list members (RFC 9110 §5.6.1.2).
 /// - Rejects mixed wildcard/tag lists (`*, "id"`, `"id", *`, or `*` alongside
-///   another header carrying tags) and any malformed member by failing closed
-///   (`false` -> fall through to `200 OK`).
+///   any other `If-None-Match` header field, even an empty/whitespace-only one)
+///   and any malformed member by failing closed (`false` -> fall through to
+///   `200 OK`).
 pub(super) fn if_none_match_matches(headers: &HeaderMap, current_opaque_tag: &[u8]) -> bool {
+  let mut header_count: usize = 0;
   let mut wildcard_count: usize = 0;
   let mut saw_tag = false;
   let mut saw_comma = false;
   let mut matched = false;
 
   for value in headers.get_all(header::IF_NONE_MATCH) {
+    header_count += 1;
     let raw = value.as_bytes();
     let mut i = 0;
 
@@ -111,7 +114,7 @@ pub(super) fn if_none_match_matches(headers: &HeaderMap, current_opaque_tag: &[u
   }
 
   if wildcard_count > 0 {
-    return wildcard_count == 1 && !saw_tag && !saw_comma;
+    return wildcard_count == 1 && header_count == 1 && !saw_tag && !saw_comma;
   }
   matched
 }

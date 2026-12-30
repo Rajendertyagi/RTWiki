@@ -26,10 +26,6 @@ pub const AUTO_VACUUM_INCREMENTAL: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5000;
 /// `synchronous = FULL` readback value.
 pub const SYNCHRONOUS_FULL: i64 = 2;
-/// Bounded per-connection SQLite page cache (-32768 KiB = 32 MiB, allocated lazily).
-/// Replaces bundled SQLite's compiled -2000 KiB (~2 MiB) default; verified by
-/// WP-3E Rust-native benchmarks with zero durability changes.
-pub const CACHE_SIZE_KIB: i64 = -32_768;
 
 /// Storage pragmas applied together, before anything else.
 const STORAGE_PRAGMAS: [(&str, i64); 2] = [
@@ -105,8 +101,7 @@ pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
   conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
   // FULL, not NORMAL, and not left unset (see module docs).
   conn.pragma_update(None, "synchronous", "FULL")?;
-  // Bounded 32 MiB page cache for the main worker connection.
-  conn.pragma_update(None, "cache_size", CACHE_SIZE_KIB)?;
+
   Ok(PragmaReport {
     storage_stale,
     connection_mismatches: readback_mismatches(conn),

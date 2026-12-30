@@ -256,7 +256,9 @@ async fn seed_tier(db_path: &Path, spec: &TierSpec) {
   worker.close(Duration::from_secs(10)).await;
 }
 
-fn explain_hot_queries(conn: &Connection) {
+fn explain_hot_queries(conn: &Connection, tier_name: &str) {
+  // Exact production SQL statements from pages/repo/{search,hierarchy,revisions,trash}.rs
+  // and attachments/repo.rs (with representative bound literals for EXPLAIN QUERY PLAN).
   let queries: &[(&str, &str)] = &[
     (
       "tree_list",
@@ -264,19 +266,19 @@ fn explain_hot_queries(conn: &Connection) {
     ),
     (
       "list_child_refs_child",
-      "SELECT id, position FROM pages WHERE deleted_at IS NULL AND parent_id = 'page-00001' ORDER BY position ASC, id ASC",
+      "SELECT id, position FROM pages WHERE parent_id = 'page-00001' AND deleted_at IS NULL ORDER BY position, rowid",
     ),
     (
       "list_child_refs_root",
-      "SELECT id, position FROM pages WHERE deleted_at IS NULL AND parent_id IS NULL ORDER BY position ASC, id ASC",
+      "SELECT id, position FROM pages WHERE parent_id IS NULL AND deleted_at IS NULL ORDER BY position, rowid",
     ),
     (
       "content_search_like",
-      "SELECT p.id FROM pages p INNER JOIN search_index si ON si.page_id = p.id WHERE p.deleted_at IS NULL AND (si.title LIKE '%needle_token%' ESCAPE '\\' OR si.content LIKE '%needle_token%' ESCAPE '\\') ORDER BY p.updated_at DESC, p.rowid DESC LIMIT 50 OFFSET 0",
+      "SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version FROM pages p INNER JOIN search_index si ON si.page_id = p.id WHERE p.deleted_at IS NULL AND (si.title LIKE '%needle_token%' ESCAPE '\\' OR si.content LIKE '%needle_token%' ESCAPE '\\') ORDER BY p.updated_at DESC, p.rowid DESC LIMIT 50 OFFSET 0",
     ),
     (
       "list_revisions",
-      "SELECT id, page_id, version, title, content, page_type, parent_id, icon, color, is_template, is_snippet, capture_kind, actor, captured_at FROM page_revisions WHERE page_id = 'page-00001' ORDER BY version DESC, captured_at DESC, rowid DESC LIMIT 50",
+      "SELECT id, page_id, version, title, content, page_type, parent_id, position, search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at, icon, color, is_template, is_snippet FROM page_revisions WHERE page_id = 'page-00001' ORDER BY captured_at DESC, rowid DESC LIMIT 50",
     ),
     (
       "list_operations",
@@ -284,15 +286,19 @@ fn explain_hot_queries(conn: &Connection) {
     ),
     (
       "list_trashed_pages",
-      "SELECT id, title FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+      "SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+    ),
+    (
+      "list_attachments_page",
+      "SELECT id, mime_type, byte_size, kind, (extracted_text IS NOT NULL AND extracted_text <> '') AS has_extracted_text, original_name FROM attachments WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 50 OFFSET 0",
     ),
     (
       "list_attachments",
-      "SELECT id, mime_type, byte_size, original_name, checksum, created_at, bytes_stored, kind, deleted_at FROM attachments WHERE deleted_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 50 OFFSET 0",
+      "SELECT id, mime_type, byte_size, kind, NULL AS extracted_text, original_name, checksum, created_at, deleted_at FROM attachments WHERE deleted_at IS NULL ORDER BY created_at DESC",
     ),
   ];
 
-  println!("\n=== EXPLAIN QUERY PLAN (Large DB) ===");
+  println!("\n=== EXPLAIN QUERY PLAN ({tier_name} DB) ===");
   for (label, sql) in queries {
     let mut stmt = conn
       .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -392,7 +398,7 @@ async fn run_one(db_path: &Path, spec: &TierSpec, variant: Variant) -> RunMetric
       }
       let trash_list_ms = t.elapsed().as_secs_f64() * 1000.0;
 
-      // Page write + revision + op log (5 synchronous=FULL commits)
+      // Page + search_index update (5 synchronous=FULL commits; excludes revision/op-log inserts)
       let t = Instant::now();
       for w in 0..5 {
         conn
@@ -505,13 +511,14 @@ async fn wp3e_sqlite_tuning_benchmark() {
       seed_t0.elapsed().as_secs_f64()
     );
 
-    if spec.name == "Large" {
+    {
+      let tier_name = spec.name;
       let worker = DbWorker::start(db_path.clone(), test_logger())
         .await
         .expect("eqp worker");
       worker
-        .submit(|conn| {
-          explain_hot_queries(conn);
+        .submit(move |conn| {
+          explain_hot_queries(conn, tier_name);
           Ok(())
         })
         .await
@@ -577,5 +584,27 @@ async fn wp3e_sqlite_tuning_benchmark() {
         baseline_med = Some(med);
       }
     }
+  }
+}
+
+#[tokio::test]
+#[ignore = "WP-3E EXPLAIN QUERY PLAN verification across Small/Medium/Large tiers; run with -- --ignored --nocapture"]
+async fn wp3e_explain_query_plans_all_tiers() {
+  let dir = TempDir::new();
+  for spec in TIERS {
+    let db_path = dir.join(format!("eqp-{}.sqlite", spec.name.to_lowercase()));
+    seed_tier(&db_path, spec).await;
+    let tier_name = spec.name;
+    let worker = DbWorker::start(db_path, test_logger())
+      .await
+      .expect("eqp worker");
+    worker
+      .submit(move |conn| {
+        explain_hot_queries(conn, tier_name);
+        Ok(())
+      })
+      .await
+      .expect("eqp");
+    worker.close(Duration::from_secs(5)).await;
   }
 }
