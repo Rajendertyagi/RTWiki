@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 import type {
+  BatchCreatePagesInput as GeneratedBatchCreatePagesInput,
   BatchDeletePagesInput as GeneratedBatchDeletePagesInput,
   BatchRestorePagesInput as GeneratedBatchRestorePagesInput,
   ConvertPageInput as GeneratedConvertPageInput,
@@ -15,6 +16,7 @@ import type {
 } from '../src/shared/contracts/generated/index.js'
 import type { NoteColor, NoteIcon } from '../src/shared/schemas/note-identity.js'
 import {
+  type BatchCreatePagesSchema,
   type BatchDeletePagesSchema,
   type BatchRestorePagesSchema,
   ConvertPageSchema,
@@ -54,6 +56,10 @@ type _CheckConvertInput = AssertBidirectional<
   z.input<typeof ConvertPageSchema>,
   GeneratedConvertPageInput
 >
+type _CheckBatchCreateInput = AssertBidirectional<
+  z.input<typeof BatchCreatePagesSchema>,
+  GeneratedBatchCreatePagesInput
+>
 type _CheckBatchDeleteInput = AssertBidirectional<
   z.input<typeof BatchDeletePagesSchema>,
   GeneratedBatchDeletePagesInput
@@ -73,9 +79,10 @@ const _typeChecks: [
   _CheckCreateInput,
   _CheckUpdateInput,
   _CheckConvertInput,
+  _CheckBatchCreateInput,
   _CheckBatchDeleteInput,
   _CheckBatchRestoreInput
-] = [true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true]
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER // 9007199254740991 (2^53 - 1)
 const UNSAFE_ABOVE = MAX_SAFE + 1 // 9007199254740992 (2^53)
@@ -99,7 +106,7 @@ const sampleRustPage: GeneratedPage = {
 
 describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A)', () => {
   test('compile-time bidirectional assignability checks are inhabited', () => {
-    expect(_typeChecks.length).toBe(11)
+    expect(_typeChecks.length).toBe(12)
   })
 
   test('PageSchema accepts serialized Rust Page with omitted or present backlinkCount', () => {

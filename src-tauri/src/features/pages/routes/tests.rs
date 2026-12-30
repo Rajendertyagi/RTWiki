@@ -20,7 +20,7 @@ fn inline_body_schemas_round_trip_to_the_capture_shapes() {
   assert_eq!(update["required"], json!(["version"]));
   assert_eq!(
     update["properties"]["version"]["maximum"],
-    json!(MAX_SAFE_INTEGER)
+    json!(MAX_SAFE_JS_INT)
   );
 }
 

@@ -358,6 +358,22 @@ pub fn duplicate_page_core(
     .and_then(|pos| ensure_safe_js_int(pos, 0, "position"))?;
 
   with_immediate_tx(conn, |conn| {
+    let max_later_position: Option<i64> = conn.query_row(
+      "SELECT MAX(position) FROM pages WHERE parent_id IS ? AND deleted_at IS NULL AND position > ?",
+      params![source.parent_id, source.position],
+      |row| row.get(0),
+    )?;
+    if let Some(max_pos) = max_later_position {
+      let shifted = max_pos
+        .checked_add(1)
+        .ok_or_else(|| {
+          PageError::Database(CoreError::IntegrityFailed(format!(
+            "sibling position {max_pos} cannot increment within JavaScript safe-integer range"
+          )))
+        })
+        .and_then(|pos| ensure_safe_js_int(pos, 0, "position"))?;
+      let _ = shifted;
+    }
     conn.execute(
       "UPDATE pages SET position = position + 1, structure_version = structure_version + 1 WHERE parent_id IS ? AND deleted_at IS NULL AND position > ?",
       params![source.parent_id, source.position],

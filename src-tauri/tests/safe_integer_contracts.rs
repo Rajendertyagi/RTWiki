@@ -474,7 +474,34 @@ async fn repo_cores_refuse_version_overflow_and_unsafe_stored_positions() {
         PageError::Database(CoreError::IntegrityFailed(_))
       ));
 
-      // 5. list_child_refs_core refuses unsafe stored position.
+      // 5. duplicate_page_core refuses shifting a later sibling past MAX_SAFE_JS_INT.
+      let sibling = repo::create_page_core(
+        conn,
+        &repo::CreatePageCoreArgs {
+          id: "44444444-4444-4444-8444-444444444444".to_string(),
+          title: "Later Sibling".to_string(),
+          page_type: rtwiki_lib::features::pages::models::PageType::Markdown,
+          content: String::new(),
+          search_content: String::new(),
+          parent_id: None,
+          position: MAX_SAFE_JS_INT,
+          icon: None,
+          color: None,
+          is_template: false,
+          is_snippet: false,
+        },
+      )
+      .expect("create ceiling sibling");
+      let err_dup = repo::duplicate_page_core(conn, &parent.id, None)
+        .expect_err("duplicate_page_core must reject later-sibling position overflow");
+      assert!(matches!(
+        err_dup,
+        PageError::Database(CoreError::IntegrityFailed(_))
+      ));
+      let sibling_after = repo::get_page_or_throw_core(conn, &sibling.id).expect("sibling intact");
+      assert_eq!(sibling_after.position, MAX_SAFE_JS_INT);
+
+      // 6. list_child_refs_core refuses unsafe stored position.
       conn
         .execute(
           "UPDATE pages SET position = ? WHERE id = ?",

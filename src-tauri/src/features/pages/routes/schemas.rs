@@ -26,7 +26,6 @@ pub(super) const VERSION_REQUIRED_MESSAGE: &str =
 // ---------------------------------------------------------------------------
 
 pub(super) const UUID_PATTERN: &str = "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$";
-pub(super) const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn schema_from(value: Value) -> RefOr<Schema> {
   RefOr::T(serde_json::from_value::<Schema>(value).expect("inline body schema must deserialize"))
@@ -77,7 +76,7 @@ pub(super) fn create_page_schema() -> Value {
 }
 
 pub(super) fn int_schema(minimum: i64) -> Value {
-  json!({"type": "integer", "minimum": minimum, "maximum": MAX_SAFE_INTEGER})
+  json!({"type": "integer", "minimum": minimum, "maximum": MAX_SAFE_JS_INT})
 }
 
 /// `POST /api/pages` body (`CreatePageSchema`).
