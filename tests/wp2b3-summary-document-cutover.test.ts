@@ -239,8 +239,17 @@ describe('WP-2-B3: Restore lifecycle fence (pre-start block & generation fencing
     readDeferred.resolve(jsonResponse({ page: docV1 }))
     writeDeferred.resolve(jsonResponse({ page: docV2 }))
 
-    await expect(inFlightRead).rejects.toBeInstanceOf(ApiError)
-    await expect(inFlightWrite).rejects.toBeInstanceOf(ApiError)
+    const [readResult, writeResult] = await Promise.allSettled([inFlightRead, inFlightWrite])
+    expect(readResult.status).toBe('rejected')
+    expect(writeResult.status).toBe('rejected')
+    if (readResult.status === 'rejected') {
+      expect(readResult.reason).toBeInstanceOf(ApiError)
+      expect((readResult.reason as ApiError).code).toBe('lifecycle_fenced')
+    }
+    if (writeResult.status === 'rejected') {
+      expect(writeResult.reason).toBeInstanceOf(ApiError)
+      expect((writeResult.reason as ApiError).code).toBe('lifecycle_fenced')
+    }
 
     // Neither stale response polluted observedVersions or TanStack Query cache.
     releaseRestoreBlock()
@@ -248,6 +257,29 @@ describe('WP-2-B3: Restore lifecycle fence (pre-start block & generation fencing
     await expect(api.updatePage(id, { title: 'After fence' })).rejects.toThrow(
       /version is unknown/i
     )
+  })
+
+  it('fences a late 409 response after restoration begins without latching a transport conflict', async () => {
+    const id = 'b1000000-0000-4000-8000-000000000003'
+    const writeDeferred = deferred<Response>()
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'PATCH' && String(input) === `/api/pages/${id}`) {
+        return writeDeferred.promise
+      }
+      throw new Error(`unexpected ${String(input)}`)
+    }) as typeof fetch
+
+    const inFlightWrite = api.updatePage(id, { title: 'Pre-restore 409', version: 1 })
+    beginRestoreFence()
+    writeDeferred.resolve(jsonResponse({ code: 'version_conflict', error: 'Conflict' }, 409))
+
+    await expect(inFlightWrite).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'lifecycle_fenced'
+    })
+    expect(api.isPageConflicted(id)).toBe(false)
+    releaseRestoreBlock()
   })
 })
 

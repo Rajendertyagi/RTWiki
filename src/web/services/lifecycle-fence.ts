@@ -10,6 +10,8 @@
  *    state if it settles after restoration starts or completes.
  */
 
+import { ApiError } from './api-error.js'
+
 let lifecycleGeneration = 1
 let restoreBlocked = false
 const resetListeners = new Set<() => void>()
@@ -89,6 +91,30 @@ export function releaseRestoreBlock(): number {
   restoreBlocked = false
   lifecycleGeneration += 1
   return lifecycleGeneration
+}
+
+export function assertRestoreFenceOpen(startGen?: number): void {
+  if (startGen !== undefined && lifecycleGeneration !== startGen) {
+    throw new ApiError({
+      code: 'lifecycle_fenced',
+      message: 'Request superseded by database restoration.',
+      retryable: false
+    })
+  }
+  if (restoreBlocked) {
+    throw new ApiError({
+      code: 'restore_in_progress',
+      message: 'Database restoration is in progress.',
+      retryable: false
+    })
+  }
+}
+
+export function isLifecycleFenceError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'lifecycle_fenced' || error.code === 'restore_in_progress')
+  )
 }
 
 /** @internal Test helper to reset restore fence state between test cases. */

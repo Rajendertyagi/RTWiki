@@ -1,6 +1,10 @@
 import type { PageDocument } from '@rtwiki/shared/contracts/pages'
 import { QueryClient, queryOptions } from '@tanstack/react-query'
-import { getLifecycleGeneration, onLifecycleReset } from './lifecycle-fence.js'
+import {
+  assertRestoreFenceOpen,
+  getLifecycleGeneration,
+  onLifecycleReset
+} from './lifecycle-fence.js'
 import * as api from './pages-api.js'
 
 /**
@@ -55,7 +59,7 @@ export function pageDocumentQueryOptions(id: string, client: QueryClient = appQu
       const startGen = getLifecycleGeneration()
       const fetched = await api.getPage(id, signal)
       if (getLifecycleGeneration() !== startGen) {
-        throw new Error('Request superseded by database restoration.')
+        assertRestoreFenceOpen(startGen)
       }
       const existing = client.getQueryData<PageDocument>(pageQueryKeys.document(id))
       if (existing && existing.version > fetched.version) {

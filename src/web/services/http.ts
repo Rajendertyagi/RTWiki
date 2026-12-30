@@ -4,7 +4,12 @@ import {
 } from '@rtwiki/shared/constants'
 import { isApiErrorCode } from '@rtwiki/shared/contracts/errors'
 import { ApiError } from './api-error.js'
-import { getLifecycleGeneration, isRestoreBlocked, isRestoreExemptUrl } from './lifecycle-fence.js'
+import {
+  assertRestoreFenceOpen,
+  getLifecycleGeneration,
+  isRestoreBlocked,
+  isRestoreExemptUrl
+} from './lifecycle-fence.js'
 
 export { ApiError }
 
@@ -412,13 +417,7 @@ export async function requestJson<T>(
   const perAttemptTimeout = timeoutMs ?? defaultTimeoutForMethod(method)
 
   const exemptFromRestoreFence = isRestoreExemptUrl(input)
-  if (!exemptFromRestoreFence && isRestoreBlocked()) {
-    throw new ApiError({
-      code: 'restore_in_progress',
-      message: 'Database restoration is in progress.',
-      retryable: false
-    })
-  }
+  if (!exemptFromRestoreFence) assertRestoreFenceOpen()
   const startLifecycleGen = getLifecycleGeneration()
 
   let lastError: unknown
@@ -426,6 +425,7 @@ export async function requestJson<T>(
     if (callerSignal?.aborted) {
       throw new DOMException('The operation was aborted.', 'AbortError')
     }
+    if (!exemptFromRestoreFence) assertRestoreFenceOpen(startLifecycleGen)
     let remaining = perAttemptTimeout
     if (shouldRetry) {
       const budget = deadline - nowMs()
@@ -441,18 +441,14 @@ export async function requestJson<T>(
         timeoutMs: remaining,
         fallbackError
       })
+      if (!exemptFromRestoreFence && getLifecycleGeneration() !== startLifecycleGen) {
+        assertRestoreFenceOpen(startLifecycleGen)
+      }
       if (!response.ok) throw errorFromRaw(response, text, fallbackError)
       if (bodyError !== undefined && response.status !== 204) {
         throw bodyError instanceof ApiError
           ? bodyError
           : invalidResponseError(response.status, 'unreadable response', fallbackError)
-      }
-      if (!exemptFromRestoreFence && getLifecycleGeneration() !== startLifecycleGen) {
-        throw new ApiError({
-          code: 'lifecycle_fenced',
-          message: 'Request superseded by database restoration.',
-          retryable: false
-        })
       }
       if (response.status === 204 || text.trim().length === 0) {
         return parseWithSchema<T>(undefined, schema, response.status, fallbackError)
@@ -477,7 +473,12 @@ export async function requestJson<T>(
       if (callerSignal?.aborted || isAbortError(error)) throw error
       const isRetryableError =
         error instanceof ApiError && error.retryable && attempt < attemptCap && nowMs() < deadline
-      if (shouldRetry && isRetryableError) {
+      if (
+        shouldRetry &&
+        isRetryableError &&
+        (exemptFromRestoreFence ||
+          (!isRestoreBlocked() && getLifecycleGeneration() === startLifecycleGen))
+      ) {
         lastError = error
         continue
       }
