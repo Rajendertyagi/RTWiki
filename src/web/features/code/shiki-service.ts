@@ -183,14 +183,52 @@ async function createEngine(): Promise<HighlighterCore> {
  * in it executes until the first call, and by then Vite has had the whole route to
  * emit `shiki/core` as its own chunk.
  */
+let resolvedHighlighter: HighlighterCore | null = null
+
 export function getHighlighter(): Promise<HighlighterCore> {
-  highlighterPromise ??= createEngine().catch((cause: unknown) => {
-    // A failed build must not be cached, or one transient failure disables
-    // highlighting for the rest of the session with no way to retry.
-    highlighterPromise = null
-    throw cause
-  })
+  highlighterPromise ??= createEngine()
+    .then((engine) => {
+      resolvedHighlighter = engine
+      return engine
+    })
+    .catch((cause: unknown) => {
+      // A failed build must not be cached, or one transient failure disables
+      // highlighting for the rest of the session with no way to retry.
+      highlighterPromise = null
+      resolvedHighlighter = null
+      throw cause
+    })
   return highlighterPromise
+}
+
+/**
+ * Loads one language by canonical ID or alias into the shared highlighter.
+ * Throws for languages outside `CODE_LANGUAGES` so callers like BlockNote can
+ * cleanly mark unsupported languages and fall back to plain text.
+ */
+export async function loadCodeLanguage(name: string): Promise<void> {
+  const canonical = resolveCodeLanguage(name)
+  if (!canonical) throw new Error(`Unsupported code language: ${name}`)
+  const highlighter = await getHighlighter()
+  await ensureLanguage(highlighter, canonical)
+}
+
+/** Ensures both light and dark themes are loaded on the shared highlighter. */
+export async function ensureAllCodeThemes(): Promise<void> {
+  const highlighter = await getHighlighter()
+  await Promise.all([
+    ensureTheme(highlighter, CODE_THEMES.light.id),
+    ensureTheme(highlighter, CODE_THEMES.dark.id)
+  ])
+}
+
+/** Explicitly disposes the shared Shiki highlighter and clears all cached loaders. */
+export function disposeHighlighter(): void {
+  resolvedHighlighter?.dispose()
+  resolvedHighlighter = null
+  highlighterPromise = null
+  languagePromises.clear()
+  themePromises.clear()
 }
 
 /**
@@ -275,7 +313,5 @@ export async function highlightToTokens(
  * Resetting one of the three pieces of module state is not a reset.
  */
 export function __resetHighlighterForTests(): void {
-  highlighterPromise = null
-  languagePromises.clear()
-  themePromises.clear()
+  disposeHighlighter()
 }

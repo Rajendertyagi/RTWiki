@@ -2,7 +2,8 @@ import { Box, Skeleton, Stack } from '@mantine/core'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import type {
   FileNoteSurfaceSettlement,
@@ -90,7 +91,7 @@ const EMPTY_LINKABLE_PAGES: Array<{
   content: string
 }> = []
 
-export function PageWorkspace({
+export const PageWorkspace = memo(function PageWorkspace({
   page,
   editorId = 'main',
   onSaveContent,
@@ -377,7 +378,7 @@ export function PageWorkspace({
       </div>
     </div>
   )
-}
+})
 
 /**
  * Editor surface for the open page, mounted one frame after the workspace

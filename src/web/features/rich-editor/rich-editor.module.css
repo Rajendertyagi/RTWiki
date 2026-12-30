@@ -199,7 +199,9 @@
 
 /* Broken internal link (target deleted): visible but clearly marked. The
    stored href keeps the page ID so the link can be repaired or removed. */
-.blockNoteWrapper :global(a.rtwiki-broken-link) {
+.blockNoteWrapper :global(a.rtwiki-broken-link),
+.blockNoteWrapper :global(a:has(.rtwiki-broken-link)),
+.blockNoteWrapper :global(.rtwiki-broken-link) {
   text-decoration: line-through wavy var(--mantine-color-red-filled);
   color: var(--mantine-color-red-filled);
   cursor: not-allowed;

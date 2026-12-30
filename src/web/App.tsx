@@ -28,7 +28,7 @@ import {
 } from './app-lazy-views.js'
 import { BackendLifecycleOverlay } from './components/backend-lifecycle-overlay.js'
 import { CloseDialog } from './components/close-dialog.js'
-import { pageTypeLabel } from './components/page-type-badge.js'
+
 import { WindowChrome } from './components/window-chrome.js'
 import { UI_TEXT } from './config/index.js'
 import { debugLog } from './diagnostics/debug-log.js'
@@ -38,12 +38,7 @@ import {
 } from './features/backup/restore-status-banner.js'
 import { ScheduleNotifierHost } from './features/calendar/schedule-notifications.js'
 import { Dashboard } from './features/dashboard/dashboard.js'
-import type { FileNoteStatus } from './features/file-note/file-note-workspace.js'
-import {
-  caretPositionLabel,
-  type EditorStatus,
-  selectionCountLabel
-} from './features/html-editor/use-codemirror.js'
+
 import { PageWorkspace } from './features/pages/page-workspace.js'
 import {
   buildTemplateContent,
@@ -66,7 +61,11 @@ import {
   resetLayoutPreferences,
   saveLayoutPreferences
 } from './features/workspace/layout-preferences.js'
-import { StatusBar, type StatusSaveState } from './features/workspace/status-bar.js'
+import type { StatusSaveState } from './features/workspace/save-state.js'
+import {
+  createWorkspaceStatusStore,
+  type WorkspaceStatusStore
+} from './features/workspace/status-store.js'
 import { useBuildUpdate } from './features/workspace/use-build-update.js'
 import {
   loadWorkspaceSession,
@@ -74,6 +73,7 @@ import {
   saveWorkspaceSession,
   type WorkspaceStorage
 } from './features/workspace/workspace-session.js'
+import { WorkspaceStatusBar } from './features/workspace/workspace-status-bar.js'
 import { useCloseRequest } from './hooks/use-close-request.js'
 import { usePagesController } from './hooks/use-pages-controller.js'
 import { useRestoreOperation } from './hooks/use-restore-operation.js'
@@ -95,7 +95,7 @@ import {
 } from './services/import-api.js'
 import { isNativeMode } from './services/native-bridge.js'
 import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
-import { formatFileNoteStatus } from './util/format-size.js'
+
 import { pagePreviewText } from './util/page-preview-text.js'
 import { recordRecentPage } from './util/recent-pages.js'
 
@@ -154,6 +154,13 @@ export function App(): JSX.Element {
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
   const mainSettlementRef = useRef<(() => SurfaceSettlementSnapshot | null) | null>(null)
   const mainIsDirtyRef = useRef(false)
+  // Isolated external store for the global status bar (useSyncExternalStore)
+  // so caret moves and save-state changes never re-render App, Sidebar, or TabStrip.
+  const statusStoreRef = useRef<WorkspaceStatusStore | null>(null)
+  if (!statusStoreRef.current) {
+    statusStoreRef.current = createWorkspaceStatusStore()
+  }
+  const statusStore = statusStoreRef.current
   const quickEditHandleRef = useRef<{
     flush: () => Promise<boolean>
     isDirty: () => boolean
@@ -539,8 +546,7 @@ export function App(): JSX.Element {
       void (async () => {
         try {
           if (await flushQuietly()) {
-            setEditorStatus(null)
-            setFileNoteStatus(null)
+            statusStore.clearEditorStatus()
             controller.selectPage(targetId)
             syncHistory(targetId, true, committedHistoryRef)
           } else {
@@ -575,14 +581,13 @@ export function App(): JSX.Element {
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [controller, flushQuietly])
+  }, [controller, flushQuietly, statusStore])
 
   const handleSelectPage = useCallback(
     async (id: string | null): Promise<boolean> => {
       if (isCloseQuiesced()) return false
       if (!(await flushQuietly())) return false
-      setEditorStatus(null)
-      setFileNoteStatus(null)
+      statusStore.clearEditorStatus()
       controller.selectPage(id)
       if (id !== null) {
         // Genuinely-opened tracking for the Ctrl+K finder.
@@ -595,7 +600,7 @@ export function App(): JSX.Element {
       syncHistory(id, isPopstateRef.current, committedHistoryRef)
       return true
     },
-    [controller, flushQuietly]
+    [controller, flushQuietly, statusStore]
   )
 
   /*
@@ -769,8 +774,7 @@ export function App(): JSX.Element {
     setSettingsOpen(false)
     setCalendarOpen(false)
     setTrashOpen(false)
-    setEditorStatus(null)
-    setFileNoteStatus(null)
+    statusStore.clearEditorStatus()
     controller.selectPage(null)
     // The URL must follow the selection. Going Home without this left
     // `?page=<id>` in the address bar, and since a deep link is honoured on
@@ -786,13 +790,8 @@ export function App(): JSX.Element {
     setTreeOpen(!defaults.treeCollapsed)
   }
 
-  // Lifted editor status for the global application status bar.
-  const [pageSaveState, setPageSaveState] = useState<StatusSaveState>('saved')
   // True once the server is serving a newer build than this tab runs.
   const buildUpdateAvailable = useBuildUpdate()
-  const [pageSaveError, setPageSaveError] = useState<string | null>(null)
-  const [editorStatus, setEditorStatus] = useState<EditorStatus | null>(null)
-  const [fileNoteStatus, setFileNoteStatus] = useState<FileNoteStatus | null>(null)
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
@@ -976,8 +975,7 @@ export function App(): JSX.Element {
         const tabResult = closeManyInTabs(openTabs, trashedIds, activeId)
         setOpenTabs(tabResult.tabs)
         if (tabResult.activatePageId !== activeId) {
-          setEditorStatus(null)
-          setFileNoteStatus(null)
+          statusStore.clearEditorStatus()
           controller.selectPage(tabResult.activatePageId)
           syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
         }
@@ -994,8 +992,7 @@ export function App(): JSX.Element {
       const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
       setOpenTabs(tabResult.tabs)
       if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
-        setEditorStatus(null)
-        setFileNoteStatus(null)
+        statusStore.clearEditorStatus()
         controller.selectPage(tabResult.activatePageId)
         syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
       }
@@ -1014,8 +1011,7 @@ export function App(): JSX.Element {
     const result = closeInTabs(openTabs, pageId, controller.selectedPage?.id ?? null)
     setOpenTabs(result.tabs)
     if (isActive) {
-      setEditorStatus(null)
-      setFileNoteStatus(null)
+      statusStore.clearEditorStatus()
       controller.selectPage(result.activatePageId)
       // Closing a tab is a navigation and the URL must follow it. Without
       // this, closing the last tab left `?page=<id>` in the address bar and a
@@ -1062,6 +1058,26 @@ export function App(): JSX.Element {
     [controller]
   )
 
+  const handleStatusHome = useCallback((): void => {
+    void handleSelectPage(null)
+  }, [handleSelectPage])
+  const handleStatusOpenPage = useCallback(
+    (id: string): void => {
+      void handleSelectPage(id)
+    },
+    [handleSelectPage]
+  )
+  const handleStatusRetry = useCallback((): void => {
+    void flushQuietly()
+  }, [flushQuietly])
+  const handleWorkspaceSaveStateChange = useCallback(
+    (state: { isDirty: boolean; saveState: StatusSaveState; error?: string | null }): void => {
+      mainIsDirtyRef.current = state.isDirty
+      statusStore.setSaveState(state.saveState, state.error ?? null)
+    },
+    [statusStore]
+  )
+
   const handleWorkspaceClose = async (): Promise<void> => {
     if (isCloseQuiesced()) return
     const parentId = controller.selectedPage?.parentId ?? null
@@ -1085,47 +1101,15 @@ export function App(): JSX.Element {
   // page type + save state on any open page, and caret/selection/format status
   // while editing code; on the dashboard it shows the app is ready.
 
-  const globalStatusBar = controller.selectedPage ? (
-    <StatusBar
-      pageTypeLabel={pageTypeLabel(controller.selectedPage.pageType)}
-      page={controller.selectedPage}
+  const globalStatusBar = (
+    <WorkspaceStatusBar
+      store={statusStore}
+      selectedPage={controller.selectedPage}
       breadcrumb={breadcrumbTrail}
-      onHome={() => void handleSelectPage(null)}
-      onOpenPage={(id) => void handleSelectPage(id)}
-      saveState={pageSaveState}
-      saveError={pageSaveState === 'error' ? pageSaveError : null}
-      onRetry={() => void flushQuietly()}
-    >
-      {controller.selectedPage.pageType === 'file' ? (
-        fileNoteStatus ? (
-          <Text size="xs" c="dimmed" data-testid="status-file-badge">
-            {formatFileNoteStatus(fileNoteStatus)}
-          </Text>
-        ) : null
-      ) : editorStatus ? (
-        <>
-          <Text size="xs" c="dimmed" data-testid="status-caret-position">
-            {caretPositionLabel(editorStatus)}
-          </Text>
-          {editorStatus.selectedChars > 0 ? (
-            <Text size="xs" c="dimmed" data-testid="status-selection-count">
-              {selectionCountLabel(editorStatus.selectedChars)}
-            </Text>
-          ) : null}
-          {editorStatus.formatError !== null ? (
-            <Text size="xs" c="red" role="alert" data-testid="status-format-error">
-              {UI_TEXT.ideFormatErrorLabel}
-            </Text>
-          ) : null}
-        </>
-      ) : null}
-    </StatusBar>
-  ) : (
-    <StatusBar pageTypeLabel={UI_TEXT.appName} saveState="saved">
-      <Text size="xs" c="dimmed" data-testid="status-ready">
-        {UI_TEXT.ready}
-      </Text>
-    </StatusBar>
+      onHome={handleStatusHome}
+      onOpenPage={handleStatusOpenPage}
+      onRetry={handleStatusRetry}
+    />
   )
 
   // The tab strip has one home per runtime: inside the desktop chrome band
@@ -1342,13 +1326,9 @@ export function App(): JSX.Element {
                 flushRef.current = fn
               }}
               onSettlementRef={handleMainSettlementRef}
-              onSaveStateChange={(state) => {
-                mainIsDirtyRef.current = state.isDirty
-                setPageSaveState(state.saveState)
-                setPageSaveError(state.error ?? null)
-              }}
-              onEditorStatusChange={setEditorStatus}
-              onFileNoteStatusChange={setFileNoteStatus}
+              onSaveStateChange={handleWorkspaceSaveStateChange}
+              onEditorStatusChange={statusStore.setEditorStatus}
+              onFileNoteStatusChange={statusStore.setFileNoteStatus}
               onCreatePage={async (title) => {
                 const created = await controller.createPage(title, 'rich')
                 return created ? { id: created.id } : null

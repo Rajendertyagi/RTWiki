@@ -23,7 +23,7 @@ import {
   IconNavigation,
   IconSettings
 } from '@tabler/icons-react'
-import { useRef, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
@@ -125,7 +125,7 @@ interface SidebarProps {
   onShowBacklinkCountsChange?: (next: boolean) => void
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   pages,
   loading,
   error,
@@ -455,4 +455,4 @@ export function Sidebar({
       ) : null}
     </div>
   )
-}
+})

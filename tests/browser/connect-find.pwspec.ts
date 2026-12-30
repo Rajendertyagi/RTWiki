@@ -244,7 +244,7 @@ test.describe('connect and find', () => {
 
     await openNote(page, source)
     const anchor = page.locator('a[href^="#/page/"]').first()
-    await expect(anchor).toHaveClass(/rtwiki-broken-link/)
+    await expect(anchor.locator('.rtwiki-broken-link')).toHaveCount(1)
     await anchor.click()
     await expect(page.getByTestId('broken-link-notice')).toBeVisible()
     // Still on the same note (no navigation to a different page). The title is
@@ -255,7 +255,9 @@ test.describe('connect and find', () => {
     await seedRich(request, target)
     await page.reload()
     await openNote(page, source)
-    await expect(page.locator('a[href^="#/page/"]').first()).toHaveClass(/rtwiki-broken-link/)
+    await expect(
+      page.locator('a[href^="#/page/"]').first().locator('.rtwiki-broken-link')
+    ).toHaveCount(1)
   })
 
   test('Ctrl+K finder opens from every page type with keyboard navigation', async ({
@@ -488,7 +490,7 @@ test.describe('connect and find', () => {
     await openNote(page, source)
     const anchor = page.locator('a[href="https://example.com/docs"]').first()
     await expect(anchor).toBeVisible()
-    await expect(anchor).not.toHaveClass(/rtwiki-broken-link/)
+    await expect(anchor.locator('.rtwiki-broken-link')).toHaveCount(0)
   })
 
   test('more than 50 pages: finder still reaches pages beyond the first window', async ({

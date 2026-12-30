@@ -29,12 +29,25 @@ const IDLE_FALLBACK_MS = 2000
  * never load the dictionary and the feature would silently do nothing. The
  * timeout also bounds how long the underlines can be delayed on a busy thread.
  */
-function runWhenIdle(task: () => void): void {
+/** Last personal-words key loaded into the shared dictionary cache. */
+let lastAppliedWordsKey: string | null = null
+
+/** Test seam for resetting the module-scoped personal-words cache guard. */
+export function __resetSpellcheckHookCacheForTests(): void {
+  lastAppliedWordsKey = null
+}
+
+function runWhenIdle(task: () => void): () => void {
   if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(() => task(), { timeout: IDLE_FALLBACK_MS })
-    return
+    const id = window.requestIdleCallback(() => task(), { timeout: IDLE_FALLBACK_MS })
+    return () => {
+      window.cancelIdleCallback?.(id)
+    }
   }
-  setTimeout(task, 200)
+  const timer = setTimeout(task, 200)
+  return () => {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -72,11 +85,14 @@ export function useSpellcheck(
     let cancelled = false
 
     const words = wordsKey.length > 0 ? wordsKey.split('\n') : []
-    // A changed personal list must be re-taught from scratch: the engine keeps
-    // what it has learned and offers no way to unlearn a word.
-    if (wordsKey.length > 0) resetSpellCheckerCache()
+    // Reset the shared dictionary only when the personal word list actually changes;
+    // switching between notes with the same personal list reuses the cached 552 kB engine.
+    if (lastAppliedWordsKey !== null && lastAppliedWordsKey !== wordsKey) {
+      resetSpellCheckerCache()
+    }
+    lastAppliedWordsKey = wordsKey
 
-    runWhenIdle(() => {
+    const cancelIdle = runWhenIdle(() => {
       if (cancelled) return
       void loadSpellChecker(words, loadNspellEngine).then((checker) => {
         if (cancelled || !checker) return
@@ -90,6 +106,7 @@ export function useSpellcheck(
 
     return () => {
       cancelled = true
+      cancelIdle()
     }
   }, [editor, holder, enabled, wordsKey])
 }

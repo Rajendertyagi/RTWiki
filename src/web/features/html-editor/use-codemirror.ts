@@ -1,4 +1,9 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import {
+  autocompletion,
+  type CompletionSource,
+  closeBrackets,
+  closeBracketsKeymap
+} from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { css } from '@codemirror/lang-css'
 import { html } from '@codemirror/lang-html'
@@ -18,7 +23,7 @@ import {
   indentUnit
 } from '@codemirror/language'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
-import { Compartment, EditorState, type Extension } from '@codemirror/state'
+import { Compartment, EditorState, type Extension, type StateEffect } from '@codemirror/state'
 import {
   type Command,
   drawSelection,
@@ -32,7 +37,6 @@ import {
 } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
 import { registerCompositionProbe } from '../../services/close-quiesce.js'
-import { domCompletionSource } from '../code/dom-completion.js'
 import { EDITOR_LANGUAGES, loadEditorLanguage } from '../code/editor-language-loader.js'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
 
@@ -79,11 +83,19 @@ export function selectionCountLabel(count: number): string {
  * language data (the same mechanism the lang-* packages use for their own
  * sources), so it activates only where those languages are active.
  */
+let domCompletionModulePromise: Promise<typeof import('../code/dom-completion.js')> | null = null
+
+const lazyDomCompletionSource: CompletionSource = async (context) => {
+  domCompletionModulePromise ??= import('../code/dom-completion.js')
+  const { domCompletionSource } = await domCompletionModulePromise
+  return domCompletionSource(context)
+}
+
 const domCompletion = [
-  javascriptLanguage.data.of({ autocomplete: domCompletionSource }),
-  jsxLanguage.data.of({ autocomplete: domCompletionSource }),
-  typescriptLanguage.data.of({ autocomplete: domCompletionSource }),
-  tsxLanguage.data.of({ autocomplete: domCompletionSource })
+  javascriptLanguage.data.of({ autocomplete: lazyDomCompletionSource }),
+  jsxLanguage.data.of({ autocomplete: lazyDomCompletionSource }),
+  typescriptLanguage.data.of({ autocomplete: lazyDomCompletionSource }),
+  tsxLanguage.data.of({ autocomplete: lazyDomCompletionSource })
 ]
 
 function nativeLanguageExtension(language: CodeEditorLanguage): Extension | null {
@@ -213,6 +225,14 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
   const indentCompartmentRef = useRef(new Compartment())
   const extraExtensionsCompartmentRef = useRef(new Compartment())
   const readOnlyCompartmentRef = useRef(new Compartment())
+  const appliedCompartmentsRef = useRef<{
+    wordWrap: boolean
+    fontSize: number
+    indentUnit: string | undefined
+    extraExtensions: Extension[] | undefined
+    readOnly: boolean | undefined
+  } | null>(null)
+  const statsRafRef = useRef<number | null>(null)
   const emitStats = (view: EditorView): void => {
     const head = view.state.selection.main.head
     const line = view.state.doc.lineAt(head)
@@ -222,7 +242,17 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       selectedChars: view.state.selection.main.to - view.state.selection.main.from
     })
   }
-
+  const scheduleEmitStats = (view: EditorView): void => {
+    if (typeof requestAnimationFrame !== 'function') {
+      emitStats(view)
+      return
+    }
+    if (statsRafRef.current !== null) return
+    statsRafRef.current = requestAnimationFrame(() => {
+      statsRafRef.current = null
+      if (viewRef.current === view) emitStats(view)
+    })
+  }
   // The editor is constructed exactly once per pane mount; value/onChange/
   // language flow through refs plus the sync effects below.
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time view construction; options flow via refs and the sync effects
@@ -255,13 +285,13 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           // Provides the search state/panel required by searchKeymap and the
           // toolbar's Find/Replace commands.
           search(),
-          wrapCompartmentRef.current.of([]),
+          wrapCompartmentRef.current.of(options.wordWrap ? EditorView.lineWrapping : []),
           extraExtensionsCompartmentRef.current.of(options.extraExtensions ?? []),
           readOnlyCompartmentRef.current.of(
             options.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
           ),
           fontCompartmentRef.current.of(
-            EditorView.theme({ '&': { fontSize: `${BASE_FONT_SIZE}px` } })
+            EditorView.theme({ '&': { fontSize: `${options.fontSize}px` } })
           ),
           htmlEditorHighlighting,
           htmlEditorTheme,
@@ -282,21 +312,33 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
               onChangeRef.current(doc)
             }
             if (update.docChanged || update.selectionSet) {
-              emitStats(update.view)
+              scheduleEmitStats(update.view)
             }
           })
         ]
       })
     })
     viewRef.current = view
+    appliedCompartmentsRef.current = {
+      wordWrap: options.wordWrap,
+      fontSize: options.fontSize,
+      indentUnit: options.indentUnit,
+      extraExtensions: options.extraExtensions,
+      readOnly: options.readOnly
+    }
     const unregisterProbe = registerCompositionProbe(
       `cm-${nextCodeMirrorProbeId++}`,
       () => view.composing || view.compositionStarted
     )
     return () => {
+      if (statsRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(statsRafRef.current)
+        statsRafRef.current = null
+      }
       unregisterProbe()
       view.destroy()
       viewRef.current = null
+      appliedCompartmentsRef.current = null
     }
   }, [])
 
@@ -341,62 +383,58 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     })
   }, [options.value])
 
-  // Word-wrap toggle reconfigures in place -- never a remount, never a draft
-  // reset.
+  // Batch reactive compartment updates into a single transaction (zero extra
+  // dispatches on initial mount, since EditorState.create seeds all compartments).
   useEffect(() => {
     const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: wrapCompartmentRef.current.reconfigure(
-        options.wordWrap ? EditorView.lineWrapping : []
-      )
-    })
-  }, [options.wordWrap])
+    const prev = appliedCompartmentsRef.current
+    if (!view || !prev) return
 
-  // Font-size changes reconfigure in place.
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: fontCompartmentRef.current.reconfigure(
-        EditorView.theme({ '&': { fontSize: `${options.fontSize}px` } })
+    const effects: StateEffect<unknown>[] = []
+    if (prev.wordWrap !== options.wordWrap) {
+      effects.push(
+        wrapCompartmentRef.current.reconfigure(options.wordWrap ? EditorView.lineWrapping : [])
       )
-    })
-  }, [options.fontSize])
-
-  // Indent-unit changes reconfigure in place, so a Code Note's indent setting
-  // takes effect on the next indentation command without remounting the view.
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: indentCompartmentRef.current.reconfigure(
-        indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)
+      prev.wordWrap = options.wordWrap
+    }
+    if (prev.fontSize !== options.fontSize) {
+      effects.push(
+        fontCompartmentRef.current.reconfigure(
+          EditorView.theme({ '&': { fontSize: `${options.fontSize}px` } })
+        )
       )
-    })
-  }, [options.indentUnit])
-
-  // Extra extensions reconfigure in place when the caller passes a new array
-  // identity (see the option's contract: memoize the array, and read changing
-  // state from refs). Never a remount, never a draft reset.
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: extraExtensionsCompartmentRef.current.reconfigure(options.extraExtensions ?? [])
-    })
-  }, [options.extraExtensions])
-
-  // Read-only state reconfigures in place via its own compartment.
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    view.dispatch({
-      effects: readOnlyCompartmentRef.current.reconfigure(
-        options.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
+      prev.fontSize = options.fontSize
+    }
+    if (prev.indentUnit !== options.indentUnit) {
+      effects.push(
+        indentCompartmentRef.current.reconfigure(
+          indentUnit.of(options.indentUnit ?? DEFAULT_INDENT_UNIT)
+        )
       )
-    })
-  }, [options.readOnly])
+      prev.indentUnit = options.indentUnit
+    }
+    if (prev.extraExtensions !== options.extraExtensions) {
+      effects.push(extraExtensionsCompartmentRef.current.reconfigure(options.extraExtensions ?? []))
+      prev.extraExtensions = options.extraExtensions
+    }
+    if (prev.readOnly !== options.readOnly) {
+      effects.push(
+        readOnlyCompartmentRef.current.reconfigure(
+          options.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
+        )
+      )
+      prev.readOnly = options.readOnly
+    }
+    if (effects.length > 0) {
+      view.dispatch({ effects })
+    }
+  }, [
+    options.wordWrap,
+    options.fontSize,
+    options.indentUnit,
+    options.extraExtensions,
+    options.readOnly
+  ])
   return {
     attach: (element: HTMLDivElement | null) => {
       hostRef.current = element

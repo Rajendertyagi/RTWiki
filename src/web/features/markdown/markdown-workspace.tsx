@@ -36,7 +36,16 @@ import { IconEye, IconPencil } from '@tabler/icons-react'
  * conflict.
  */
 import './katex-layered.css'
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { updatePage } from '../../services/pages-api.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -647,15 +656,16 @@ export default function MarkdownPageWorkspace({
     [resolvePageTitle, resolvePageContent, pageId]
   )
 
+  // Defer preview HTML and outline derivation so typing in CodeMirror stays responsive;
+  // autosave (`updateMarkdown` -> `notifyEdit`) always reads live `draft` synchronously.
+  const deferredDraft = useDeferredValue(draft)
+
   const html = useMemo(
-    () => renderMarkdownWithBuiltOptions(draft, markdownOptions),
-    [draft, markdownOptions]
+    () => renderMarkdownWithBuiltOptions(deferredDraft, markdownOptions),
+    [deferredDraft, markdownOptions]
   )
 
-  // The outline follows the draft, not the saved document, so it updates as the
-  // reader types. It is built by the same lexer that renders the preview, so the
-  // entry order and the heading order cannot drift apart.
-  const outline = useMemo(() => extractMarkdownOutline(draft), [draft])
+  const outline = useMemo(() => extractMarkdownOutline(deferredDraft), [deferredDraft])
 
   // Preview element, so an outline click can scroll to the heading it names.
   const previewRef = useRef<HTMLDivElement | null>(null)

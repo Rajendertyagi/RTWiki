@@ -6,6 +6,7 @@ import type { AutosaveStatus } from './autosave-controller.js'
 import '@blocknote/core/fonts/inter.css'
 import './blocknote-layered.css'
 import { Alert, Button, Stack, Text } from '@mantine/core'
+import { useDebouncedCallback } from '@mantine/hooks'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { parseInternalLinkHref } from '@rtwiki/shared/schemas/page-links'
@@ -31,6 +32,11 @@ import {
 import { IncludeContext, type IncludeContextValue } from './blocks/include-block.js'
 import { LinkedPageContext, type LinkedPageContextValue } from './blocks/linked-page-block.js'
 import { createTrackedBlockNoteUploader } from './blocks/upload-attachment.js'
+import {
+  createBrokenLinkExtensionFactory,
+  createBrokenLinkHolder,
+  refreshBrokenLinkDecorations
+} from './broken-link-extension.js'
 import {
   containUnknownBlocks,
   createDefaultDocument,
@@ -103,10 +109,17 @@ export function RichEditor({
   onOpenPage,
   onQuickEditPage
 }: RichEditorProps): JSX.Element {
-  const parseResult = parseStoredDocument(storedContent)
+  const parseResult = useMemo(() => parseStoredDocument(storedContent), [storedContent])
   const [showResetConfirm, setShowResetConfirm] = useState(false)
   const [hasReset, setHasReset] = useState(false)
   const [resetSeq, setResetSeq] = useState(0)
+  const initialDocument = useMemo(
+    () =>
+      hasReset
+        ? createDefaultDocument()
+        : containUnknownBlocks(parseResult.document ?? createDefaultDocument(), KNOWN_BLOCK_TYPES),
+    [hasReset, parseResult.document]
+  )
 
   const handleSave = async (pid: string, content: string): Promise<void> => {
     if (onSaveContent) {
@@ -273,10 +286,6 @@ export function RichEditor({
     )
   }
 
-  const initialDocument = hasReset
-    ? createDefaultDocument()
-    : containUnknownBlocks(parseResult.document ?? createDefaultDocument(), KNOWN_BLOCK_TYPES)
-
   return (
     <div className={classes.editorRoot} data-testid="rich-editor">
       {/* `onReset` is the same destructive action the malformed-content screen
@@ -347,10 +356,18 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     onQuickEditPage
   } = props
   // Stable across renders: read by a ProseMirror plugin for the life of the page.
-  // editor state for the life of the page, so it must keep the same identity.
   const spellcheckHolderRef = useRef(createSpellcheckHolder())
   const spellcheckExtension = useMemo(
     () => createSpellcheckExtensionFactory(spellcheckHolderRef.current),
+    []
+  )
+
+  const knownPageIds = useMemo(() => new Set(linkablePages.map((p) => p.id)), [linkablePages])
+  const knownPageIdsRef = useRef(knownPageIds)
+  knownPageIdsRef.current = knownPageIds
+  const brokenLinkHolderRef = useRef(createBrokenLinkHolder(knownPageIds))
+  const brokenLinkExtension = useMemo(
+    () => createBrokenLinkExtensionFactory(brokenLinkHolderRef.current),
     []
   )
 
@@ -366,7 +383,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
 
   const editor = useCreateBlockNote(
     {
-      extensions: [spellcheckExtension, syntaxHighlightingExtension],
+      extensions: [spellcheckExtension, brokenLinkExtension, syntaxHighlightingExtension],
       schema: rtwikiBlockSchema,
       uploadFile: trackedUploadFile,
       initialContent: initialDocument as unknown as RTWikiPartialBlock[],
@@ -475,93 +492,33 @@ function RichEditorInner(props: InnerProps): JSX.Element {
     }
   }, [editor])
 
+  const scheduleOutlineUpdate = useDebouncedCallback((doc: typeof editor.document) => {
+    setOutline(extractOutline(doc))
+  }, 250)
+
   useEffect(() => {
     const subscription = editor.onChange(() => {
-      const content = JSON.stringify(editor.document)
+      const doc = editor.document
+      const content = JSON.stringify(doc)
       notifyEdit(content)
       reconcileBlockNoteEditorChange(editorInstanceId, editor as unknown as BlockNoteLikeEditor)
-      setOutline(extractOutline(editor.document))
+      scheduleOutlineUpdate(doc)
     })
     return () => {
       subscription()
+      scheduleOutlineUpdate.cancel()
     }
-  }, [editor, notifyEdit, editorInstanceId])
+  }, [editor, notifyEdit, editorInstanceId, scheduleOutlineUpdate])
 
   // ---- Internal wiki links ------------------------------------------------
-  const knownPageIds = useMemo(() => new Set(linkablePages.map((p) => p.id)), [linkablePages])
-  const knownPageIdsRef = useRef(knownPageIds)
-  knownPageIdsRef.current = knownPageIds
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const [brokenLinkNotice, setBrokenLinkNotice] = useState(false)
-
-  // Marks anchors whose target no longer exists. Pure DOM-level styling: the
-  // underlying link mark keeps its stored ID, so repairing (recreating the
-  // page) or removing the link stays a normal editing action.
+  // Marks anchors whose target no longer exists via ProseMirror DecorationSet.
+  // Underlying link marks keep their stored ID so repair/removal stays normal editing.
   useEffect(() => {
-    // Captured so this effect re-runs (and re-scans) when the page set changes.
-    const known = knownPageIds
-    const scan = (): void => {
-      const wrapper = wrapperRef.current
-      if (!wrapper) return
-      const anchors = wrapper.querySelectorAll(
-        'a[href^="#/page/"]'
-      ) as NodeListOf<HTMLAnchorElement>
-      // Stop ProseMirror's DOM observer while toggling classes so our attribute
-      // changes don't trigger a reconciliation that replaces the nodes and
-      // strips the class we just added. Only touch the observer when a change is
-      // needed to keep the stop/start window as small as possible.
-      const domObserver = (
-        editor as unknown as {
-          prosemirrorView?: { domObserver?: { stop: () => void; start: () => void } }
-        }
-      ).prosemirrorView?.domObserver
-      let stopped = false
-      try {
-        for (const anchor of anchors) {
-          const id = parseInternalLinkHref(anchor.getAttribute('href') ?? '')
-          const broken = id === null || !known.has(id)
-          if (anchor.classList.contains('rtwiki-broken-link') !== broken) {
-            if (!stopped) {
-              domObserver?.stop()
-              stopped = true
-            }
-            anchor.classList.toggle('rtwiki-broken-link', broken)
-          }
-        }
-      } finally {
-        if (stopped) domObserver?.start()
-      }
-    }
-    scan()
-    // Re-scan after edits (BN re-renders node views); debounced to once per
-    // second so typing never pays for it.
-    let timer: number | null = null
-    const schedule = (): void => {
-      if (timer !== null) window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        timer = null
-        scan()
-      }, 1000)
-    }
-    const unsub = editor.onChange(schedule)
-    // BlockNote renders anchors asynchronously after mount; editor.onChange does
-    // not fire for those DOM-only renders, so observe childList/subtree changes
-    // and schedule the same debounced scan. Attributes are intentionally not
-    // observed: scan() only toggles classes, and classList.toggle with a force
-    // argument is a no-op when state already matches, so this cannot loop.
-    const wrapper = wrapperRef.current
-    const observer =
-      wrapper && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            schedule()
-          })
-        : null
-    observer?.observe(wrapper as Node, { childList: true, subtree: true })
-    return () => {
-      unsub()
-      observer?.disconnect()
-      if (timer !== null) window.clearTimeout(timer)
-    }
+    brokenLinkHolderRef.current.knownPageIds = knownPageIds
+    const view = editor.prosemirrorView
+    if (view?.dom.isConnected) refreshBrokenLinkDecorations(view)
   }, [editor, knownPageIds])
 
   // Click interception: internal links navigate through the controller flow

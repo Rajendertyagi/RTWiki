@@ -34,35 +34,58 @@
  */
 import { SyntaxHighlightingExtension } from '@blocknote/core/extensions'
 import type { HighlighterGeneric } from '@shikijs/types'
-import { getHighlighter } from './shiki-service.js'
+import type { LanguageInput } from 'shiki/core'
+import {
+  disposeHighlighter,
+  ensureAllCodeThemes,
+  getHighlighter,
+  loadCodeLanguage
+} from './shiki-service.js'
+
+/**
+ * Adapts RTWiki's fine-grained `HighlighterCore` singleton to the
+ * `HighlighterGeneric` surface expected by BlockNote's `SyntaxHighlightingExtension`:
+ * - Pre-loads both light and dark themes so BlockNote's dual-theme lookup succeeds.
+ * - Resolves string language names in `loadLanguage(...)` through `CODE_LANGUAGES`
+ *   instead of failing on `HighlighterCore`'s grammar-object-only `loadLanguage`.
+ * - Delegates `dispose()` cleanly to `disposeHighlighter()`.
+ */
+export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<never, never>> {
+  const highlighter = await getHighlighter()
+  await ensureAllCodeThemes()
+
+  const adapter = new Proxy(highlighter, {
+    get(target, prop, receiver) {
+      if (prop === 'loadLanguage') {
+        return async (...langs: Array<string | LanguageInput>): Promise<void> => {
+          for (const lang of langs) {
+            if (typeof lang === 'string') {
+              await loadCodeLanguage(lang)
+            } else {
+              await target.loadLanguage(lang)
+            }
+          }
+        }
+      }
+      if (prop === 'dispose') {
+        return () => {
+          disposeHighlighter()
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+
+  return adapter as unknown as HighlighterGeneric<never, never>
+}
 
 /**
  * The BlockNote extension that turns on syntax highlighting, wired to RTWiki's
- * engine.
- *
- * Called once per editor instance and its result passed to `useCreateBlockNote`'s
- * `extensions`. The returned value is not itself stateful in a way RTWiki manages;
- * BlockNote owns the plugin's lifetime.
+ * shared fine-grained Shiki engine.
  */
 export function createSyntaxHighlightingExtension() {
   return SyntaxHighlightingExtension({
-    /**
-     * BlockNote calls this lazily — only when a node in the schema actually
-     * declares it should be highlighted. So a Rich Note with no code block never
-     * builds the highlighter, which is the behaviour that keeps Shiki out of the
-     * initial bundle even for editor users.
-     *
-     * The return type is widened to `HighlighterGeneric` because BlockNote's option
-     * type asks for the generic form. Its two type parameters are Shiki's
-     * `BundledLanguage` and `BundledTheme`, which are string-literal unions that
-     * exist **only** for `shiki/bundle` — the all-languages entry this project
-     * deliberately does not use. RTWiki's fine-grained highlighter loads grammars by
-     * dynamic import and carries no such union, so `never` is the accurate argument:
-     * it says "this highlighter is not typed against a bundled grammar list", which is
-     * true. `any` would also satisfy the signature but disables type checking for
-     * every value that flows through it, and the lint rule rightly rejects it.
-     */
-    createHighlighter: () =>
-      getHighlighter() as unknown as Promise<HighlighterGeneric<never, never>>
+    createHighlighter: createBlockNoteHighlighter
   })
 }

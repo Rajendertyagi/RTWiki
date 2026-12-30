@@ -17,7 +17,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { ActionIcon } from '@mantine/core'
 import { IconChevronLeft, IconChevronRight, IconX } from '@tabler/icons-react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { isNativeMode } from '../../services/native-bridge.js'
@@ -226,7 +226,7 @@ function TabItem({ tab, active, onSelect, onClose, onKeyDown }: TabItemProps): J
  * Tabs reorder by drag-and-drop and by Ctrl+Arrow for keyboard users, both
  * flowing through `moveInTabs` to guarantee single-source-of-truth ordering.
  */
-export function TabStrip({
+export const TabStrip = memo(function TabStrip({
   tabs,
   activePageId,
   onSelect,
@@ -395,4 +395,4 @@ export function TabStrip({
       </span>
     </div>
   )
-}
+})
