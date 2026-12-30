@@ -282,9 +282,27 @@ fn html_plain_text(content: &str) -> String {
   }
 }
 
+fn normalize_js_line_terminators(input: &str) -> std::borrow::Cow<'_, str> {
+  if !input.contains(['\r', '\u{2028}', '\u{2029}']) {
+    return std::borrow::Cow::Borrowed(input);
+  }
+  let mut out = String::with_capacity(input.len());
+  for ch in input.chars() {
+    match ch {
+      '\r' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+      _ => out.push(ch),
+    }
+  }
+  std::borrow::Cow::Owned(out)
+}
+
 fn markdown_to_plain_text(md: &str) -> String {
   let re = markdown_regexes();
-  let s = re.fenced_code.replace_all(md, " ");
+  // Rust's `(?m)` only treats `\n` as a line terminator, whereas ECMAScript
+  // `/m` treats `\n`, `\r`, `\u{2028}`, and `\u{2029}` as line terminators.
+  // 1-for-1 normalization preserves exact `^`/`$` boundaries and `\s?` steps.
+  let normalized = normalize_js_line_terminators(md);
+  let s = re.fenced_code.replace_all(&normalized, " ");
   let s = re.inline_code.replace_all(&s, "$1");
   let s = re.heading.replace_all(&s, "");
   let s = re.blockquote.replace_all(&s, "");

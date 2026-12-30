@@ -140,6 +140,13 @@
     "expectedPreview": "Bullet Numbered Title"
   },
   {
+    "name": "markdown_js_multiline_terminators_cr_ls_ps",
+    "pageType": "markdown",
+    "content": "{\"markdown\":\"Intro\\r# Heading\\r- Item\\u20281. Ordered\\u2029---\\u2028End\"}",
+    "expectedPlain": "Intro Heading Item Ordered End",
+    "expectedPreview": "Intro Heading Item Ordered End"
+  },
+  {
     "name": "utf16_truncation_exact_120_bmp_with_astral",
     "pageType": "code",
     "content": "{\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀tail\"}",
