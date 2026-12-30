@@ -282,7 +282,7 @@ async fn stage2_baseline_benchmarks() {
       )
     );
 
-    // 3. Benchmark existing paginated service::list_pages loop (limit=200)
+    // 3. Benchmark existing paginated service::list_pages loop (limit=50, matching live listAllPages)
     let mut list_loop_ms = Vec::with_capacity(10);
     let mut req_count = 0usize;
     let mut total_wire_bytes = 0usize;
@@ -299,7 +299,7 @@ async fn stage2_baseline_benchmarks() {
           &worker,
           &ListPagesOptions {
             search: None,
-            limit: 200,
+            limit: 50,
             offset,
             template: false,
             snippet: false,
@@ -329,7 +329,7 @@ async fn stage2_baseline_benchmarks() {
     assert_eq!(total_pages_seen, living);
     println!(
       "  {} | requests={req_count} wire_bytes={total_wire_bytes} ({:.2} MiB)",
-      stats_line("paginated list_pages(limit=200) full load", &list_loop_ms),
+      stats_line("paginated list_pages(limit=50) full load", &list_loop_ms),
       total_wire_bytes as f64 / (1024.0 * 1024.0)
     );
 

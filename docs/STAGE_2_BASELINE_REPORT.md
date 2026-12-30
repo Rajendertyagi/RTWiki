@@ -202,14 +202,14 @@ SEARCH p USING INDEX sqlite_autoindex_pages_1 (id=?)
 
 | Tier | Benchmark | Samples | Min (ms) | P50 (ms) | P95 (ms) | Max (ms) | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
-| 1k | `count_backlinks_by_target_core` (200 IDs) | 20 | 2.017 | **2.097** | 2.706 | 3.266 | Single page window |
-| 1k | `count_backlinks_by_target_core` (all 980 living IDs) | 20 | 4.710 | **5.292** | 5.836 | 6.269 | 500-ID chunked `IN`, `sum=2,900` |
-| 1k | Paginated `service::list_pages(limit=200)` full load | 10 | 55.309 | **56.148** | 64.073 | 64.073 | `5` calls, `2,326,313` B (`2.22 MiB`) JSON |
-| 1k | `repo::get_page_core` + JSON serialize | 20 | 0.006 | **0.007** | 0.008 | 0.009 | Avg doc JSON `2,346` B |
-| 5k | `count_backlinks_by_target_core` (200 IDs) | 20 | 14.501 | **15.459** | 16.250 | 17.111 | Single page window |
-| 5k | `count_backlinks_by_target_core` (all 4,880 living IDs) | 20 | 73.784 | **78.455** | 83.424 | 92.540 | 500-ID chunked `IN`, `sum=14,400` |
-| 5k | Paginated `service::list_pages(limit=200)` full load | 10 | 1,539.788 | **1,636.819** | 1,785.444 | 1,785.444 | `25` calls, `11,589,273` B (`11.05 MiB`) JSON |
-| 5k | `repo::get_page_core` + JSON serialize | 20 | 0.004 | **0.005** | 0.006 | 0.009 | Avg doc JSON `2,346` B |
+| 1k | `count_backlinks_by_target_core` (200 IDs) | 20 | 1.860 | **1.942** | 2.273 | 2.314 | Single page window |
+| 1k | `count_backlinks_by_target_core` (all 980 living IDs) | 20 | 4.493 | **4.848** | 5.713 | 5.886 | 500-ID chunked `IN`, `sum=2,900` |
+| 1k | Paginated `service::list_pages(limit=50)` full load | 10 | 167.151 | **172.996** | 211.282 | 211.282 | `20` calls, `2,326,658` B (`2.22 MiB`) JSON |
+| 1k | `repo::get_page_core` + JSON serialize | 20 | 0.006 | **0.006** | 0.008 | 0.016 | Avg doc JSON `2,346` B |
+| 5k | `count_backlinks_by_target_core` (200 IDs) | 20 | 14.451 | **14.977** | 16.970 | 17.597 | Single page window |
+| 5k | `count_backlinks_by_target_core` (all 4,880 living IDs) | 20 | 71.789 | **73.115** | 80.905 | 99.871 | 500-ID chunked `IN`, `sum=14,400` |
+| 5k | Paginated `service::list_pages(limit=50)` full load | 10 | 5,169.205 | **5,261.086** | 5,774.598 | 5,774.598 | `98` calls, `11,591,025` B (`11.05 MiB`) JSON |
+| 5k | `repo::get_page_core` + JSON serialize | 20 | 0.004 | **0.004** | 0.005 | 0.006 | Avg doc JSON `2,346` B |
 
 ### 6.4 Live Browser Initial Load, Wire Payload, First-Tree Render & Document-Open Latency (`scripts/measure-stage2-baseline.ts`)
 

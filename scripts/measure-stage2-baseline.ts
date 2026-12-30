@@ -14,7 +14,18 @@
  *   bun scripts/measure-stage2-baseline.ts [--seed-dir <dir>]
  */
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  closeSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  symlinkSync
+} from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -34,6 +45,8 @@ interface LoadSample {
   listWireBytes: number
   listContentLengthBytes: number
   treeEndpointCount: number
+  treeWireBytes: number
+  totalPagesWireBytes: number
 }
 
 interface TierResult {
@@ -43,6 +56,9 @@ interface TierResult {
   firstTreeP95Ms: number
   listRequestCount: number
   listWireBytes: number
+  treeEndpointCount: number
+  treeWireBytes: number
+  totalPagesWireBytes: number
   docOpenSamplesMs: number[]
   docOpenMinMs: number
   docOpenMedianMs: number
@@ -99,9 +115,47 @@ function ensureCorpora(seedDir: string): void {
   }
 }
 
-async function waitForHealth(baseUrl: string, timeoutMs = 30_000): Promise<void> {
+async function allocateFreePort(): Promise<number> {
+  return new Promise((resolvePort, rejectPort) => {
+    const probe = createServer()
+    probe.unref()
+    probe.once('error', rejectPort)
+    probe.listen({ port: 0, host: '127.0.0.1' }, () => {
+      const addr = probe.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      probe.close((err) => {
+        if (err || port <= 0) rejectPort(err ?? new Error('Failed to allocate loopback port'))
+        else resolvePort(port)
+      })
+    })
+  })
+}
+
+function removeDirBestEffort(dir: string): void {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+      return
+    } catch {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+    }
+  }
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    // Ignore transient Windows handle locks on temp directories.
+  }
+}
+
+async function waitForHealth(
+  baseUrl: string,
+  child: ChildProcess,
+  logFiles: string[],
+  timeoutMs = 30_000
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (child.exitCode !== null) break
     try {
       const res = await fetch(`${baseUrl}/health`)
       if (res.ok) return
@@ -110,16 +164,35 @@ async function waitForHealth(baseUrl: string, timeoutMs = 30_000): Promise<void>
     }
     await new Promise((r) => setTimeout(r, 200))
   }
-  throw new Error(`RTWiki server at ${baseUrl} did not become healthy within ${timeoutMs}ms`)
+  const details = logFiles
+    .filter((p) => existsSync(p))
+    .map((p) => `--- ${p} ---\n${readFileSync(p, 'utf8').trim()}`)
+    .filter((s) => !s.endsWith('---'))
+    .join('\n')
+  throw new Error(
+    `RTWiki server at ${baseUrl} did not become healthy within ${timeoutMs}ms${details ? `\n${details}` : ''}`
+  )
 }
 
-function startServer(stageDir: string, port: number): ChildProcess {
+function startServer(
+  stageDir: string,
+  port: number,
+  stdoutLog: string,
+  stderrLog: string
+): ChildProcess {
   const exe = join(stageDir, 'RTWiki.exe')
-  return spawn(exe, ['--browser', '--no-open', '--port', String(port)], {
-    cwd: stageDir,
-    stdio: 'ignore',
-    windowsHide: true
-  })
+  const stdoutFd = openSync(stdoutLog, 'w')
+  const stderrFd = openSync(stderrLog, 'w')
+  try {
+    return spawn(exe, ['--browser', '--no-open', '--port', String(port)], {
+      cwd: stageDir,
+      stdio: ['ignore', stdoutFd, stderrFd],
+      windowsHide: true
+    })
+  } finally {
+    closeSync(stdoutFd)
+    closeSync(stderrFd)
+  }
 }
 
 async function stopServer(child: ChildProcess): Promise<void> {
@@ -146,11 +219,7 @@ function pageTitle(i: number): string {
   return i % 17 === 0 ? `Architecture Spec ${padded}` : `Wiki Page ${padded}`
 }
 
-async function measureTier(
-  tier: (typeof TIERS)[number],
-  seedDbPath: string,
-  port: number
-): Promise<TierResult> {
+async function measureTier(tier: (typeof TIERS)[number], seedDbPath: string): Promise<TierResult> {
   const workRoot = join(tmpdir(), `rtwiki-stage2-b0-${tier}-${Date.now()}`)
   const stageDir = join(workRoot, 'app')
   const dataDir = join(workRoot, 'data')
@@ -161,13 +230,19 @@ async function measureTier(
   copyFileSync(seedDbPath, join(dataDir, 'rtwiki.sqlite'))
   symlinkSync(dataDir, join(stageDir, 'data'), 'junction')
 
+  const port = await allocateFreePort()
   const baseUrl = `http://127.0.0.1:${port}`
-  const server = startServer(stageDir, port)
+  const stdoutLog = join(workRoot, 'shell.stdout.log')
+  const stderrLog = join(workRoot, 'shell.stderr.log')
+  const server = startServer(stageDir, port, stdoutLog, stderrLog)
   const browser = await chromium.launch({ headless: true })
 
   try {
-    await waitForHealth(baseUrl)
-
+    await waitForHealth(baseUrl, server, [
+      stdoutLog,
+      stderrLog,
+      join(stageDir, 'logs', 'rtwiki.log')
+    ])
     const loadSamples: LoadSample[] = []
     for (let rep = 1; rep <= LOAD_REPS; rep++) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -177,12 +252,21 @@ async function measureTier(
       let listWireBytes = 0
       let listContentLengthBytes = 0
       let treeEndpointCount = 0
+      let treeWireBytes = 0
       const pendingReads: Promise<void>[] = []
 
       page.on('response', (res) => {
         const url = new URL(res.url())
-        if (url.pathname === '/api/pages/tree') {
+        if (url.pathname === '/api/pages/tree' && res.request().method() === 'GET') {
           treeEndpointCount += 1
+          pendingReads.push(
+            res
+              .body()
+              .then((buf) => {
+                treeWireBytes += buf.byteLength
+              })
+              .catch(() => {})
+          )
         }
         if (url.pathname === '/api/pages' && res.request().method() === 'GET') {
           listRequestCount += 1
@@ -215,7 +299,9 @@ async function measureTier(
         listRequestCount,
         listWireBytes,
         listContentLengthBytes,
-        treeEndpointCount
+        treeEndpointCount,
+        treeWireBytes,
+        totalPagesWireBytes: listWireBytes + treeWireBytes
       })
       await context.close()
     }
@@ -260,6 +346,9 @@ async function measureTier(
       firstTreeP95Ms: round2(percentile(treeTimes, 0.95)),
       listRequestCount: loadSamples[0]?.listRequestCount ?? 0,
       listWireBytes: loadSamples[0]?.listWireBytes ?? 0,
+      treeEndpointCount: loadSamples[0]?.treeEndpointCount ?? 0,
+      treeWireBytes: loadSamples[0]?.treeWireBytes ?? 0,
+      totalPagesWireBytes: loadSamples[0]?.totalPagesWireBytes ?? 0,
       docOpenSamplesMs,
       docOpenMinMs: sortedDocs[0] ?? 0,
       docOpenMedianMs: round2(percentile(docOpenSamplesMs, 0.5)),
@@ -269,7 +358,7 @@ async function measureTier(
   } finally {
     await browser.close()
     await stopServer(server)
-    rmSync(workRoot, { recursive: true, force: true })
+    removeDirBestEffort(workRoot)
   }
 }
 
@@ -287,17 +376,15 @@ async function main(): Promise<void> {
 
   const results: TierResult[] = []
   try {
-    for (let i = 0; i < TIERS.length; i++) {
-      const tier = TIERS[i]
-      const res = await measureTier(tier, join(seedDir, `${tier}.sqlite`), 8191 + i)
+    for (const tier of TIERS) {
+      const res = await measureTier(tier, join(seedDir, `${tier}.sqlite`))
       results.push(res)
     }
   } finally {
     if (!providedSeedDir) {
-      rmSync(seedDir, { recursive: true, force: true })
+      removeDirBestEffort(seedDir)
     }
   }
-
   console.log(JSON.stringify({ capturedAt: new Date().toISOString(), results }, null, 2))
 }
 
