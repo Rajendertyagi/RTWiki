@@ -222,18 +222,16 @@ export async function ensureAllCodeThemes(): Promise<void> {
   ])
 }
 
-/** Explicitly disposes the shared Shiki highlighter and clears all cached loaders. */
+/**
+ * Application-level teardown for the shared Shiki highlighter.
+ * Individual editors must never call this; RTWiki owns the shared engine lifetime.
+ */
 export function disposeHighlighter(): void {
   resolvedHighlighter?.dispose()
   resolvedHighlighter = null
   highlighterPromise = null
   languagePromises.clear()
   themePromises.clear()
-  // Also clear BlockNote's global SyntaxHighlightingExtension symbol caches so a
-  // subsequent editor never reuses a parser bound to the disposed HighlighterCore.
-  const globalCache = globalThis as Record<symbol, unknown>
-  delete globalCache[Symbol.for('blocknote.shikiHighlighterPromise')]
-  delete globalCache[Symbol.for('blocknote.shikiParser')]
 }
 
 /**

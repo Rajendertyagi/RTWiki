@@ -35,20 +35,25 @@
 import { SyntaxHighlightingExtension } from '@blocknote/core/extensions'
 import type { HighlighterGeneric } from '@shikijs/types'
 import type { LanguageInput } from 'shiki/core'
-import {
-  disposeHighlighter,
-  ensureAllCodeThemes,
-  getHighlighter,
-  loadCodeLanguage
-} from './shiki-service.js'
+import { CODE_LANGUAGES, resolveCodeLanguage } from './code-registry.js'
+import { ensureAllCodeThemes, getHighlighter, loadCodeLanguage } from './shiki-service.js'
+
+const LANG_NORMALIZING_METHODS = new Set([
+  'codeToTokens',
+  'codeToTokensBase',
+  'codeToTokensWithThemes',
+  'codeToHtml'
+])
 
 /**
- * Adapts RTWiki's fine-grained `HighlighterCore` singleton to the
+ * Adapts RTWiki's application-owned `HighlighterCore` singleton to the public
  * `HighlighterGeneric` surface expected by BlockNote's `SyntaxHighlightingExtension`:
  * - Pre-loads both light and dark themes so BlockNote's dual-theme lookup succeeds.
- * - Resolves string language names in `loadLanguage(...)` through `CODE_LANGUAGES`
- *   instead of failing on `HighlighterCore`'s grammar-object-only `loadLanguage`.
- * - Delegates `dispose()` cleanly to `disposeHighlighter()`.
+ * - Resolves string language names and aliases (`js`, `jsx`, `ts`, `tsx`, `sh`, etc.)
+ *   through `CODE_LANGUAGES` in `loadLanguage`, `getLoadedLanguages`, and `codeToTokens*`
+ *   so Rich Editor code blocks have full parity with Markdown code fences.
+ * - Treats `dispose()` as a no-op because RTWiki owns the shared engine lifetime at
+ *   application scope; individual editors must never destroy the shared highlighter.
  */
 export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<never, never>> {
   const highlighter = await getHighlighter()
@@ -61,21 +66,44 @@ export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<n
           for (const lang of langs) {
             if (typeof lang === 'string') {
               await loadCodeLanguage(lang)
-              // BlockNote checks `getLoadedLanguages().includes(lang)` on the next pass;
-              // throw if the loaded grammar does not register this exact name/alias so
-              // BlockNote caches it as unsupported instead of retrying loadLanguage in a loop.
-              if (!target.getLoadedLanguages().includes(lang)) {
-                throw new Error(`Shiki grammar did not register language identifier: ${lang}`)
-              }
             } else {
               await target.loadLanguage(lang)
             }
           }
         }
       }
+      if (prop === 'getLoadedLanguages') {
+        return (): string[] => {
+          const loaded = new Set(target.getLoadedLanguages())
+          for (const entry of CODE_LANGUAGES) {
+            if (loaded.has(entry.id)) {
+              for (const alias of entry.aliases) {
+                loaded.add(alias)
+              }
+            }
+          }
+          return [...loaded]
+        }
+      }
+      if (typeof prop === 'string' && LANG_NORMALIZING_METHODS.has(prop)) {
+        const fn = Reflect.get(target, prop, receiver) as (
+          code: string,
+          options: Record<string, unknown>
+        ) => unknown
+        return (code: string, options: Record<string, unknown>) => {
+          const rawLang = options?.lang
+          if (typeof rawLang === 'string') {
+            const canonical = resolveCodeLanguage(rawLang)
+            if (canonical && canonical !== rawLang) {
+              return fn.call(target, code, { ...options, lang: canonical })
+            }
+          }
+          return fn.call(target, code, options)
+        }
+      }
       if (prop === 'dispose') {
         return () => {
-          disposeHighlighter()
+          // Application-owned shared singleton: individual editors must not dispose it.
         }
       }
       const value = Reflect.get(target, prop, receiver)

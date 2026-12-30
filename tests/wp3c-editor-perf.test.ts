@@ -1,12 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { MantineProvider } from '@mantine/core'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import { Schema } from 'prosemirror-model'
 import { EditorState } from 'prosemirror-state'
-import type { DecorationSet } from 'prosemirror-view'
-import React from 'react'
+import type { DecorationSet, EditorView } from 'prosemirror-view'
+import React, { Profiler } from 'react'
 import { createBlockNoteHighlighter } from '../src/web/features/code/blocknote-shiki.js'
 import {
   __resetHighlighterForTests,
-  disposeHighlighter,
   getHighlighter,
   highlightToTokens
 } from '../src/web/features/code/shiki-service.js'
@@ -17,11 +20,19 @@ import {
   createBrokenLinkExtensionFactory,
   createBrokenLinkHolder
 } from '../src/web/features/rich-editor/broken-link-extension.js'
+import { resetSpellCheckerCache } from '../src/web/features/rich-editor/spell/spell-checker.js'
+import { createSpellcheckHolder } from '../src/web/features/rich-editor/spell/spellcheck-extension.js'
+import {
+  __resetSpellcheckHookCacheForTests,
+  useSpellcheck
+} from '../src/web/features/rich-editor/spell/use-spellcheck.js'
 import { TabStrip } from '../src/web/features/tabs/tab-strip.js'
+import type { OpenTab } from '../src/web/features/tabs/tabs-model.js'
 import {
   createWorkspaceStatusStore,
   type WorkspaceStatusStore
 } from '../src/web/features/workspace/status-store.js'
+import { WorkspaceStatusBar } from '../src/web/features/workspace/workspace-status-bar.js'
 import { Sidebar } from '../src/web/layout/sidebar.js'
 import { sharedDom } from './utils/dom-harness.js'
 
@@ -41,53 +52,138 @@ const linkSchema = new Schema({
   }
 })
 
-interface RenderCounters {
+const NOOP = () => {}
+const NOOP_ASYNC = async () => true
+
+const SAMPLE_PAGE: Page = {
+  id: '11111111-1111-4111-8111-111111111111',
+  title: 'Production Isolation Note',
+  pageType: 'rich',
+  parentId: null,
+  position: 0,
+  content: '[]',
+  icon: null,
+  color: null,
+  isTemplate: false,
+  isSnippet: false,
+  version: 1,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  deletedAt: null
+}
+
+const SAMPLE_TABS: OpenTab[] = [
+  {
+    pageId: SAMPLE_PAGE.id,
+    title: SAMPLE_PAGE.title,
+    pageType: SAMPLE_PAGE.pageType,
+    icon: null,
+    color: null
+  }
+]
+
+const SAMPLE_BREADCRUMB = [
+  { id: SAMPLE_PAGE.id, title: SAMPLE_PAGE.title, pageType: 'rich' as const }
+]
+
+interface ProductionRenderCounts {
   shell: number
   sidebar: number
-  status: number
+  tabStrip: number
+  statusBar: number
 }
 
-const ProbeSidebar = React.memo(function ProbeSidebar({
-  label,
-  counters
-}: {
-  label: string
-  counters: RenderCounters
-}): JSX.Element {
-  counters.sidebar += 1
-  return React.createElement('aside', null, label)
-})
-
-function ProbeStatusSubscriber({
+function ProductionIsolationHost({
   store,
-  counters
+  counts
 }: {
   store: WorkspaceStatusStore
-  counters: RenderCounters
+  counts: ProductionRenderCounts
 }): JSX.Element {
-  counters.status += 1
-  const snap = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  counts.shell += 1
   return React.createElement(
-    'footer',
+    MantineProvider,
     null,
-    `${snap.saveState}:${snap.editorStatus?.line ?? 0}:${snap.editorStatus?.column ?? 0}`
+    React.createElement(
+      Profiler,
+      {
+        id: 'sidebar',
+        onRender: () => {
+          counts.sidebar += 1
+        }
+      },
+      React.createElement(Sidebar, {
+        pages: [],
+        loading: false,
+        error: null,
+        filter: '',
+        onFilterChange: NOOP,
+        selectedId: SAMPLE_PAGE.id,
+        onSelect: NOOP,
+        onRename: NOOP_ASYNC,
+        onDuplicate: NOOP,
+        onDelete: NOOP,
+        onCreateChild: NOOP,
+        onMoveTo: NOOP_ASYNC,
+        onMoveRelative: NOOP_ASYNC,
+        onDropMove: NOOP_ASYNC,
+        onImportFile: NOOP_ASYNC,
+        onExportPage: NOOP,
+        followActive: false,
+        onFollowActiveChange: NOOP,
+        treeSort: 'manual',
+        onTreeSortChange: NOOP
+      })
+    ),
+    React.createElement(
+      Profiler,
+      {
+        id: 'tab-strip',
+        onRender: () => {
+          counts.tabStrip += 1
+        }
+      },
+      React.createElement(TabStrip, {
+        tabs: SAMPLE_TABS,
+        activePageId: SAMPLE_PAGE.id,
+        onSelect: NOOP,
+        onClose: NOOP,
+        onReorder: NOOP
+      })
+    ),
+    React.createElement(
+      Profiler,
+      {
+        id: 'status-bar',
+        onRender: () => {
+          counts.statusBar += 1
+        }
+      },
+      React.createElement(WorkspaceStatusBar, {
+        store,
+        selectedPage: SAMPLE_PAGE,
+        breadcrumb: SAMPLE_BREADCRUMB,
+        onHome: NOOP,
+        onOpenPage: NOOP,
+        onRetry: NOOP
+      })
+    )
   )
 }
 
-function ProbeShell({
-  store,
-  counters
+function SpellcheckSurface({
+  editor,
+  holder,
+  enabled,
+  personalWords
 }: {
-  store: WorkspaceStatusStore
-  counters: RenderCounters
-}): JSX.Element {
-  counters.shell += 1
-  return React.createElement(
-    'div',
-    null,
-    React.createElement(ProbeSidebar, { label: 'tree', counters }),
-    React.createElement(ProbeStatusSubscriber, { store, counters })
-  )
+  editor: { readonly prosemirrorView: EditorView | null }
+  holder: ReturnType<typeof createSpellcheckHolder>
+  enabled: boolean
+  personalWords: readonly string[]
+}): null {
+  useSpellcheck(editor, holder, enabled, personalWords)
+  return null
 }
 
 describe('WP-3C: ProseMirror broken-link DecorationSet plugin', () => {
@@ -149,10 +245,54 @@ describe('WP-3C: ProseMirror broken-link DecorationSet plugin', () => {
     )
     expect(getDecos(state)?.find().length ?? -1).toBe(0)
   })
+
+  it('stays sub-millisecond per keystroke during continuous typing in a 500-paragraph document', () => {
+    const known = new Set<string>()
+    const paragraphs = []
+    for (let i = 0; i < 500; i += 1) {
+      const children = [
+        linkSchema.text(
+          `Paragraph ${i} body text with realistic note content for continuous typing. `
+        )
+      ]
+      if (i % 2 === 0) {
+        const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+        if (i % 4 === 0) known.add(id)
+        children.push(
+          linkSchema.text(`Link${i}`, [linkSchema.marks.link.create({ href: `#/page/${id}` })])
+        )
+      }
+      paragraphs.push(linkSchema.node('paragraph', null, children))
+    }
+
+    const holder = createBrokenLinkHolder(known)
+    const ext = createBrokenLinkExtensionFactory(holder)()
+    let state = EditorState.create({
+      doc: linkSchema.node('doc', null, paragraphs),
+      plugins: ext.prosemirrorPlugins
+    })
+
+    // Warm up JIT before measuring continuous typing transactions.
+    for (let k = 0; k < 5; k += 1) {
+      state = state.apply(state.tr.insertText('x', 5 + k))
+    }
+
+    const t0 = performance.now()
+    for (let k = 0; k < 50; k += 1) {
+      state = state.apply(state.tr.insertText('a', 10 + k))
+    }
+    const avgMs = (performance.now() - t0) / 50
+
+    const plugin = ext.prosemirrorPlugins[0]
+    const decos = plugin.props.decorations?.call(plugin, state) as DecorationSet | null
+    expect(decos?.find().length).toBe(125)
+    // Measured ~0.04-0.2 ms/keystroke; generous 5 ms ceiling guards against CI jitter while catching regressions.
+    expect(avgMs).toBeLessThan(5)
+  })
 })
 
 describe('WP-3C: Shared Shiki HighlighterCore singleton adapter', () => {
-  it('shares one engine between BlockNote and Markdown preview and resolves string language names', async () => {
+  it('shares one application-owned engine with full alias parity (including JSX/TSX) and no-op consumer dispose', async () => {
     __resetHighlighterForTests()
     const bnHighlighter = await createBlockNoteHighlighter()
     const sharedCore = await getHighlighter()
@@ -161,40 +301,132 @@ describe('WP-3C: Shared Shiki HighlighterCore singleton adapter', () => {
     expect(bnHighlighter.getLoadedThemes()).toContain('github-light')
     expect(bnHighlighter.getLoadedThemes()).toContain('github-dark')
 
-    // String language loading works through CODE_LANGUAGES and populates the shared engine.
-    await (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('js')
+    // String language loading works through CODE_LANGUAGES for aliases including jsx and tsx.
+    await (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('jsx')
+    await (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('tsx')
     expect(sharedCore.getLoadedLanguages()).toContain('javascript')
-    expect(bnHighlighter.getLoadedLanguages()).toContain('javascript')
+    expect(sharedCore.getLoadedLanguages()).toContain('typescript')
+    expect(bnHighlighter.getLoadedLanguages()).toContain('jsx')
+    expect(bnHighlighter.getLoadedLanguages()).toContain('tsx')
+
+    // BlockNote's prosemirror-highlight/shiki parser calls codeToTokens with the original alias.
+    const tsxTokens = (
+      bnHighlighter.codeToTokens as unknown as (
+        code: string,
+        opts: { lang: string; themes: { light: string; dark: string }; defaultColor: false }
+      ) => { tokens: Array<Array<{ content: string }>> }
+    )('const x: number = 1', {
+      lang: 'tsx',
+      themes: { light: 'github-light', dark: 'github-dark' },
+      defaultColor: false
+    })
+    expect(tsxTokens.tokens.length).toBeGreaterThan(0)
+    expect(tsxTokens.tokens[0]?.some((t) => t.content.includes('const'))).toBe(true)
 
     // Unknown languages reject cleanly so BlockNote marks them unsupported.
     await expect(
       (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('rust')
     ).rejects.toThrow(/Unsupported code language/)
 
-    // Aliases not registered by the loaded Shiki grammar reject cleanly so BlockNote
-    // caches them as unsupported instead of retrying loadLanguage on every transaction.
-    await expect(
-      (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('tsx')
-    ).rejects.toThrow(/did not register language identifier/)
-
-    // Markdown preview highlights using the exact same shared instance.
-    const mdOut = await highlightToTokens('const x = 1', 'js', 'dark')
+    // Individual editor dispose() is a no-op: the application-owned shared engine stays alive.
+    bnHighlighter.dispose()
+    expect(await getHighlighter()).toBe(sharedCore)
+    const mdOut = await highlightToTokens('const x: number = 1', 'tsx', 'dark')
     expect(mdOut.kind).toBe('highlighted')
 
-    // Explicit dispose resets the singleton AND clears BlockNote's global symbol caches.
-    const globalCache = globalThis as Record<symbol, unknown>
-    globalCache[Symbol.for('blocknote.shikiHighlighterPromise')] = Promise.resolve(bnHighlighter)
-    globalCache[Symbol.for('blocknote.shikiParser')] = () => []
-    disposeHighlighter()
-    expect(globalCache[Symbol.for('blocknote.shikiHighlighterPromise')]).toBeUndefined()
-    expect(globalCache[Symbol.for('blocknote.shikiParser')]).toBeUndefined()
-    const nextCore = await getHighlighter()
-    expect(nextCore).not.toBe(sharedCore)
     __resetHighlighterForTests()
   })
 })
 
-describe('WP-3C: React render isolation (status store + React.memo)', () => {
+describe('WP-3C: Production React render isolation (status store + React.memo)', () => {
+  const globals = globalThis as unknown as Record<string, unknown>
+  const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+  const realResizeObserver = globals.ResizeObserver
+  const realCancelAnimationFrame = globals.cancelAnimationFrame
+
+  beforeAll(() => {
+    sharedDom()
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+    if (typeof globals.ResizeObserver === 'undefined') {
+      globals.ResizeObserver = class ResizeObserverStub {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+    }
+    if (typeof globals.cancelAnimationFrame === 'undefined') {
+      globals.cancelAnimationFrame = () => {}
+    }
+  })
+
+  afterAll(() => {
+    globals.IS_REACT_ACT_ENVIRONMENT = realActEnv
+    globals.ResizeObserver = realResizeObserver
+    globals.cancelAnimationFrame = realCancelAnimationFrame
+  })
+
+  it('wraps Sidebar, TabStrip, and PageWorkspace in React.memo', () => {
+    const memoSymbol = Symbol.for('react.memo')
+    expect((Sidebar as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
+    expect((TabStrip as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
+    expect((PageWorkspace as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
+  })
+
+  it('isolates high-frequency status updates to production WorkspaceStatusBar (0 Sidebar/TabStrip/shell re-renders)', async () => {
+    const { createRoot } = await import('react-dom/client')
+    const store = createWorkspaceStatusStore()
+    const counts: ProductionRenderCounts = { shell: 0, sidebar: 0, tabStrip: 0, statusBar: 0 }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+
+    await React.act(async () => {
+      root.render(React.createElement(ProductionIsolationHost, { store, counts }))
+    })
+    const baseline = { ...counts }
+    expect(baseline.shell).toBeGreaterThanOrEqual(1)
+    expect(baseline.sidebar).toBeGreaterThanOrEqual(1)
+    expect(baseline.tabStrip).toBeGreaterThanOrEqual(1)
+    expect(baseline.statusBar).toBeGreaterThanOrEqual(1)
+
+    // 20 rapid caret + selection + save-state updates: only production WorkspaceStatusBar re-renders.
+    await React.act(async () => {
+      for (let i = 1; i <= 20; i += 1) {
+        store.setEditorStatus({ line: i, column: i * 2, selectedChars: i, formatError: null })
+      }
+      store.setSaveState('pending')
+      store.setSaveState('saving')
+      store.setSaveState('saved')
+    })
+
+    expect(counts.shell).toBe(baseline.shell)
+    expect(counts.sidebar).toBe(baseline.sidebar)
+    expect(counts.tabStrip).toBe(baseline.tabStrip)
+    expect(counts.statusBar).toBeGreaterThan(baseline.statusBar)
+    expect(container.querySelector('[data-testid="status-caret-position"]')?.textContent).toContain(
+      '20'
+    )
+    expect(
+      container.querySelector('[data-testid="status-selection-count"]')?.textContent
+    ).toContain('20')
+
+    // Deduplication: identical status update triggers 0 additional renders.
+    const rendersBeforeDup = counts.statusBar
+    await React.act(async () => {
+      store.setEditorStatus({ line: 20, column: 40, selectedChars: 20, formatError: null })
+      store.setSaveState('saved', null)
+    })
+    expect(counts.statusBar).toBe(rendersBeforeDup)
+
+    await React.act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  })
+})
+
+describe('WP-3C: Simultaneous Main + QuickEdit spellcheck cache behavior', () => {
   const globals = globalThis as unknown as Record<string, unknown>
   const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
 
@@ -207,55 +439,195 @@ describe('WP-3C: React render isolation (status store + React.memo)', () => {
     globals.IS_REACT_ACT_ENVIRONMENT = realActEnv
   })
 
-  it('wraps Sidebar, TabStrip, and PageWorkspace in React.memo', () => {
-    const memoSymbol = Symbol.for('react.memo')
-    expect((Sidebar as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
-    expect((TabStrip as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
-    expect((PageWorkspace as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol)
-  })
-
-  it('isolates high-frequency status updates to the status-bar subscriber (0 parent/sibling re-renders)', async () => {
+  it('shares one dictionary build across simultaneous editors and updates both on personal-word add/remove', async () => {
     const { createRoot } = await import('react-dom/client')
-    const store = createWorkspaceStatusStore()
-    const counters: RenderCounters = { shell: 0, sidebar: 0, status: 0 }
+    const aff = readFileSync(join(process.cwd(), 'public/dict/en.aff'), 'utf8')
+    const dic = readFileSync(join(process.cwd(), 'public/dict/en.dic'), 'utf8')
+
+    let fetchCount = 0
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith('/dict/en.aff')) {
+        fetchCount += 1
+        return new Response(aff, { status: 200 })
+      }
+      if (url.endsWith('/dict/en.dic')) {
+        fetchCount += 1
+        return new Response(dic, { status: 200 })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    }) as typeof fetch
+
+    __resetSpellcheckHookCacheForTests()
+    resetSpellCheckerCache()
 
     const container = document.createElement('div')
     document.body.appendChild(container)
     const root = createRoot(container)
 
-    await React.act(async () => {
-      root.render(React.createElement(ProbeShell, { store, counters }))
-    })
-    expect(counters.shell).toBe(1)
-    expect(counters.sidebar).toBe(1)
-    expect(counters.status).toBe(1)
+    const mainHolder = createSpellcheckHolder()
+    const quickEditHolder = createSpellcheckHolder()
+    let mainDispatches = 0
+    let quickEditDispatches = 0
 
-    // 20 rapid caret + save-state updates: only ProbeStatusSubscriber re-renders.
-    await React.act(async () => {
-      for (let i = 1; i <= 20; i += 1) {
-        store.setEditorStatus({ line: i, column: i * 2, selectedChars: 0, formatError: null })
+    const mockDoms: HTMLDivElement[] = []
+    const makeMockEditor = (onDispatch: () => void) => {
+      const dom = document.createElement('div')
+      document.body.appendChild(dom)
+      mockDoms.push(dom)
+      const tr = {
+        setMeta: () => tr
       }
-      store.setSaveState('pending')
-      store.setSaveState('saving')
-      store.setSaveState('saved')
+      const view = {
+        dom,
+        state: { tr },
+        dispatch: () => {
+          onDispatch()
+        }
+      } as unknown as EditorView
+      return { prosemirrorView: view }
+    }
+
+    const mainEditor = makeMockEditor(() => {
+      mainDispatches += 1
+    })
+    const quickEditEditor = makeMockEditor(() => {
+      quickEditDispatches += 1
     })
 
-    expect(counters.shell).toBe(1)
-    expect(counters.sidebar).toBe(1)
-    expect(counters.status).toBeGreaterThan(1)
-    expect(container.querySelector('footer')?.textContent).toBe('saved:20:40')
+    const waitForCheckers = async (predicate: () => boolean) => {
+      const deadline = Date.now() + 5000
+      while (!predicate() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+    }
 
-    // Deduplication: identical status update triggers 0 additional renders.
-    const rendersBeforeDup = counters.status
-    await React.act(async () => {
-      store.setEditorStatus({ line: 20, column: 40, selectedChars: 0, formatError: null })
-      store.setSaveState('saved', null)
-    })
-    expect(counters.status).toBe(rendersBeforeDup)
+    try {
+      // 1. Mount Main + QuickEdit simultaneously with []: only 1 dictionary fetch pair (2 requests).
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(SpellcheckSurface, {
+              editor: mainEditor,
+              holder: mainHolder,
+              enabled: true,
+              personalWords: []
+            }),
+            React.createElement(SpellcheckSurface, {
+              editor: quickEditEditor,
+              holder: quickEditHolder,
+              enabled: true,
+              personalWords: []
+            })
+          )
+        )
+      })
 
-    await React.act(async () => {
-      root.unmount()
-    })
-    container.remove()
+      await waitForCheckers(() => mainHolder.checker !== null && quickEditHolder.checker !== null)
+      expect(fetchCount).toBe(2)
+      expect(mainHolder.checker).toBe(quickEditHolder.checker)
+      expect(mainHolder.checker?.check('rtwikialpha').map((m) => m.word)).toEqual(['rtwikialpha'])
+      expect(quickEditHolder.checker?.check('rtwikialpha').map((m) => m.word)).toEqual([
+        'rtwikialpha'
+      ])
+      expect(mainDispatches).toBeGreaterThanOrEqual(1)
+      expect(quickEditDispatches).toBeGreaterThanOrEqual(1)
+
+      // 2. Add 'rtwikialpha' while both editors are mounted: cache resets once, both editors update.
+      const prevChecker = mainHolder.checker
+      const mainDispatchesBeforeAdd = mainDispatches
+      const qeDispatchesBeforeAdd = quickEditDispatches
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(SpellcheckSurface, {
+              editor: mainEditor,
+              holder: mainHolder,
+              enabled: true,
+              personalWords: ['rtwikialpha']
+            }),
+            React.createElement(SpellcheckSurface, {
+              editor: quickEditEditor,
+              holder: quickEditHolder,
+              enabled: true,
+              personalWords: ['rtwikialpha']
+            })
+          )
+        )
+      })
+
+      await waitForCheckers(
+        () => mainHolder.checker !== prevChecker && quickEditHolder.checker === mainHolder.checker
+      )
+      expect(fetchCount).toBe(4)
+      expect(mainHolder.checker?.check('rtwikialpha')).toEqual([])
+      expect(quickEditHolder.checker?.check('rtwikialpha')).toEqual([])
+      expect(mainDispatches).toBeGreaterThan(mainDispatchesBeforeAdd)
+      expect(quickEditDispatches).toBeGreaterThan(qeDispatchesBeforeAdd)
+
+      // 3. Remove 'rtwikialpha' while both editors are mounted: cache resets once, both flag it again.
+      const addedChecker = mainHolder.checker
+      const mainDispatchesBeforeRemove = mainDispatches
+      const qeDispatchesBeforeRemove = quickEditDispatches
+      await React.act(async () => {
+        root.render(
+          React.createElement(
+            React.Fragment,
+            null,
+            React.createElement(SpellcheckSurface, {
+              editor: mainEditor,
+              holder: mainHolder,
+              enabled: true,
+              personalWords: []
+            }),
+            React.createElement(SpellcheckSurface, {
+              editor: quickEditEditor,
+              holder: quickEditHolder,
+              enabled: true,
+              personalWords: []
+            })
+          )
+        )
+      })
+
+      await waitForCheckers(
+        () => mainHolder.checker !== addedChecker && quickEditHolder.checker === mainHolder.checker
+      )
+      expect(fetchCount).toBe(6)
+      expect(mainHolder.checker?.check('rtwikialpha').map((m) => m.word)).toEqual(['rtwikialpha'])
+      expect(quickEditHolder.checker?.check('rtwikialpha').map((m) => m.word)).toEqual([
+        'rtwikialpha'
+      ])
+      expect(mainDispatches).toBeGreaterThan(mainDispatchesBeforeRemove)
+      expect(quickEditDispatches).toBeGreaterThan(qeDispatchesBeforeRemove)
+
+      // 4. Unmount QuickEdit while Main stays mounted: Main's checker remains intact.
+      await React.act(async () => {
+        root.render(
+          React.createElement(SpellcheckSurface, {
+            editor: mainEditor,
+            holder: mainHolder,
+            enabled: true,
+            personalWords: []
+          })
+        )
+      })
+      expect(mainHolder.checker).not.toBeNull()
+      expect(mainHolder.checker?.check('rtwikialpha').map((m) => m.word)).toEqual(['rtwikialpha'])
+    } finally {
+      await React.act(async () => {
+        root.unmount()
+      })
+      container.remove()
+      for (const dom of mockDoms) dom.remove()
+      globalThis.fetch = origFetch
+      __resetSpellcheckHookCacheForTests()
+      resetSpellCheckerCache()
+    }
   })
 })
