@@ -9,11 +9,11 @@ Confidence labels: **VERIFIED** (read from code/config/tests) · **DOCUMENTED** 
 
 > **Superseded dependency versions and limits.** This is a point-in-time inspection of commit `9cf3a76`. The version numbers below describe that commit and are intentionally left unchanged. For the current, authoritative dependency versions see [DEPENDENCY_STATUS.md](DEPENDENCY_STATUS.md). Likewise, the attachment size limit and document-format details below describe that commit: the hard attachment ceiling is now **100 MB** with a separate **50 MB** advisory document warning, and the accepted format list is wider. For the current values see [AGENTS.md](../AGENTS.md) §8, [SECURITY.md](SECURITY.md) §3 and [ADR-015](adr/ADR-015-document-attachments.md).
 >
-> **Rust backend migration (Phases 9–10).** Since the Phase 9 cutover the application backend is the Rust crate in `src-tauri/` (Axum + Tokio + `rusqlite`), embedded in the Tauri shell `RTWiki.exe` ([ADR-060](adr/ADR-060-rust-backend-embedded-server.md)). The former Bun/Hono backend (`src/server/`) and the `RTWikiServer.exe` sidecar are **retired**; Rust/Axum embedded in `RTWiki.exe` is the only backend. Bun remains the frontend/workspace build, package and unit-test toolchain, and a legacy Bun-created backup fixture is retained so old backups can still be proved restorable. Statements below that call Bun the application runtime, cite `src/server/`, or say the desktop shell was never built, describe the earlier commit and are superseded.
+> **Rust backend migration (Phases 9–10 + Phase 0b retirement).** The application backend is the Rust crate in `src-tauri/` (Axum + Tokio + `rusqlite`), embedded in the Tauri shell `RTWiki.exe` ([ADR-060](adr/ADR-060-rust-backend-embedded-server.md)). The former Bun/Hono backend (`src/server/`) and the `RTWikiServer.exe` sidecar are **retired**; Rust/Axum embedded in `RTWiki.exe` is the only backend. Bun remains the frontend/workspace build, package and unit-test toolchain. Statements below that call Bun the application runtime, cite `src/server/`, or say the desktop shell was never built, describe the earlier historical commit and are superseded. For current post-Phase-3 status, see [RTWiki_Frontend_Rust_Integration_Durability_Plan.md](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) and [PHASE_3_MEASUREMENT_REPORT.md](PHASE_3_MEASUREMENT_REPORT.md).
 
 ---
 
-## 0. Current migration context (2026-12-20) - read this first
+## 0. Historical migration snapshot (2026-12-20; superseded — see Durability Plan & Phase 3 Measurement Report)
 
 **Repo/branch:** `D:\Temp\RTWiki`, `feature/rust-backend-migration`, HEAD `0022642` (pushed). `develop`/`main` remain untouched; nothing is merged.
 

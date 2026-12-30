@@ -2,6 +2,8 @@
 
 This document defines the security requirements and threat model for RTWiki. Because the application runs entirely offline on a shared family PC, the threat model focuses on local data integrity, accidental corruption, and malicious input from pasted content or uploaded files.
 
+> **Backend runtime note (ADR-060 / Phase 0b):** The former Bun/Hono server (`src/server/`), `officeparser`, and the `RTWikiServer.exe` sidecar are retired. All backend security controls below (Host/Origin guards, body/upload limits, content-based detection, worker-isolated `anydoc`/`pdf_oxide` parsing, `Content-Disposition` + per-response CSP, SQLite WAL + `synchronous = FULL`, and backup/restore validation) now live in the embedded Rust/Axum backend under `src-tauri/src/`. Historical `src/server/` path citations in the audit tables below reflect the pre-migration audit record.
+
 ## 1. Threat Model
 
 RTWiki runs on a single Windows PC with no network-facing attack surface by default. The primary threats are:

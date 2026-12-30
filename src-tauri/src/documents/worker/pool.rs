@@ -87,7 +87,7 @@ pub struct ParserWorkerPool {
   /// Persistent reaper handle; joined only after `is_finished()` confirms exit.
   pub(super) reaper_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
   /// Retry interval in milliseconds for unsettled workers in the reaper.
-  #[allow(dead_code)]
+  #[cfg(test)]
   pub(super) reaper_retry_interval_ms: Arc<AtomicUsize>,
   idle_timeout: Duration,
   /// Kill-on-close Job Object holding every worker this pool spawns, so they
@@ -139,6 +139,7 @@ impl ParserWorkerPool {
       idle: Arc::new(Mutex::new(Vec::new())),
       retiring,
       reaper_handle: Mutex::new(Some(reaper_handle)),
+      #[cfg(test)]
       reaper_retry_interval_ms,
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
       job,

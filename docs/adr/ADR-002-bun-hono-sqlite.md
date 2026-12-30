@@ -1,7 +1,7 @@
 # ADR-002: Bun, Hono, and SQLite
 
-> **Partially superseded by [ADR-018](ADR-018-documented-vs-built.md).** The `Drizzle ORM` claims in
-> this record were never implemented. The body is retained as the historical decision.
+> **Partially superseded by [ADR-018](ADR-018-documented-vs-built.md) and [ADR-060](ADR-060-rust-backend-embedded-server.md).** The `Drizzle ORM` claims in
+> this record were never implemented (ADR-018), and the Bun/Hono backend runtime was retired in Phase 0b in favour of the embedded Rust/Axum + `rusqlite` backend in `RTWiki.exe` (ADR-060). SQLite remains the database and Bun remains the frontend/workspace build and unit-test toolchain. The body is retained as the historical decision.
 
 | Field | Value |
 |-------|-------|

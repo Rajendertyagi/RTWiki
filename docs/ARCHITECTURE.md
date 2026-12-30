@@ -193,15 +193,13 @@ An assertion made against a stale bundle measures the previous code.
 
 ### 3.4 Application Services
 
-- **Responsibility:** Implement business logic. Services are pure functions or classes that operate on validated data.
-- **Examples:**
-  - `page-service.ts` — page CRUD, hierarchy, links, and the single search-row computation point
-  - `attachment-routes.ts` / `attachment-repository.ts` — upload, validation, storage, and retrieval
-  - `backup-service.ts` — archive creation and restoration with integrity checks
-  - `src/server/ingest/` — the one ingest module (`ingest-file.ts`, `detect-upload.ts`, `document-to-markdown.ts`, `provenance-repository.ts`) shared by the attachment and import routes; the structured conversion boundary between an import source and editable content
-
-  **None of the `*Service` class names below are real.** `PageService`, `AttachmentService`, `BackupService`, `ImportService` and `SearchService` do not exist in `src/`: these are modules and exported functions, not classes. `ImportService` in particular must not be read as the full pipeline of §3.11 existing — a narrower ingest foundation does exist (see [ADR-024](adr/ADR-024-one-ingest-pipeline-and-structured-import.md)). Search has no service class either: it is a `LIKE` query issued from the pages route over the `search_index` table, composed by `search-extraction.ts` (see §3.6).
-- **Constraint:** Services are instantiated once per request or per module, not as hidden globals.
+- **Responsibility:** Implement business logic in the embedded Rust backend (`src-tauri/src/features/`).
+- **Modules:**
+  - `src-tauri/src/features/pages/` — page CRUD, hierarchy, links, search-row computation, and diagram extraction
+  - `src-tauri/src/features/attachments/` — upload, validation, SQLite BLOB storage, ETag/304 serving, and retrieval
+  - `src-tauri/src/features/backup/` & `src-tauri/src/restore_service/` — `VACUUM INTO` backups, validation, and SQLite Online Backup API restore with control ledger (`ADR-061`)
+  - `src-tauri/src/features/import/` & `src-tauri/src/documents/` — shared ingest pipeline, worker-isolated document parsing (`anydoc` + `pdf_oxide`), and `import_sources` provenance
+- **Constraint:** All database mutations execute through the serialized `DbWorker` actor (`src-tauri/src/core/db/worker/`).
 
 ### 3.5 Database Access
 
@@ -221,7 +219,7 @@ An assertion made against a stale bundle measures the previous code.
 ### 3.7 Attachments
 
 - **Technology:** Image and document bytes stored in the `attachments` table, catalogued by the same row ([ADR-014](adr/ADR-014-blob-stored-image-bytes.md), [ADR-015](adr/ADR-015-document-attachments.md))
-- **Modules:** `src/shared/attachments/image-formats.ts` (the accepted-image allowlist, dependency-free and shared by client and server), `src/shared/attachments/document-formats.ts` (the accepted-document allowlist, same shape), `src/server/attachments/image-detect.ts` (image detection and header dimension reading), `src/server/attachments/document-detect.ts` (document identification and text extraction via `officeparser`), `src/server/attachments/content-disposition.ts` (RFC 5987 download filenames), `src/server/attachments/attachment-repository.ts` (catalogue and blob streaming), `src/server/attachments/attachment-routes.ts` (endpoints)
+- **Modules:** `src/shared/attachments/image-formats.ts` (accepted-image allowlist), `src/shared/attachments/document-formats.ts` (accepted-document allowlist), `src-tauri/src/documents/` (image/document content detection and worker-isolated text extraction via `anydoc` and `pdf_oxide`), `src-tauri/src/features/attachments/` (RFC 5987 download filenames, catalogue/BLOB repository, ETag/304 routes)
 - **Endpoints:**
   - `POST /api/attachments` — upload an image or a document; type decided from the bytes, size capped by `bodyLimit` before the body is parsed, pixel count capped from the header
   - `GET /api/attachments/:id` — streams the stored bytes at the type recorded from them, with `X-Content-Type-Options: nosniff` and a `content-length` taken from the stored size. A **document** additionally gets `Content-Disposition: attachment` and a per-response `default-src 'none'` policy, so it downloads rather than rendering in the application's origin ([ADR-015](adr/ADR-015-document-attachments.md))
@@ -261,7 +259,7 @@ An assertion made against a stale bundle measures the previous code.
 
 > **Planned — not implemented.** The eight-stage pipeline below is the accepted design
 > ([ADR-006](adr/ADR-006-rich-content-and-import-contract.md)), not shipped code. What is built
-> is a narrower foundation: one server-side ingest module (`src/server/ingest/ingest-file.ts`)
+> is a narrower foundation: one server-side ingest module (`src-tauri/src/features/import/pipeline/`)
 > with two HTTP consumers (`POST /api/attachments`, `POST /api/import`), structured
 > DOCX→Markdown conversion, and `import_sources` provenance — see
 > [ADR-024](adr/ADR-024-one-ingest-pipeline-and-structured-import.md). Paste and API sources are
@@ -649,7 +647,7 @@ Frontend assets (the built `dist/` folder from Vite) are bundled alongside the b
 
 ### 6.1 Desktop Shell Package (ADR-011)
 
-The desktop distribution is a thin Tauri shell (`RTWiki.exe`, Rust + WebView2) that runs the Rust backend **in-process** (Axum on `tauri::async_runtime`, ADR-060) and loads the same loopback URL a browser would. **Rust/Axum embedded in `RTWiki.exe` is the only backend:** the former Bun/Hono server (`RTWikiServer.exe`) and its sidecar launch mode are retired, and no rollback process model remains. Bun remains the frontend/workspace build, package and unit-test toolchain; a legacy Bun-created backup fixture is retained so old backups can still be proved restorable. The shell owns only native concerns — window, tray icon, autostart registration, portable window geometry (`window.geometry` in the SQLite `settings` table), backend lifecycle, and startup error dialogs. Application logic lives in the Rust backend (`src-tauri/src/`); the frontend reaches native features through a single guarded bridge module with browser fallbacks, so no native feature is ever required for the app to function. Browser mode remains available via the tray menu and `RTWiki.exe --browser`.
+The desktop distribution is a thin Tauri shell (`RTWiki.exe`, Rust + WebView2) that runs the Rust backend **in-process** (Axum on `tauri::async_runtime`, ADR-060) and loads the same loopback URL a browser would. **Rust/Axum embedded in `RTWiki.exe` is the only backend:** the former Bun/Hono server (`RTWikiServer.exe`) and its sidecar launch mode are retired, and no rollback process model remains. Bun remains the frontend/workspace build, package and unit-test toolchain. The shell owns only native concerns — window, tray icon, autostart registration, portable window geometry (`window.geometry` in the SQLite `settings` table), backend lifecycle, and startup error dialogs. Application logic lives in the Rust backend (`src-tauri/src/`); the frontend reaches native features through a single guarded bridge module with browser fallbacks, so no native feature is ever required for the app to function. Browser mode remains available via the tray menu and `RTWiki.exe --browser`.
 
 **Bootstrap (startup sequence)** and **graceful shutdown** are ordered, logged
 and bounded within the one process. Bootstrap detects a running copy first (with

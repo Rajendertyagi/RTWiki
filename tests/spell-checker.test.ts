@@ -8,9 +8,8 @@ import {
 
 /**
  * A stand-in for nspell, so these tests exercise our tokenising, filtering and
- * caching rules rather than the dictionary's contents. The dictionary itself is
- * proven separately by `scripts/spellcheck-spike.ts`, which runs the real
- * engine against the real vendored files.
+ * caching rules rather than the dictionary's contents. The vendored dictionary
+ * files themselves are loaded and exercised by the runtime spell-checker.
  */
 function fakeEngine(
   known: readonly string[],

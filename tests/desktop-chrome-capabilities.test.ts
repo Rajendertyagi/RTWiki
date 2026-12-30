@@ -63,7 +63,7 @@ const REQUIRED_PLUGIN_PERMISSIONS = [
 
 const PERMISSIONS_DIR = join(import.meta.dir, '..', 'src-tauri', 'permissions')
 
-/** The loopback host the webview is pointed at (see sidecar::base_url). */
+/** The loopback host the webview is pointed at (see desktop::health::base_url). */
 const LOOPBACK_HOST = '127.0.0.1'
 
 function readCapability(path = CAPABILITY_PATH): Capability {

@@ -1,12 +1,5 @@
 import { codes, types } from 'micromark-util-symbol'
-import type {
-  Code,
-  Construct,
-  Effects,
-  State,
-  TokenizeContext,
-  Tokenizer
-} from 'micromark-util-types'
+import type { Code, Construct, Effects, State, TokenizeContext } from 'micromark-util-types'
 
 /**
  * Inline `$…$` maths, delimited by GitHub's adjacency rule.

@@ -108,7 +108,7 @@ pub fn install_shell_runtime() {
 /// because `restart_server` updates `ShellState.port` before navigating the
 /// window to the new origin. Every other host, port and scheme (https, file,
 /// javascript, ...) is refused so web content cannot steer the window.
-#[allow(dead_code)]
+#[cfg(test)]
 fn is_allowed_navigation(url: &tauri::Url, expected_port: u16) -> bool {
   crate::desktop::navigation::evaluate_navigation(url, expected_port, false)
     == crate::desktop::navigation::NavigationDecision::Allow

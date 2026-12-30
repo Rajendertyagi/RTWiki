@@ -5,8 +5,8 @@
  * the value the workflows read. A release bump that updated only one place
  * would ship an artifact named after a stale version, so this script fails
  * unless every declaration agrees: `package.json`, `src-tauri/tauri.conf.json`,
- * `src-tauri/Cargo.toml`, and the two runtime `APP_VERSION` constants in
- * `src/shared/constants/index.ts` and `src-tauri/src/core/config/constants.rs`.
+ * `src-tauri/Cargo.toml`, and that Rust derives `APP_VERSION` from
+ * `env!("CARGO_PKG_VERSION")` with no duplicate TS `APP_VERSION` literal.
  *
  * Usage:
  *   bun scripts/ci/app-version.ts                  # verify and print
@@ -18,10 +18,10 @@ import { parse as parseToml } from 'smol-toml'
 
 const repoRoot = join(import.meta.dir, '..', '..')
 
-/** `export const APP_VERSION = '0.1.0' as const` in the shared constants. */
-const SHARED_APP_VERSION_PATTERN = /^export const APP_VERSION = '([^']+)' as const$/m
-/** `pub const APP_VERSION: &str = "0.1.0";` in the Rust config constants. */
-const RUST_APP_VERSION_PATTERN = /^pub const APP_VERSION: &str = "([^"]+)";$/m
+/** Rust must derive `APP_VERSION` from Cargo.toml rather than repeating a literal. */
+const RUST_ENV_APP_VERSION_PATTERN = /^pub const APP_VERSION: &str = env!\("CARGO_PKG_VERSION"\);$/m
+/** Shared TS constants must not re-introduce a duplicate `APP_VERSION` literal. */
+const SHARED_APP_VERSION_PATTERN = /\bAPP_VERSION\b/
 
 function readJsonVersion(relativePath: string): unknown {
   const parsed = JSON.parse(readFileSync(join(repoRoot, relativePath), 'utf8')) as {
@@ -37,22 +37,25 @@ function readCargoVersion(): unknown {
   return parsed.package?.version
 }
 
-/**
- * Read the version from a source-file declaration, matched by an anchored
- * pattern whose first capture group is the version literal.
- *
- * A missing match is a hard failure, never a skip: a renamed or reshaped
- * declaration must fail the check instead of silently dropping that source
- * from the comparison.
- */
-function readPatternVersion(relativePath: string, pattern: RegExp): string {
-  const match = pattern.exec(readFileSync(join(repoRoot, relativePath), 'utf8'))
-  const value = match?.[1]
-  if (!value) {
-    console.error(`Could not find the APP_VERSION declaration in ${relativePath}`)
+function assertRustSingleSource(): void {
+  const rustConstants = readFileSync(
+    join(repoRoot, 'src-tauri', 'src', 'core', 'config', 'constants.rs'),
+    'utf8'
+  )
+  if (!RUST_ENV_APP_VERSION_PATTERN.test(rustConstants)) {
+    console.error(
+      'src-tauri/src/core/config/constants.rs must declare `pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");`'
+    )
     process.exit(1)
   }
-  return value
+  const sharedConstants = readFileSync(
+    join(repoRoot, 'src', 'shared', 'constants', 'index.ts'),
+    'utf8'
+  )
+  if (SHARED_APP_VERSION_PATTERN.test(sharedConstants)) {
+    console.error('src/shared/constants/index.ts must not define a duplicate APP_VERSION literal')
+    process.exit(1)
+  }
 }
 
 /** Narrow to a non-empty string, failing the run (and CI step) otherwise. */
@@ -70,16 +73,10 @@ const versions = [
     'src-tauri/tauri.conf.json',
     requireVersion('src-tauri/tauri.conf.json', readJsonVersion('src-tauri/tauri.conf.json'))
   ],
-  ['src-tauri/Cargo.toml', requireVersion('src-tauri/Cargo.toml', readCargoVersion())],
-  [
-    'src/shared/constants/index.ts',
-    readPatternVersion('src/shared/constants/index.ts', SHARED_APP_VERSION_PATTERN)
-  ],
-  [
-    'src-tauri/src/core/config/constants.rs',
-    readPatternVersion('src-tauri/src/core/config/constants.rs', RUST_APP_VERSION_PATTERN)
-  ]
+  ['src-tauri/Cargo.toml', requireVersion('src-tauri/Cargo.toml', readCargoVersion())]
 ] as const
+
+assertRustSingleSource()
 
 const version = versions[1][1]
 const mismatched = versions.filter(([, value]) => value !== version)

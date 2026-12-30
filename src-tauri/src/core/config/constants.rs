@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 pub const APP_NAME: &str = "RTWiki";
-pub const APP_VERSION: &str = "0.1.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DATABASE_FILENAME: &str = "rtwiki.sqlite";
 pub const ATTACHMENTS_DIR: &str = "attachments";
 pub const BACKUPS_DIR: &str = "backups";

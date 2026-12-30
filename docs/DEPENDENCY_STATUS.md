@@ -17,18 +17,17 @@ stabilized; packages not listed here have not yet been addressed.
 
 The backend stack added by the Rust migration is version-pinned in
 `src-tauri/Cargo.toml` and resolved in the committed `src-tauri/Cargo.lock`:
-`tauri` 2.12.7, `axum` 0.8.9, `tokio` 1.x, `tower-http` 0.7.1, `utoipa` 6.0.0,
-`utoipa-axum` 0.3.0, `serde_json` `=1.0.154`, `rusqlite` `=0.43.0`,
+`tauri` 2.12.7, `axum` 0.8.9, `tokio` 1.x, `utoipa` 6.0.0,
+`serde_json` `=1.0.154`, `rusqlite` `=0.43.0`,
 `anydoc` `=0.2.5`, `pdf_oxide` `=0.3.78`, `flate2` `=1.1.10`,
-`encoding_rs` `=0.8.44`, `base64` `=0.22.1` and `opener` `=0.9.0`.
+`encoding_rs` `=0.8.44`, `base64` `=0.22.1`, `getrandom` `=0.4.3`,
+`sha2` `=0.11.1` and `opener` `=0.9.0`.
 `mimalloc` was **removed** after failing the Phase 1 benchmark gate (no
 measured win: ~877 MiB retained vs ~4.2 MiB for the default Windows heap), so
 the default Windows heap ships and no `mimalloc-alloc` feature exists.
 Rust/Axum embedded in `RTWiki.exe` is the only backend: the former Bun/Hono
 server and `RTWikiServer.exe` sidecar are retired. Bun remains the toolchain for
-the frontend/workspace build, package management and the unit-test suite, and a
-legacy Bun-created backup fixture is retained so old backups can still be proved
-restorable.
+the frontend/workspace build, package management and the unit-test suite.
 
 ## npm packages (`package.json`)
 

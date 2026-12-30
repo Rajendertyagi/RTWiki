@@ -136,11 +136,11 @@ All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ 
 
 | Rule | Detail | Status |
 |------|--------|--------|
-| **Parameterized queries only** | No string concatenation or template literals for SQL **values**. Pass values as bound parameters (`$1` / `?`) to `bun:sqlite`. Identifiers and keywords may be literal SQL; values may not. | **Enforced in practice** — bound parameters throughout `src/server/repositories/` and `src/server/services/` |
-| **Versioned migrations** | Every schema change is a numbered migration, applied automatically at startup | **Built** — `src/server/database/migrations.ts` |
-| **SQL is hand-written** | There is no query builder. SQL lives in `src/server/repositories/` and `src/server/services/`, **not** only inside migrations — the earlier "raw SQL is allowed only inside migration files" was false | Re-stated above |
-| **Single database connection** | One connection is created at startup; services receive it as a dependency | **Built** — `src/server/database/index.ts` |
-| **Transactions for multi-step writes** | A multi-step write must be one transaction | **Partly** — `transaction(...)` is used in repositories/services. The FTS5 index update named in the earlier version is **not** a real path: `search_index_fts` is created (`migrations.ts:37`) and never queried; writes go to the base table `search_index` |
+| **Parameterized queries only** | No string concatenation or template literals for SQL **values**. Pass values as bound parameters (`?` / `params![]`) to `rusqlite`. Identifiers and keywords may be literal SQL; values may not. | **Enforced in practice** — bound parameters throughout `src-tauri/src/features/*/repo*.rs` and `src-tauri/src/core/db/` |
+| **Versioned migrations** | Schema baseline and migrations are applied automatically at startup | **Built** — `src-tauri/src/core/db/migrations/001_initial.sql` + `runner.rs` |
+| **SQL is hand-written** | There is no query builder. SQL lives in Rust repository modules (`src-tauri/src/features/`), **not** only inside migrations | Re-stated above |
+| **Serialized database worker** | One `DbWorker` owns the write connection at startup; routes and services dispatch typed jobs to it | **Built** — `src-tauri/src/core/db/worker/` |
+| **Transactions for multi-step writes** | A multi-step write must be one transaction | **Built** — `BEGIN IMMEDIATE` / `rusqlite::Transaction` in repositories/services. `search_index_fts` is created (`001_initial.sql`) and remains unused; writes go to the base table `search_index` |
 
 ## 7. Error Handling
 
@@ -165,7 +165,7 @@ All styles are defined in Mantine theme tokens or CSS modules. Inline `style={{ 
 | Constants | `UPPER_SNAKE_CASE` | `MAX_ATTACHMENT_SIZE` |
 | Functions | `camelCase` | `createPage()`, `sanitizeHtml()` |
 | Components | `PascalCase` | `PageList`, `BlockEditor` |
-| Database tables | `snake_case` | `search_index` — **verified** at `src/server/database/migrations.ts:29`. The earlier example `page_tags` **does not exist**; tags are not an implemented feature |
+| Database tables | `snake_case` | `search_index` — **verified** in `src-tauri/src/core/db/migrations/001_initial.sql`. The earlier example `page_tags` **does not exist**; tags are not an implemented feature |
 | Environment variables | `UPPER_SNAKE_CASE` | `PORT`, `HOST`, `MAX_ATTACHMENT_SIZE` |
 
 ## 10. Module Size, Cohesion, and Test Separation

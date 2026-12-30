@@ -83,44 +83,26 @@ This document describes the planned GitHub Actions workflow for RTWiki. It speci
 - Fails if any imported asset resolves to an external URL.
 ```
 
-### Stage 8: Backend Build
+### Stage 8: Rust Backend & Desktop Shell Compilation (Tauri)
 
 ```
-- Run: bun run build:backend
-- Compiles TypeScript to JavaScript (or Bun emits directly).
-- Fails on any compilation error.
-```
-
-### Stage 9: Windows Executable Compilation
-
-```
-- Runner: windows-latest
-- Run: bun run build:exe
-- Produces a self-contained Windows executable (.exe) with the Vite-built frontend assets bundled alongside.
-- The executable is a single binary that can run without any installed runtime.
-```
-
-### Stage 9b: Desktop Shell Compilation (Tauri)
-
-```
-- Runner: windows-latest (requires the Rust toolchain; end users need nothing installed — WebView2 ships with Windows).
+- Runner: windows-latest (requires the pinned Rust 1.100.0 toolchain; end users need nothing installed — WebView2 ships with Windows).
 - Run: bun run build:desktop (Vite frontend, then the Tauri shell RTWiki.exe with the Rust/Axum backend embedded).
-- Rust/Axum embedded in RTWiki.exe is the only backend; the former RTWikiServer.exe sidecar and its Bun/Hono server are retired.
-- The TypeScript quality gates above still apply to the web code; Rust compilation failures fail this stage.
-- Produces the desktop portable package (RTWiki.exe + web/) alongside the browser-first package. See [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md).
+- Rust/Axum embedded in RTWiki.exe is the only backend; the former RTWikiServer.exe sidecar and its Bun/Hono server are retired (Phase 0b).
+- Quality gates: cargo fmt --all -- --check, cargo clippy --locked --all-targets -- -D warnings, cargo test --locked (debug + release-test profile).
+- Produces the portable desktop package (RTWiki.exe + web/), which also supports browser mode via `RTWiki.exe --browser`. See [ADR-011](adr/ADR-011-tauri-desktop-wrapper.md) and [ADR-060](adr/ADR-060-rust-backend-embedded-server.md).
 - The desktop smoke test (`scripts/ci/windows-smoke-desktop.ps1`) proves the packaged
   shell starts and serves the app, the close dialog handshake is reliable, single
-  instance works, and the token-protected shutdown completes. Rust unit tests
-  (`cargo test` from `src-tauri/`) cover the same lifecycle.
+  instance works, and the token-protected shutdown completes.
 ```
 
-### Stage 10: Portable Artifact Packaging
+### Stage 9: Portable Artifact Packaging
 
 ```
-- Run: bun run package
-- Packages the executable and all assets into a versioned .zip artifact.
+- Script: scripts/ci/package-desktop.ps1
+- Packages RTWiki.exe and web/ into a versioned .zip artifact (no data/ or logs/ bundled).
 - Artifact naming convention: RTWiki-{version}-windows-x64.zip
-- Version is read from the lockfile or git tag.
+- Version is verified across package.json, src-tauri/tauri.conf.json, and src-tauri/Cargo.toml by scripts/ci/app-version.ts.
 ```
 
 ### Stage 11: Portable Artifact Smoke Test

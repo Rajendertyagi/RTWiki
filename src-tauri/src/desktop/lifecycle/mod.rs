@@ -46,15 +46,6 @@ pub(crate) fn quit_app(app: &AppHandle) {
   CloseRequestManager::on_external_shutdown(app);
 }
 
-/// Requests an application restart on the shared upgrade-only `ShutdownIntent`.
-/// `app.request_restart()` is invoked by the persistent exit executor ONLY
-/// after sequence-matched `Finished(Restart)` (`NF15`).
-#[allow(dead_code)]
-pub(crate) fn request_restart_app(app: &AppHandle) {
-  let _ = request_exit_action_with_result(app, ShutdownAction::Restart, "restart");
-  CloseRequestManager::on_external_shutdown(app);
-}
-
 fn request_exit_action_with_result(
   app: &AppHandle,
   action: ShutdownAction,
