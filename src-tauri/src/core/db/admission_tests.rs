@@ -134,3 +134,142 @@ fn migrations_errors_distinguish_malformed_schema_from_lock_contention() {
   drop(reader);
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn test_mig_002_col(db: &mut Connection) -> Result<()> {
+  db.execute_batch("ALTER TABLE pages ADD COLUMN extra_col TEXT NOT NULL DEFAULT '';")?;
+  Ok(())
+}
+
+fn test_mig_003_idx(db: &mut Connection) -> Result<()> {
+  db.execute_batch("CREATE INDEX idx_pages_extra_col ON pages(extra_col);")?;
+  Ok(())
+}
+
+fn three_step_test_registry() -> Vec<crate::core::db::migrations::MigrationDef> {
+  use crate::core::db::migrations::{MigrationDef, MIGRATIONS};
+  vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_col",
+      up: test_mig_002_col,
+    },
+    MigrationDef {
+      name: "003_test_idx",
+      up: test_mig_003_idx,
+    },
+  ]
+}
+
+#[test]
+fn prefix_aware_admission_accepts_verified_historical_prefixes_and_upgrades_cleanly() {
+  use crate::core::db::migrations::{run_migrations_up_to, run_migrations_with};
+
+  let registry = three_step_test_registry();
+
+  // Historical prefix 1 (`001_initial`).
+  let mut conn = Connection::open_in_memory().unwrap();
+  run_migrations_up_to(&mut conn, &registry, 1, &NullLogger).unwrap();
+  assert_eq!(
+    classify_connection_with(&conn, &registry),
+    AdmissionClassification::HistoricalValid {
+      applied: vec!["001_initial".to_string()]
+    }
+  );
+  assert!(admit_connection_with(&conn, AdmissionPolicy::CreateOrOpen, &registry).is_ok());
+  assert!(
+    admit_connection_with(&conn, AdmissionPolicy::ExistingBaselineOnly, &registry).is_err(),
+    "ExistingBaselineOnly must refuse unmigrated historical databases"
+  );
+
+  // Historical prefix 2 (`001_initial`, `002_test_col`).
+  run_migrations_up_to(&mut conn, &registry, 2, &NullLogger).unwrap();
+  assert_eq!(
+    classify_connection_with(&conn, &registry),
+    AdmissionClassification::HistoricalValid {
+      applied: vec!["001_initial".to_string(), "002_test_col".to_string()]
+    }
+  );
+
+  // Upgrade to latest (`003_test_idx`) and verify `BaselineValid`.
+  run_migrations_with(&mut conn, &registry, &NullLogger).unwrap();
+  assert_eq!(
+    classify_connection_with(&conn, &registry),
+    AdmissionClassification::BaselineValid
+  );
+  assert!(admit_connection_with(&conn, AdmissionPolicy::ExistingBaselineOnly, &registry).is_ok());
+}
+
+#[test]
+fn admission_rejects_empty_unknown_reordered_duplicated_and_skipped_histories() {
+  use crate::core::db::migrations::run_migrations_up_to;
+
+  let registry = three_step_test_registry();
+
+  let build_with_history = |names: &[&str]| -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    run_migrations_up_to(&mut conn, &registry, 1, &NullLogger).unwrap();
+    // Replace `_migrations` with a non-UNIQUE copy only when testing duplicate names.
+    if names.len() != names.iter().collect::<std::collections::HashSet<_>>().len() {
+      conn
+        .execute_batch(
+          "DROP TABLE _migrations;\n\
+           CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT '');",
+        )
+        .unwrap();
+    } else {
+      conn.execute("DELETE FROM _migrations", []).unwrap();
+    }
+    for name in names {
+      conn
+        .execute("INSERT INTO _migrations (name) VALUES (?1)", [name])
+        .unwrap();
+    }
+    conn
+  };
+
+  let invalid_cases: &[(&str, &[&str])] = &[
+    ("empty", &[]),
+    ("unknown", &["001_initial", "999_future"]),
+    ("reordered", &["002_test_col", "001_initial"]),
+    ("duplicated", &["001_initial", "001_initial"]),
+    ("skipped_middle", &["001_initial", "003_test_idx"]),
+    ("skipped_first", &["002_test_col"]),
+  ];
+
+  for (label, names) in invalid_cases {
+    let conn = build_with_history(names);
+    let classification = classify_connection_with(&conn, &registry);
+    assert!(
+      matches!(
+        classification,
+        AdmissionClassification::LegacyOrInvalidHistory { .. }
+      ),
+      "case '{label}' must classify as LegacyOrInvalidHistory, got {classification:?}"
+    );
+    assert!(
+      admit_connection_with(&conn, AdmissionPolicy::CreateOrOpen, &registry).is_err(),
+      "case '{label}' must be refused under CreateOrOpen"
+    );
+  }
+}
+
+#[test]
+fn historical_database_with_schema_mismatch_is_refused_before_mutation() {
+  use crate::core::db::migrations::run_migrations_up_to;
+
+  let registry = three_step_test_registry();
+  let mut conn = Connection::open_in_memory().unwrap();
+  run_migrations_up_to(&mut conn, &registry, 1, &NullLogger).unwrap();
+  // Mutate the historical schema so it no longer matches the 001_initial reference.
+  conn
+    .execute_batch("DROP INDEX idx_pages_parent_position;")
+    .unwrap();
+
+  assert_eq!(
+    classify_connection_with(&conn, &registry),
+    AdmissionClassification::SchemaMismatch(SchemaMismatch::MissingIndex(
+      "idx_pages_parent_position".to_string()
+    ))
+  );
+  assert!(admit_connection_with(&conn, AdmissionPolicy::CreateOrOpen, &registry).is_err());
+}

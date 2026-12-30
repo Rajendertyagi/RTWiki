@@ -4,14 +4,17 @@
 //! into a typed [`AdmissionClassification`] without writing to the database or
 //! creating sidecars, then enforces the caller's [`AdmissionPolicy`]:
 //! - [`AdmissionPolicy::CreateOrOpen`] (startup): admits `Missing`, `Empty`,
-//!   or `BaselineValid`.
+//!   `BaselineValid`, or `HistoricalValid` (a verified non-empty strict prefix
+//!   whose schema matches its historical reference schema, eligible for
+//!   transactional forward migration).
 //! - [`AdmissionPolicy::ExistingBaselineOnly`] (`OpenMode::OpenExisting` in
-//!   worker reopen, backup validation, restore proof): admits `BaselineValid`
-//!   only.
+//!   worker reopen, post-migration verification, restore proof): admits
+//!   `BaselineValid` only (exact latest migration history and latest schema).
 
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::core::db::migrations::{
-  check_against_reference, required_migration_names, SchemaMismatch,
+  check_against_reference_with, classify_migration_history, MigrationDef, MigrationHistoryStatus,
+  SchemaMismatch, MIGRATIONS,
 };
 use crate::core::error::{CoreError, Result};
 use rusqlite::Connection;
@@ -25,18 +28,24 @@ pub enum AdmissionClassification {
   /// The file is 0 bytes or is a valid SQLite database with zero non-`sqlite_*`
   /// schema objects.
   Empty,
-  /// The database has `_migrations == ["001_initial"]` AND matches
-  /// `ReferenceSchema` identically across tables, views, indexes, and triggers.
+  /// The database has exact current `_migrations` history AND matches the
+  /// latest `ReferenceSchema` identically across tables, views, indexes, and
+  /// triggers.
   BaselineValid,
-  /// `_migrations` exists but does not equal `["001_initial"]` (e.g. legacy
-  /// 17-migration history, partial history, unknown migration, or malformed
-  /// `_migrations` table).
+  /// The database has a verified non-empty strict prefix of the authoritative
+  /// migration list (`1 <= applied.len() < expected.len()`) AND matches the
+  /// corresponding historical `ReferenceSchema` identically across tables,
+  /// views, indexes, and triggers.
+  HistoricalValid { applied: Vec<String> },
+  /// `_migrations` exists but is neither the exact current history nor a valid
+  /// non-empty strict prefix (e.g. empty, legacy 17-migration history, unknown
+  /// or future migration, reordered, duplicated, skipped, or malformed table).
   LegacyOrInvalidHistory { found: Vec<String> },
   /// The database contains user schema objects (`sqlite_master`) but has no
   /// `_migrations` table.
   PopulatedWithoutHistory { objects: Vec<String> },
-  /// `_migrations` equals `["001_initial"]`, but the actual schema does not
-  /// match `ReferenceSchema`.
+  /// `_migrations` is a valid current or historical prefix, but the actual
+  /// schema does not match the corresponding `ReferenceSchema`.
   SchemaMismatch(SchemaMismatch),
   /// The file is non-empty but does not have a valid 100-byte SQLite header.
   CorruptHeader(String),
@@ -47,11 +56,12 @@ pub enum AdmissionClassification {
 /// Mode-aware admission policy enforced by callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionPolicy {
-  /// Initial startup: may initialize a missing or empty database, or open an
-  /// existing `BaselineValid` database.
+  /// Initial startup: may initialize a missing or empty database, open an
+  /// existing `BaselineValid` database, or upgrade a verified
+  /// `HistoricalValid` database transactionally.
   CreateOrOpen,
-  /// Restore reopen, backup validation, and restore proof: only an existing
-  /// `BaselineValid` database is admitted.
+  /// Restore reopen, post-migration verification, and live-database proof:
+  /// only an existing `BaselineValid` (latest schema) database is admitted.
   ExistingBaselineOnly,
 }
 
@@ -68,9 +78,18 @@ fn classify_sqlite_error(context: &str, err: rusqlite::Error) -> AdmissionClassi
   AdmissionClassification::IoOrLockError(msg)
 }
 
-/// Classifies an already-open read-only inspection connection without mutating
-/// the database.
+/// Classifies an already-open read-only inspection connection against the
+/// production [`MIGRATIONS`] registry without mutating the database.
 pub fn classify_connection(conn: &Connection) -> AdmissionClassification {
+  classify_connection_with(conn, MIGRATIONS)
+}
+
+/// Classifies an already-open read-only inspection connection against an
+/// explicit ordered `migrations` registry without mutating the database.
+pub fn classify_connection_with(
+  conn: &Connection,
+  migrations: &[MigrationDef],
+) -> AdmissionClassification {
   let mut stmt = match conn.prepare(
     "SELECT name FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_' ORDER BY type, name",
   ) {
@@ -134,26 +153,44 @@ pub fn classify_connection(conn: &Connection) -> AdmissionClassification {
     }
   };
 
-  let required = required_migration_names();
-  if applied != required {
-    return AdmissionClassification::LegacyOrInvalidHistory { found: applied };
-  }
-
-  match check_against_reference(conn) {
-    Ok(None) => AdmissionClassification::BaselineValid,
-    Ok(Some(mismatch)) => AdmissionClassification::SchemaMismatch(mismatch),
-    Err(err) => AdmissionClassification::IoOrLockError(err),
+  let expected_names: Vec<&str> = migrations.iter().map(|m| m.name).collect();
+  match classify_migration_history(&applied, &expected_names) {
+    MigrationHistoryStatus::Current => {
+      match check_against_reference_with(conn, migrations, migrations.len()) {
+        Ok(None) => AdmissionClassification::BaselineValid,
+        Ok(Some(mismatch)) => AdmissionClassification::SchemaMismatch(mismatch),
+        Err(err) => AdmissionClassification::IoOrLockError(err),
+      }
+    }
+    MigrationHistoryStatus::HistoricalPrefix { applied_count } => {
+      match check_against_reference_with(conn, migrations, applied_count) {
+        Ok(None) => AdmissionClassification::HistoricalValid { applied },
+        Ok(Some(mismatch)) => AdmissionClassification::SchemaMismatch(mismatch),
+        Err(err) => AdmissionClassification::IoOrLockError(err),
+      }
+    }
+    MigrationHistoryStatus::UnknownOrTooNew { found }
+    | MigrationHistoryStatus::InvalidOrderOrIncomplete { found } => {
+      AdmissionClassification::LegacyOrInvalidHistory { found }
+    }
   }
 }
 
-/// Classifies `path` via [`open_for_inspection`] without mutating the target.
+/// Classifies `path` via [`open_for_inspection`] against [`MIGRATIONS`]
+/// without mutating the target.
 pub fn classify_database(path: &Path) -> AdmissionClassification {
+  classify_database_with(path, MIGRATIONS)
+}
+
+/// Classifies `path` via [`open_for_inspection`] against an explicit
+/// `migrations` registry without mutating the target.
+pub fn classify_database_with(path: &Path, migrations: &[MigrationDef]) -> AdmissionClassification {
   match open_for_inspection(path) {
     InspectOpen::Missing => AdmissionClassification::Missing,
     InspectOpen::EmptyFile => AdmissionClassification::Empty,
     InspectOpen::CorruptHeader(detail) => AdmissionClassification::CorruptHeader(detail),
     InspectOpen::IoOrLockError(detail) => AdmissionClassification::IoOrLockError(detail),
-    InspectOpen::Ready(insp) => classify_connection(insp.conn()),
+    InspectOpen::Ready(insp) => classify_connection_with(insp.conn(), migrations),
   }
 }
 
@@ -162,21 +199,36 @@ pub fn enforce_admission(
   classification: &AdmissionClassification,
   policy: AdmissionPolicy,
 ) -> Result<()> {
+  enforce_admission_with(classification, policy, MIGRATIONS)
+}
+
+/// Enforces `policy` on a previously computed [`AdmissionClassification`] for
+/// an explicit `migrations` registry.
+pub fn enforce_admission_with(
+  classification: &AdmissionClassification,
+  policy: AdmissionPolicy,
+  migrations: &[MigrationDef],
+) -> Result<()> {
+  let expected_names: Vec<&str> = migrations.iter().map(|m| m.name).collect();
   match (policy, classification) {
     (_, AdmissionClassification::BaselineValid) => Ok(()),
     (AdmissionPolicy::CreateOrOpen, AdmissionClassification::Missing)
-    | (AdmissionPolicy::CreateOrOpen, AdmissionClassification::Empty) => Ok(()),
+    | (AdmissionPolicy::CreateOrOpen, AdmissionClassification::Empty)
+    | (AdmissionPolicy::CreateOrOpen, AdmissionClassification::HistoricalValid { .. }) => Ok(()),
     (AdmissionPolicy::ExistingBaselineOnly, AdmissionClassification::Missing) => Err(
       CoreError::Migration("database file is missing; an existing baseline database is required".to_string()),
     ),
     (AdmissionPolicy::ExistingBaselineOnly, AdmissionClassification::Empty) => Err(
       CoreError::Migration("database file is empty; an existing baseline database is required".to_string()),
     ),
+    (AdmissionPolicy::ExistingBaselineOnly, AdmissionClassification::HistoricalValid { applied }) => {
+      Err(CoreError::Migration(format!(
+        "database migration history {applied:?} is behind this build's latest schema ({expected_names:?}); migration is required before opening as an existing latest database"
+      )))
+    }
     (_, AdmissionClassification::LegacyOrInvalidHistory { found }) => Err(CoreError::Migration(
       format!(
-        "database migration history {:?} is incompatible with this build's baseline schema ({:?}); refusing to open or mutate it",
-        found,
-        required_migration_names()
+        "database migration history {found:?} is incompatible with this build's schema ({expected_names:?}); refusing to open or mutate it"
       ),
     )),
     (_, AdmissionClassification::PopulatedWithoutHistory { objects }) => Err(CoreError::Migration(
@@ -186,7 +238,7 @@ pub fn enforce_admission(
       ),
     )),
     (_, AdmissionClassification::SchemaMismatch(mismatch)) => Err(CoreError::Migration(format!(
-      "database schema does not match this build's baseline schema: {mismatch}"
+      "database schema does not match this build's reference schema: {mismatch}"
     ))),
     (_, AdmissionClassification::CorruptHeader(detail)) => {
       Err(CoreError::IntegrityFailed(detail.clone()))
@@ -197,8 +249,17 @@ pub fn enforce_admission(
 
 /// Classifies `path` non-mutatingly and enforces `policy`.
 pub fn admit_database(path: &Path, policy: AdmissionPolicy) -> Result<AdmissionClassification> {
-  let classification = classify_database(path);
-  enforce_admission(&classification, policy)?;
+  admit_database_with(path, policy, MIGRATIONS)
+}
+
+/// Classifies `path` non-mutatingly against `migrations` and enforces `policy`.
+pub fn admit_database_with(
+  path: &Path,
+  policy: AdmissionPolicy,
+  migrations: &[MigrationDef],
+) -> Result<AdmissionClassification> {
+  let classification = classify_database_with(path, migrations);
+  enforce_admission_with(&classification, policy, migrations)?;
   Ok(classification)
 }
 
@@ -207,8 +268,18 @@ pub fn admit_connection(
   conn: &Connection,
   policy: AdmissionPolicy,
 ) -> Result<AdmissionClassification> {
-  let classification = classify_connection(conn);
-  enforce_admission(&classification, policy)?;
+  admit_connection_with(conn, policy, MIGRATIONS)
+}
+
+/// Classifies an already-open inspection connection against `migrations` and
+/// enforces `policy`.
+pub fn admit_connection_with(
+  conn: &Connection,
+  policy: AdmissionPolicy,
+  migrations: &[MigrationDef],
+) -> Result<AdmissionClassification> {
+  let classification = classify_connection_with(conn, migrations);
+  enforce_admission_with(&classification, policy, migrations)?;
   Ok(classification)
 }
 

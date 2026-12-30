@@ -8,21 +8,22 @@
 //! identity.
 
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
-use crate::core::db::migrations::required_migration_names;
+use crate::core::db::migrations::MIGRATIONS;
 use crate::core::logging::Logger;
-use crate::features::backup::validation::validate_connection_with_required;
+use crate::features::backup::validation::validate_connection_with_migrations;
 use rusqlite::Connection;
 use std::path::Path;
 
 /// Proves an already-open read-only inspection connection (`F08`: allows
 /// `reconcile_startup` to reuse `StartupInspectionSession` without opening or
-/// copying the database a second time).
+/// copying the database a second time). Requires the latest schema
+/// (`allow_historical = false`).
 pub fn prove_database_connection(
   conn: &Connection,
   allowed: &[&str],
   logger: &dyn Logger,
 ) -> Result<String, String> {
-  match validate_connection_with_required(conn, &required_migration_names(), logger) {
+  match validate_connection_with_migrations(conn, MIGRATIONS, false, logger) {
     Ok(None) => {}
     Ok(Some(reason)) => return Err(format!("the database did not pass validation ({reason:?})")),
     Err(err) => {

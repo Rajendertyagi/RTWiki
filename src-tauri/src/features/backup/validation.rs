@@ -19,11 +19,14 @@
 //! [`validate_backup_file_with_required`].
 
 use super::models::{BackupCandidate, BackupValidationReason, ValidationOutcome};
-use crate::core::db::migrations::{check_against_reference, required_migration_names};
+use crate::core::db::admission::{classify_connection_with, AdmissionClassification};
+use crate::core::db::migrations::{
+  classify_migration_history, required_migration_names, MigrationDef, MigrationHistoryStatus,
+  MIGRATIONS,
+};
 use crate::core::logging::Logger;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::json;
-use std::collections::HashSet;
 use std::path::Path;
 
 /// Bytes 0-15 of every SQLite file: "SQLite format 3" plus a NUL
@@ -92,56 +95,25 @@ fn has_foreign_key_violations(conn: &Connection) -> rusqlite::Result<bool> {
   Ok(rows.next()?.is_some())
 }
 
-/// Step 6: the backup's `_migrations` against the running build's required
-/// set (`schemaMatchesBuild`, `validation.ts:110-153`), then its real schema
-/// against the schema this build's migrations create
-/// (`core::db::migrations::check_against_reference`).
+/// Step 6: validate the backup's `_migrations` history and real schema through
+/// the shared [`classify_connection_with`] admission validator.
 ///
-/// Rejects in both directions. A backup carrying a migration this build has
-/// never heard of was written by a newer RTWiki, and restoring it would run
-/// this build against a schema it does not understand. A backup missing one
-/// the build expects would leave the schema half-migrated -- pages present,
-/// columns absent, with nothing failing loudly.
+/// When `allow_historical` is `true` (backup inspection and staged backup
+/// validation prior to candidate migration), both exact current histories
+/// (`BaselineValid`) and verified non-empty strict prefixes (`HistoricalValid`,
+/// checked against their corresponding historical reference schema without
+/// mutating the backup) are accepted.
 ///
-/// The migration names are only the version gate: a backup can carry every
-/// name and still be missing a table, column, constraint, index or trigger.
-/// The reference schema is generated from the same migrations in an isolated
-/// in-memory database, so the check follows the real migration list rather
-/// than a hand-maintained copy of it.
-///
-/// `user_version` is deliberately not consulted: nothing reads it, so
-/// `_migrations` is the only authority that reflects what this build
-/// actually did.
-fn schema_matches_build(
+/// When `allow_historical` is `false` (post-migration restore candidate proof
+/// and live/preserved database proof), only `BaselineValid` (the latest
+/// schema) is accepted.
+fn schema_matches_migrations(
   conn: &Connection,
-  required: &[String],
+  migrations: &[MigrationDef],
+  allow_historical: bool,
   logger: &dyn Logger,
 ) -> rusqlite::Result<Option<BackupValidationReason>> {
-  let table: Option<String> = conn
-    .query_row(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_migrations'",
-      [],
-      |row| row.get(0),
-    )
-    .optional()?;
-  if table.is_none() {
-    // A valid SQLite file that is not an RTWiki database. It is missing
-    // every migration, including the one that creates `_migrations`.
-    return Ok(Some(BackupValidationReason::SchemaMissingMigration));
-  }
-
-  let mut stmt = conn.prepare("SELECT name FROM _migrations")?;
-  let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
-  let mut present: HashSet<String> = HashSet::new();
-  for name in mapped {
-    present.insert(name?);
-  }
-
-  if required.is_empty() {
-    // A programming error, not a bad file: migrations have not run in
-    // this process, so there is no correct set to compare against.
-    // Refusing is the safe direction -- a restore that cannot be
-    // validated must not proceed.
+  if migrations.is_empty() {
     logger.error(
       "Cannot validate backup schema: no migrations required by this build",
       &[],
@@ -149,21 +121,41 @@ fn schema_matches_build(
     return Ok(Some(BackupValidationReason::SchemaMissingMigration));
   }
 
-  if required.iter().any(|name| !present.contains(name)) {
-    return Ok(Some(BackupValidationReason::SchemaMissingMigration));
-  }
-  if present.iter().any(|name| !required.contains(name)) {
-    return Ok(Some(BackupValidationReason::SchemaTooNew));
-  }
-
-  // The version gate passed; now every required object must really exist and
-  // be defined as this build defines it (columns from `table_xinfo`,
-  // constraints from the table SQL, indexes and triggers by name and SQL).
-  match check_against_reference(conn) {
-    Ok(None) => Ok(None),
-    Ok(Some(mismatch)) => {
+  let expected_names: Vec<&str> = migrations.iter().map(|m| m.name).collect();
+  match classify_connection_with(conn, migrations) {
+    AdmissionClassification::BaselineValid => Ok(None),
+    AdmissionClassification::HistoricalValid { .. } if allow_historical => Ok(None),
+    AdmissionClassification::HistoricalValid { applied } => {
       logger.warn(
-        "Backup schema does not match this build",
+        "Database is at a historical schema where the latest schema is required",
+        &[
+          ("event", json!("backup_validate")),
+          (
+            "reason",
+            json!(BackupValidationReason::SchemaMissingMigration.as_str()),
+          ),
+          ("appliedCount", json!(applied.len())),
+          ("expectedCount", json!(migrations.len())),
+        ],
+      );
+      Ok(Some(BackupValidationReason::SchemaMissingMigration))
+    }
+    AdmissionClassification::LegacyOrInvalidHistory { found } => {
+      match classify_migration_history(&found, &expected_names) {
+        MigrationHistoryStatus::UnknownOrTooNew { .. } => {
+          Ok(Some(BackupValidationReason::SchemaTooNew))
+        }
+        _ => Ok(Some(BackupValidationReason::SchemaMissingMigration)),
+      }
+    }
+    AdmissionClassification::Empty
+    | AdmissionClassification::Missing
+    | AdmissionClassification::PopulatedWithoutHistory { .. } => {
+      Ok(Some(BackupValidationReason::SchemaMissingMigration))
+    }
+    AdmissionClassification::SchemaMismatch(mismatch) => {
+      logger.warn(
+        "Backup schema does not match reference schema",
         &[
           ("event", json!("backup_validate")),
           (
@@ -175,9 +167,17 @@ fn schema_matches_build(
       );
       Ok(Some(BackupValidationReason::SchemaMissingMigration))
     }
-    // A schema that cannot be compared (this build's own reference failed to
-    // generate, or the candidate cannot be described) is refused: never pass.
-    Err(detail) => {
+    AdmissionClassification::CorruptHeader(detail) => {
+      logger.error(
+        "Backup database reported corruption during schema inspection",
+        &[
+          ("event", json!("backup_validate")),
+          ("detail", json!(detail)),
+        ],
+      );
+      Ok(Some(BackupValidationReason::Corrupt))
+    }
+    AdmissionClassification::IoOrLockError(detail) => {
       logger.error(
         "Cannot validate backup schema against this build",
         &[
@@ -192,20 +192,21 @@ fn schema_matches_build(
 
 /// Runs the file-level validation steps against a candidate backup, in
 /// order (`validateBackupFile`, `validation.ts:162-212`), using this
-/// process's required-migration set.
+/// build's authoritative [`MIGRATIONS`] registry. Accepts both current and
+/// verified historical backups without modifying the original file.
 pub fn validate_backup_file(path: &Path, logger: &dyn Logger) -> ValidationOutcome {
-  validate_backup_file_with_required(path, &required_migration_names(), logger)
+  validate_backup_file_with_migrations(path, MIGRATIONS, logger)
 }
 
-/// [`validate_backup_file`] with the build's required migration names
-/// supplied explicitly. This is the testable core: the process-wide set is
-/// populated by `run_migrations`, which a unit test may not have run.
-pub fn validate_backup_file_with_required(
+/// [`validate_backup_file`] against an explicit ordered `migrations` registry.
+/// Accepts both current and verified historical backups without modifying the
+/// original file.
+pub fn validate_backup_file_with_migrations(
   path: &Path,
-  required: &[String],
+  migrations: &[MigrationDef],
   logger: &dyn Logger,
 ) -> ValidationOutcome {
-  match validate_file_inner(path, required, None, logger) {
+  match validate_file_inner(path, migrations, None, true, logger) {
     Ok((candidate, _)) => ValidationOutcome::Ok(candidate),
     Err(StagedValidationError::Reason(reason)) => ValidationOutcome::Err(reason),
     Err(StagedValidationError::IdentityOrPageSize(detail)) => {
@@ -215,22 +216,57 @@ pub fn validate_backup_file_with_required(
   }
 }
 
+/// [`validate_backup_file`] with the build's required migration names supplied
+/// explicitly (retained for existing callers/tests). Delegates directly to
+/// [`validate_backup_file_with_migrations`] when `required` matches the
+/// production registry; refuses empty or non-matching lists cleanly after
+/// file/header/integrity/FK checks.
+pub fn validate_backup_file_with_required(
+  path: &Path,
+  required: &[String],
+  logger: &dyn Logger,
+) -> ValidationOutcome {
+  let migrations = if required == required_migration_names().as_slice() {
+    MIGRATIONS
+  } else {
+    &[]
+  };
+  validate_backup_file_with_migrations(path, migrations, logger)
+}
+
 /// Validates a private staged restore candidate using the same canonical path
 /// as ordinary backup validation: verifies the exact `(expected_size,
 /// expected_sha256)` and reads `PRAGMA page_size` while `InspectConnection`
 /// holds Windows `FILE_SHARE_READ`, then runs integrity/FK/schema validation
-/// on that same handle. Returns `staged_page_size` (no unused `BackupCandidate`
-/// or timestamp formatting on the staged path).
+/// on that same handle. Accepts both current and verified historical prefixes
+/// (which step 9 migrates and re-verifies before activation).
 pub(crate) fn validate_staged_backup_file(
   path: &Path,
   expected_size: u64,
   expected_sha256: &str,
   logger: &dyn Logger,
 ) -> Result<i64, String> {
+  validate_staged_backup_file_with_migrations(
+    path,
+    expected_size,
+    expected_sha256,
+    MIGRATIONS,
+    logger,
+  )
+}
+
+pub(crate) fn validate_staged_backup_file_with_migrations(
+  path: &Path,
+  expected_size: u64,
+  expected_sha256: &str,
+  migrations: &[MigrationDef],
+  logger: &dyn Logger,
+) -> Result<i64, String> {
   match validate_file_inner(
     path,
-    &required_migration_names(),
+    migrations,
     Some((expected_size, expected_sha256)),
+    true,
     logger,
   ) {
     Ok((_, Some(page_size))) => Ok(page_size),
@@ -249,8 +285,9 @@ enum StagedValidationError {
 
 fn validate_file_inner(
   path: &Path,
-  required: &[String],
+  migrations: &[MigrationDef],
   expected_identity: Option<(u64, &str)>,
+  allow_historical: bool,
   logger: &dyn Logger,
 ) -> Result<(BackupCandidate, Option<i64>), StagedValidationError> {
   let refuse_err = |reason, detail: Option<&str>| {
@@ -322,7 +359,8 @@ fn validate_file_inner(
     None
   };
 
-  let verdict = validate_connection_with_required(insp.conn(), required, logger);
+  let verdict =
+    validate_connection_with_migrations(insp.conn(), migrations, allow_historical, logger);
   drop(insp);
 
   match verdict {
@@ -351,11 +389,12 @@ fn validate_file_inner(
   }
 }
 
-/// Runs integrity, foreign-key, and required-migration checks on an already
-/// opened read-only (or `query_only`) connection.
-pub(crate) fn validate_connection_with_required(
+/// Runs integrity, foreign-key, and shared history/schema validation on an
+/// already opened read-only (or `query_only`) connection.
+pub(crate) fn validate_connection_with_migrations(
   conn: &Connection,
-  required: &[String],
+  migrations: &[MigrationDef],
+  allow_historical: bool,
   logger: &dyn Logger,
 ) -> rusqlite::Result<Option<BackupValidationReason>> {
   if !passes_integrity_check(conn, logger) {
@@ -364,7 +403,7 @@ pub(crate) fn validate_connection_with_required(
   if has_foreign_key_violations(conn)? {
     return Ok(Some(BackupValidationReason::ForeignKeyViolation));
   }
-  schema_matches_build(conn, required, logger)
+  schema_matches_migrations(conn, migrations, allow_historical, logger)
 }
 
 /// `PRAGMA quick_check` on a finished backup file, through its own read-only

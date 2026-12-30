@@ -6,11 +6,16 @@
 //! worker exists) and writes the expected restored generation into the private
 //! staged candidate, so it commits with the restore.
 
+use crate::core::db::admission::{classify_connection_with, AdmissionClassification};
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
+use crate::core::db::migrations::{run_migrations_with, MigrationDef, MIGRATIONS};
+use crate::core::logging::Logger;
+use crate::features::backup::validation::validate_connection_with_migrations;
 use crate::features::settings::repo::{
   read_generation_strict, write_generation_core, GENERATION_BASELINE,
 };
 use rusqlite::{Connection, OpenFlags};
+use serde_json::json;
 use std::path::Path;
 
 /// What a database file says about its generation.
@@ -75,6 +80,92 @@ pub fn write_generation_into_candidate(candidate: &Path, generation: &str) -> Re
   write_generation_core(&conn, generation).map_err(|err| {
     format!("the restore generation cannot be written to the staged candidate: {err}")
   })?;
+  checkpoint_if_wal(&conn)?;
+  conn
+    .close()
+    .map_err(|(_, err)| format!("the staged candidate cannot be closed: {err}"))
+}
+
+/// Prepares the private staged restore candidate before closing `DbWorker` or
+/// touching the live database:
+/// 1. Validates history and schema via [`classify_connection_with`].
+/// 2. If the candidate is a verified historical prefix (`HistoricalValid`),
+///    runs pending migrations transactionally (`run_migrations_with`).
+/// 3. Writes the restore generation `R` into `settings`.
+/// 4. Verifies integrity, foreign keys, exact latest migration history, and
+///    exact latest `ReferenceSchema` (`allow_historical = false`).
+/// 5. Checkpoints WAL (if applicable) and closes the connection cleanly.
+///
+/// Any failure returns `Err` before activation, leaving both the original
+/// backup and the live database completely untouched.
+pub fn prepare_staged_candidate(
+  candidate: &Path,
+  generation: &str,
+  logger: &dyn Logger,
+) -> Result<(), String> {
+  prepare_staged_candidate_with_migrations(candidate, generation, MIGRATIONS, logger)
+}
+
+/// Testable core of [`prepare_staged_candidate`] accepting an explicit
+/// `migrations` registry.
+pub fn prepare_staged_candidate_with_migrations(
+  candidate: &Path,
+  generation: &str,
+  migrations: &[MigrationDef],
+  logger: &dyn Logger,
+) -> Result<(), String> {
+  use crate::core::db::pragmas::apply_and_verify_connection_pragmas;
+  let mut conn = Connection::open_with_flags(candidate, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    .map_err(|err| format!("the staged candidate cannot be opened: {err}"))?;
+  apply_and_verify_connection_pragmas(&conn, "the staged candidate")?;
+
+  match classify_connection_with(&conn, migrations) {
+    AdmissionClassification::BaselineValid => {}
+    AdmissionClassification::HistoricalValid { applied } => {
+      logger.info(
+        "Migrating historical restore candidate to latest schema",
+        &[
+          ("event", json!("restore_candidate_migrate")),
+          ("fromCount", json!(applied.len())),
+          ("toCount", json!(migrations.len())),
+        ],
+      );
+      run_migrations_with(&mut conn, migrations, logger).map_err(|err| {
+        format!("the staged backup could not be migrated to this build's schema: {err}")
+      })?;
+    }
+    other => {
+      return Err(format!(
+        "the staged backup did not pass schema admission before migration ({other:?})"
+      ));
+    }
+  }
+
+  write_generation_core(&conn, generation).map_err(|err| {
+    format!("the restore generation cannot be written to the staged candidate: {err}")
+  })?;
+
+  match validate_connection_with_migrations(&conn, migrations, false, logger) {
+    Ok(None) => {}
+    Ok(Some(reason)) => {
+      return Err(format!(
+        "the migrated restore candidate did not pass verification ({reason:?})"
+      ));
+    }
+    Err(err) => {
+      return Err(format!(
+        "the migrated restore candidate verification failed: {err}"
+      ));
+    }
+  }
+
+  checkpoint_if_wal(&conn)?;
+  conn
+    .close()
+    .map_err(|(_, err)| format!("the staged candidate cannot be closed: {err}"))
+}
+
+fn checkpoint_if_wal(conn: &Connection) -> Result<(), String> {
   let journal_mode: String = conn
     .query_row("PRAGMA journal_mode", [], |row| row.get(0))
     .map_err(|err| format!("the staged candidate journal mode cannot be read: {err}"))?;
@@ -88,9 +179,7 @@ pub fn write_generation_into_candidate(candidate: &Path, generation: &str) -> Re
       return Err("the staged candidate checkpoint stayed busy".to_string());
     }
   }
-  conn
-    .close()
-    .map_err(|(_, err)| format!("the staged candidate cannot be closed: {err}"))
+  Ok(())
 }
 
 #[cfg(test)]

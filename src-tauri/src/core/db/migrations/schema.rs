@@ -17,7 +17,7 @@
 //! normalization that preserves whitespace inside all SQL quoted tokens
 //! (`'...'`, `"..."`, `` `...` ``, `[...]`).
 
-use super::run_migrations;
+use super::{run_migrations_up_to, MigrationDef, MIGRATIONS};
 use crate::core::logging::NullLogger;
 use rusqlite::Connection;
 use std::sync::OnceLock;
@@ -149,24 +149,59 @@ impl std::fmt::Display for SchemaMismatch {
   }
 }
 
-static REFERENCE: OnceLock<Result<ReferenceSchema, String>> = OnceLock::new();
+static REFERENCE_PREFIXES: OnceLock<Result<Vec<ReferenceSchema>, String>> = OnceLock::new();
 
-/// The schema this build creates, generated once and cached. `Err` only when
-/// this build's own migrations fail, which is a programming error; the caller
-/// refuses rather than guessing.
+/// The latest schema this build creates, generated once and cached. `Err` only
+/// when this build's own migrations fail, which is a programming error; the
+/// caller refuses rather than guessing.
 pub fn reference_schema() -> Result<&'static ReferenceSchema, String> {
-  REFERENCE
-    .get_or_init(build_reference_schema)
-    .as_ref()
-    .map_err(Clone::clone)
+  reference_schema_for_history(MIGRATIONS.len())
 }
 
-fn build_reference_schema() -> Result<ReferenceSchema, String> {
+/// The historical (or current) reference schema for the first `applied_count`
+/// migrations of [`MIGRATIONS`] (`1..=MIGRATIONS.len()`), generated once per
+/// process through the same migration runner and cached.
+pub fn reference_schema_for_history(
+  applied_count: usize,
+) -> Result<&'static ReferenceSchema, String> {
+  if applied_count == 0 || applied_count > MIGRATIONS.len() {
+    return Err(format!(
+      "invalid historical migration count {applied_count} (registry has {})",
+      MIGRATIONS.len()
+    ));
+  }
+  let schemas = REFERENCE_PREFIXES
+    .get_or_init(build_production_reference_schemas)
+    .as_ref()
+    .map_err(Clone::clone)?;
+  schemas.get(applied_count - 1).ok_or_else(|| {
+    format!(
+      "reference schema for count {applied_count} is missing (cached {})",
+      schemas.len()
+    )
+  })
+}
+
+/// Generates a reference schema for the first `applied_count` migrations of
+/// `migrations` (`1..=migrations.len()`) by executing [`run_migrations_up_to`]
+/// on an isolated in-memory SQLite database.
+pub fn reference_schema_for_migrations(
+  migrations: &[MigrationDef],
+  applied_count: usize,
+) -> Result<ReferenceSchema, String> {
   let mut conn = Connection::open_in_memory()
     .map_err(|err| format!("the reference schema database cannot be opened: {err}"))?;
-  run_migrations(&mut conn, &NullLogger)
+  run_migrations_up_to(&mut conn, migrations, applied_count, &NullLogger)
     .map_err(|err| format!("the reference schema migrations failed: {err}"))?;
   describe(&conn).map_err(|err| format!("the reference schema cannot be described: {err}"))
+}
+
+fn build_production_reference_schemas() -> Result<Vec<ReferenceSchema>, String> {
+  let mut schemas = Vec::with_capacity(MIGRATIONS.len());
+  for count in 1..=MIGRATIONS.len() {
+    schemas.push(reference_schema_for_migrations(MIGRATIONS, count)?);
+  }
+  Ok(schemas)
 }
 
 /// Reads the schema description of `conn`: every table (with all columns from
@@ -427,14 +462,42 @@ fn compare(reference: &ReferenceSchema, candidate: &ReferenceSchema) -> Option<S
   None
 }
 
-/// Compares `conn`'s schema against the one this build's migrations create.
-/// Every required table, column, view, index, and trigger must be present and
-/// defined identically, and no unexpected non-`sqlite_*` objects may exist.
+/// Compares `conn`'s schema against the latest schema this build's migrations
+/// create. Every required table, column, view, index, and trigger must be
+/// present and defined identically, and no unexpected non-`sqlite_*` objects
+/// may exist.
 pub fn check_against_reference(conn: &Connection) -> Result<Option<SchemaMismatch>, String> {
-  let reference = reference_schema()?;
+  check_against_reference_for_history(conn, MIGRATIONS.len())
+}
+
+/// Compares `conn`'s schema against the historical (or current) reference
+/// schema for the first `applied_count` migrations of [`MIGRATIONS`].
+pub fn check_against_reference_for_history(
+  conn: &Connection,
+  applied_count: usize,
+) -> Result<Option<SchemaMismatch>, String> {
+  let reference = reference_schema_for_history(applied_count)?;
   let candidate =
     describe(conn).map_err(|err| format!("the database schema cannot be read: {err}"))?;
   Ok(compare(reference, &candidate))
+}
+
+/// Compares `conn`'s schema against the reference schema for the first
+/// `applied_count` migrations of `migrations`. Uses the cached production
+/// reference when `migrations` is [`MIGRATIONS`].
+pub fn check_against_reference_with(
+  conn: &Connection,
+  migrations: &[MigrationDef],
+  applied_count: usize,
+) -> Result<Option<SchemaMismatch>, String> {
+  if std::ptr::eq(migrations.as_ptr(), MIGRATIONS.as_ptr()) && migrations.len() == MIGRATIONS.len()
+  {
+    return check_against_reference_for_history(conn, applied_count);
+  }
+  let reference = reference_schema_for_migrations(migrations, applied_count)?;
+  let candidate =
+    describe(conn).map_err(|err| format!("the database schema cannot be read: {err}"))?;
+  Ok(compare(&reference, &candidate))
 }
 
 #[cfg(test)]

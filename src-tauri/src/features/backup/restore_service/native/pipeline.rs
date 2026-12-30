@@ -1,7 +1,7 @@
 use super::super::candidate::resolve_backup_candidate;
 use super::super::file_ops::RestoreFileOps;
 use super::super::gate::restore_gate;
-use super::super::generation::write_generation_into_candidate;
+use super::super::generation::prepare_staged_candidate;
 use super::super::ledger::{ControlLedger, LedgerStage, RestoreOperationRecord};
 use super::super::operation::{JournalWorkerState, RestoreOperation, RestoreStage};
 use super::super::staging::{stage_backup, StageFailure, StagedCandidate};
@@ -140,11 +140,18 @@ pub(super) async fn perform_native_restore_pipeline(
     }
   }
 
-  // 9. R commits with the copy: write it into the private candidate first.
+  // 9. Migrate historical candidates to the latest schema, write restore
+  //    generation `R`, and verify the latest schema + integrity + FKs on the
+  //    private staged copy before closing `DbWorker` or touching the live DB.
   let staged_for_write = Arc::clone(&staged);
   let restored_for_write = restored.clone();
+  let logger_for_write = logger.clone();
   match leased_step(&mut lease, move || {
-    write_generation_into_candidate(staged_for_write.path(), &restored_for_write)
+    prepare_staged_candidate(
+      staged_for_write.path(),
+      &restored_for_write,
+      logger_for_write.as_ref(),
+    )
   })
   .await
   {

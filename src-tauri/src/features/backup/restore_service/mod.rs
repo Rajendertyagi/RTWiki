@@ -66,8 +66,8 @@ pub use gate::{
   RestoreObserveResult, RestoreRefused, RestoreStillRunning, ShutdownBarrier, SwapGuard,
 };
 pub use generation::{
-  read_generation_file, read_generation_from_connection, write_generation_into_candidate,
-  GenerationState,
+  prepare_staged_candidate, prepare_staged_candidate_with_migrations, read_generation_file,
+  read_generation_from_connection, write_generation_into_candidate, GenerationState,
 };
 pub use ledger::{
   control_ledger_path, inspect_control_ledger, inspect_control_ledger_offline,

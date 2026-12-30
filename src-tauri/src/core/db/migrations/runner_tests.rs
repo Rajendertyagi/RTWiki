@@ -8,13 +8,20 @@ use crate::core::logging::NullLogger;
 fn atomic_baseline_transaction_rolls_back_completely_on_error() {
   let mut conn = Connection::open_in_memory().expect("in-memory db");
   let mut required = Vec::new();
-  let err = apply_migration(&mut conn, "001_initial", &mut required, &NullLogger, |db| {
-    db.execute_batch(BASELINE_SQL)?;
-    seed_default_settings(db)?;
-    Err(crate::core::error::CoreError::Migration(
-      "simulated mid-baseline failure".to_string(),
-    ))
-  })
+  let err = apply_migration(
+    &mut conn,
+    "001_initial",
+    &["001_initial"],
+    &mut required,
+    &NullLogger,
+    |db| {
+      db.execute_batch(BASELINE_SQL)?;
+      seed_default_settings(db)?;
+      Err(crate::core::error::CoreError::Migration(
+        "simulated mid-baseline failure".to_string(),
+      ))
+    },
+  )
   .expect_err("simulated failure must propagate");
   assert!(err.to_string().contains("simulated mid-baseline failure"));
 
@@ -98,4 +105,161 @@ fn fresh_and_repeated_startup_preserves_data_and_storage_pragmas() {
   }
 
   let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn test_mig_002_add_notes(db: &mut Connection) -> Result<()> {
+  db.execute_batch(
+    "ALTER TABLE pages ADD COLUMN test_note TEXT NOT NULL DEFAULT '';\n\
+     CREATE INDEX idx_pages_test_note ON pages(test_note);",
+  )?;
+  db.execute("UPDATE pages SET test_note = 'migrated:' || title", [])?;
+  Ok(())
+}
+
+fn test_mig_003_add_table(db: &mut Connection) -> Result<()> {
+  db.execute_batch("CREATE TABLE test_audit (id INTEGER PRIMARY KEY, label TEXT NOT NULL);")?;
+  Ok(())
+}
+
+fn test_mig_003_failing(db: &mut Connection) -> Result<()> {
+  db.execute_batch(
+    "CREATE TABLE test_partial (id INTEGER PRIMARY KEY);\n\
+     UPDATE pages SET title = 'CORRUPTED_BY_FAILED_MIGRATION';",
+  )?;
+  Err(CoreError::Migration(
+    "simulated 003 failure after DDL and DML".to_string(),
+  ))
+}
+
+const TEST_REGISTRY_3: &[MigrationDef] = &[
+  MigrationDef {
+    name: "001_initial",
+    up: apply_001_initial,
+  },
+  MigrationDef {
+    name: "002_test_notes",
+    up: test_mig_002_add_notes,
+  },
+  MigrationDef {
+    name: "003_test_audit",
+    up: test_mig_003_add_table,
+  },
+];
+
+const TEST_REGISTRY_FAILING_3: &[MigrationDef] = &[
+  MigrationDef {
+    name: "001_initial",
+    up: apply_001_initial,
+  },
+  MigrationDef {
+    name: "002_test_notes",
+    up: test_mig_002_add_notes,
+  },
+  MigrationDef {
+    name: "003_test_failing",
+    up: test_mig_003_failing,
+  },
+];
+
+#[test]
+fn multi_step_forward_upgrade_preserves_data_and_matches_reference_schemas() {
+  use super::super::check_against_reference_with;
+
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  // Start at historical prefix 1 (`001_initial`).
+  let applied_1 =
+    run_migrations_up_to(&mut conn, TEST_REGISTRY_3, 1, &NullLogger).expect("historical prefix 1");
+  assert_eq!(applied_1, vec!["001_initial"]);
+  assert_eq!(
+    check_against_reference_with(&conn, TEST_REGISTRY_3, 1).expect("check prefix 1"),
+    None
+  );
+
+  // Insert user data at historical version 1.
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content) VALUES ('p1', 'Alpha', 'body')",
+      [],
+    )
+    .expect("seed page");
+
+  // Upgrade forward through 002 and 003.
+  let applied_all =
+    run_migrations_with(&mut conn, TEST_REGISTRY_3, &NullLogger).expect("forward upgrade");
+  assert_eq!(
+    applied_all,
+    vec!["001_initial", "002_test_notes", "003_test_audit"]
+  );
+  assert_eq!(
+    check_against_reference_with(&conn, TEST_REGISTRY_3, 3).expect("check latest"),
+    None
+  );
+
+  // User data preserved and backfilled by 002.
+  let note: String = conn
+    .query_row("SELECT test_note FROM pages WHERE id = 'p1'", [], |r| {
+      r.get(0)
+    })
+    .expect("read backfilled note");
+  assert_eq!(note, "migrated:Alpha");
+}
+
+#[test]
+fn failed_forward_migration_rolls_back_ddl_dml_and_history_atomically() {
+  use super::super::check_against_reference_with;
+
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  run_migrations_up_to(&mut conn, TEST_REGISTRY_FAILING_3, 2, &NullLogger).expect("seed prefix 2");
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content) VALUES ('p1', 'Original Title', 'body')",
+      [],
+    )
+    .expect("seed page");
+
+  let err = run_migrations_with(&mut conn, TEST_REGISTRY_FAILING_3, &NullLogger)
+    .expect_err("failing migration 003 must return Err");
+  assert!(err.to_string().contains("simulated 003 failure"));
+
+  // History remains at prefix 2 (`003_test_failing` never recorded).
+  let mut stmt = conn
+    .prepare("SELECT name FROM _migrations ORDER BY id")
+    .expect("prepare");
+  let history: Vec<String> = stmt
+    .query_map([], |r| r.get(0))
+    .expect("query")
+    .collect::<rusqlite::Result<_>>()
+    .expect("collect");
+  assert_eq!(history, vec!["001_initial", "002_test_notes"]);
+
+  // Schema still matches historical prefix 2 (no partial `test_partial` table).
+  assert_eq!(
+    check_against_reference_with(&conn, TEST_REGISTRY_FAILING_3, 2)
+      .expect("check prefix 2 after rollback"),
+    None
+  );
+
+  // User data was NOT modified by the rolled-back migration.
+  let title: String = conn
+    .query_row("SELECT title FROM pages WHERE id = 'p1'", [], |r| r.get(0))
+    .expect("read title");
+  assert_eq!(title, "Original Title");
+}
+
+#[test]
+fn registry_validation_rejects_empty_and_duplicate_migration_definitions() {
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  assert!(run_migrations_with(&mut conn, &[], &NullLogger).is_err());
+
+  let duplicate: &[MigrationDef] = &[
+    MigrationDef {
+      name: "001_initial",
+      up: apply_001_initial,
+    },
+    MigrationDef {
+      name: "001_initial",
+      up: apply_001_initial,
+    },
+  ];
+  assert!(run_migrations_with(&mut conn, duplicate, &NullLogger).is_err());
 }

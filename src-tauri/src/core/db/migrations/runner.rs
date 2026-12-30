@@ -1,41 +1,88 @@
-use super::registry::apply_migration;
+use super::registry::{apply_migration, validate_registry};
+use super::MigrationDef;
 use crate::core::config::{
   backup_default_interval_hours, BACKUP_SLOTS, DEFAULT_PORT, SETTINGS_KEY_BACKUP_SLOTS,
   SETTINGS_KEY_CLOSE_BEHAVIOR, SETTINGS_KEY_REMEMBER_CLOSE_CHOICE, SETTINGS_KEY_SERVER_PORT,
 };
-use crate::core::error::Result;
+use crate::core::error::{CoreError, Result};
 use crate::core::logging::Logger;
 use rusqlite::{params, Connection};
 
 const BASELINE_SQL: &str = include_str!("001_initial.sql");
 
-/// Runs the RTWiki baseline migration (`001_initial`) against `conn` and
-/// returns the applied migration names in order.
+pub(super) fn apply_001_initial(db: &mut Connection) -> Result<()> {
+  db.execute_batch(BASELINE_SQL)?;
+  seed_default_settings(db)?;
+  Ok(())
+}
+
+/// Runs all authoritative RTWiki migrations ([`super::MIGRATIONS`]) against
+/// `conn` in order and returns the applied migration names.
 ///
-/// The DDL is loaded from `001_initial.sql` and executed inside a single
-/// atomic `BEGIN IMMEDIATE ... COMMIT` transaction together with the 4
-/// parameterized default `settings` rows sourced from `core::config` constants
-/// and the `_migrations` record. On any error, the entire transaction rolls
-/// back and `'001_initial'` is never recorded.
-///
-/// Safe to re-run against an already-initialized baseline database: if
-/// `'001_initial'` is already present in `_migrations`, the migration is
-/// skipped and existing data is preserved untouched.
+/// Each pending migration executes inside its own `BEGIN IMMEDIATE ... COMMIT`
+/// transaction together with its `_migrations` record. On any error, that
+/// migration's transaction rolls back completely and its name is never
+/// recorded. Already-applied migrations are skipped without modifying existing
+/// data.
 pub fn run_migrations(conn: &mut Connection, logger: &dyn Logger) -> Result<Vec<String>> {
-  let mut required: Vec<String> = Vec::with_capacity(super::MIGRATION_NAMES.len());
+  run_migrations_with(conn, super::MIGRATIONS, logger)
+}
 
-  apply_migration(conn, "001_initial", &mut required, logger, |db| {
-    db.execute_batch(BASELINE_SQL)?;
-    seed_default_settings(db)?;
-    Ok(())
-  })?;
+/// Runs every migration in `migrations` against `conn` in order.
+/// Used by [`run_migrations`] for the production registry and by tests that
+/// exercise multi-step forward upgrades and failure rollbacks with temporary
+/// migration registries.
+pub fn run_migrations_with(
+  conn: &mut Connection,
+  migrations: &[MigrationDef],
+  logger: &dyn Logger,
+) -> Result<Vec<String>> {
+  run_migrations_up_to(conn, migrations, migrations.len(), logger)
+}
 
-  if required != super::required_migration_names() {
-    return Err(crate::core::error::CoreError::Migration(
+/// Runs the first `count` migrations of `migrations` (`1..=migrations.len()`)
+/// against `conn` in order. Used to generate historical reference schemas and
+/// historical test fixtures with the exact same runner.
+pub fn run_migrations_up_to(
+  conn: &mut Connection,
+  migrations: &[MigrationDef],
+  count: usize,
+  logger: &dyn Logger,
+) -> Result<Vec<String>> {
+  validate_registry(migrations)?;
+  if count == 0 || count > migrations.len() {
+    return Err(CoreError::Migration(format!(
+      "invalid migration target count {count} for registry of length {}",
+      migrations.len()
+    )));
+  }
+
+  let target = &migrations[..count];
+  let expected_names: Vec<&str> = target.iter().map(|m| m.name).collect();
+  let mut applied: Vec<String> = Vec::with_capacity(count);
+
+  for migration in target {
+    apply_migration(
+      conn,
+      migration.name,
+      &expected_names,
+      &mut applied,
+      logger,
+      migration.up,
+    )?;
+  }
+
+  if applied.len() != count
+    || applied
+      .iter()
+      .zip(expected_names.iter())
+      .any(|(actual, expected)| actual != expected)
+  {
+    return Err(CoreError::Migration(
       "the migration run did not match the authoritative migration list".to_string(),
     ));
   }
-  Ok(required)
+  Ok(applied)
 }
 
 fn seed_default_settings(db: &Connection) -> Result<()> {

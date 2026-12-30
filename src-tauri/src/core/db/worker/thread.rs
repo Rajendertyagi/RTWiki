@@ -126,6 +126,18 @@ pub(super) fn spawn_thread(
         &[("event", json!("db_init"))],
       );
       run_migrations(&mut conn, thread_logger.as_ref())?;
+      // Verify the latest migration history and latest reference schema after
+      // applying pending migrations before allowing normal application work.
+      if let Err(err) = admit_connection(&conn, AdmissionPolicy::ExistingBaselineOnly) {
+        thread_logger.error(
+          "Post-migration schema verification failed",
+          &[
+            ("event", json!("db_schema_verify")),
+            ("error", json!(err.to_string())),
+          ],
+        );
+        return Err(err);
+      }
       if !check_integrity(&conn) {
         thread_logger.error(
           "Database integrity check failed",

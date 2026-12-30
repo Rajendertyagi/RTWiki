@@ -156,3 +156,183 @@ fn r5_all_migration_rows_but_a_dropped_object_is_refused() {
   }
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn backup_test_mig_002(db: &mut Connection) -> crate::core::error::Result<()> {
+  db.execute_batch("ALTER TABLE pages ADD COLUMN test_preview TEXT NOT NULL DEFAULT '';")?;
+  db.execute("UPDATE pages SET test_preview = substr(title, 1, 20)", [])?;
+  Ok(())
+}
+
+fn backup_test_mig_002_fail(db: &mut Connection) -> crate::core::error::Result<()> {
+  db.execute_batch(
+    "ALTER TABLE pages ADD COLUMN broken_col TEXT NOT NULL DEFAULT '';\n\
+     UPDATE pages SET title = 'BROKEN';",
+  )?;
+  Err(crate::core::error::CoreError::Migration(
+    "simulated backup candidate migration failure".to_string(),
+  ))
+}
+
+#[test]
+fn historical_backup_validates_without_modifying_original_and_rejects_mismatched_historical() {
+  use crate::core::db::migrations::{run_migrations_up_to, MigrationDef, MIGRATIONS};
+  use crate::features::backup::restore_service::file_size_and_sha256;
+
+  let registry = vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_preview",
+      up: backup_test_mig_002,
+    },
+  ];
+
+  let dir = temp_dir("historical-backup");
+  let hist_path = dir.join("historical.sqlite");
+  {
+    let mut conn = Connection::open(&hist_path).expect("create historical backup");
+    run_migrations_up_to(&mut conn, &registry, 1, logger().as_ref()).expect("seed prefix 1");
+    conn
+      .execute(
+        "INSERT INTO pages (id, title, content) VALUES ('p1', 'Historical Page', 'body')",
+        [],
+      )
+      .expect("insert page");
+  }
+
+  let (size_before, sha_before) = file_size_and_sha256(&hist_path).expect("hash before");
+  let outcome = validate_backup_file_with_migrations(&hist_path, &registry, logger().as_ref());
+  assert!(
+    matches!(outcome, ValidationOutcome::Ok(_)),
+    "verified historical backup must pass read-only validation: {outcome:?}"
+  );
+  let (size_after, sha_after) = file_size_and_sha256(&hist_path).expect("hash after");
+  assert_eq!(size_before, size_after, "original backup size unchanged");
+  assert_eq!(sha_before, sha_after, "original backup SHA-256 unchanged");
+
+  // Unmigrated historical connection must be refused when `allow_historical = false` (live/restore proof).
+  {
+    let conn = Connection::open(&hist_path).expect("open historical");
+    let proof = validate_connection_with_migrations(&conn, &registry, false, logger().as_ref())
+      .expect("proof check");
+    assert_eq!(
+      proof,
+      Some(BackupValidationReason::SchemaMissingMigration),
+      "unmigrated historical DB must not pass latest-schema proof"
+    );
+  }
+
+  // Historical backup with a schema mismatch must be refused even with `allow_historical = true`.
+  {
+    let conn = Connection::open(&hist_path).expect("open historical");
+    conn
+      .execute_batch("DROP INDEX idx_pages_parent_position;")
+      .expect("drop index");
+  }
+  let bad_outcome = validate_backup_file_with_migrations(&hist_path, &registry, logger().as_ref());
+  assert_eq!(
+    bad_outcome,
+    ValidationOutcome::Err(BackupValidationReason::SchemaMissingMigration)
+  );
+
+  let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prepare_staged_candidate_migrates_verifies_and_rolls_back_on_failure() {
+  use crate::core::db::migrations::{run_migrations_up_to, MigrationDef, MIGRATIONS};
+  use crate::features::backup::restore_service::{
+    file_size_and_sha256, prepare_staged_candidate_with_migrations, read_generation_file,
+    GenerationState,
+  };
+  use crate::features::settings::repo::new_generation;
+
+  let registry_ok = vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_preview",
+      up: backup_test_mig_002,
+    },
+  ];
+  let registry_fail = vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_fail",
+      up: backup_test_mig_002_fail,
+    },
+  ];
+
+  let dir = temp_dir("candidate-migrate");
+  let original_backup = dir.join("backup-v1.sqlite");
+  {
+    let mut conn = Connection::open(&original_backup).expect("create backup");
+    run_migrations_up_to(&mut conn, &registry_ok, 1, logger().as_ref()).expect("seed v1");
+    conn
+      .execute(
+        "INSERT INTO pages (id, title, content) VALUES ('p1', 'Restored Page', 'hello')",
+        [],
+      )
+      .expect("seed page");
+  }
+  let (orig_size, orig_sha) = file_size_and_sha256(&original_backup).expect("hash original");
+
+  // 1. Successful migration of staged copy -> upgraded to latest, generation written, original untouched.
+  let staged_ok = dir.join("staged-ok.sqlite");
+  std::fs::copy(&original_backup, &staged_ok).expect("stage copy");
+  let gen_ok = new_generation();
+  prepare_staged_candidate_with_migrations(&staged_ok, &gen_ok, &registry_ok, logger().as_ref())
+    .expect("historical staged candidate must migrate and verify");
+
+  assert_eq!(
+    read_generation_file(&staged_ok),
+    GenerationState::Value(gen_ok)
+  );
+  {
+    let conn = Connection::open(&staged_ok).expect("open migrated candidate");
+    assert_eq!(
+      validate_connection_with_migrations(&conn, &registry_ok, false, logger().as_ref())
+        .expect("verify latest"),
+      None,
+      "migrated candidate must pass strict latest-schema verification"
+    );
+    let preview: String = conn
+      .query_row("SELECT test_preview FROM pages WHERE id = 'p1'", [], |r| {
+        r.get(0)
+      })
+      .expect("read migrated column");
+    assert_eq!(preview, "Restored Page");
+  }
+
+  // Original backup was never modified.
+  let (after_size, after_sha) = file_size_and_sha256(&original_backup).expect("hash original");
+  assert_eq!(
+    (orig_size, orig_sha.as_str()),
+    (after_size, after_sha.as_str())
+  );
+
+  // 2. Failing migration on staged copy -> error returned, candidate rolled back, no generation committed.
+  let staged_fail = dir.join("staged-fail.sqlite");
+  std::fs::copy(&original_backup, &staged_fail).expect("stage failing copy");
+  let gen_fail = new_generation();
+  let err = prepare_staged_candidate_with_migrations(
+    &staged_fail,
+    &gen_fail,
+    &registry_fail,
+    logger().as_ref(),
+  )
+  .expect_err("failing candidate migration must refuse before activation");
+  assert!(err.contains("could not be migrated"));
+  assert_eq!(
+    read_generation_file(&staged_fail),
+    GenerationState::Baseline,
+    "generation must not be written when migration fails"
+  );
+  {
+    let conn = Connection::open(&staged_fail).expect("open rolled-back candidate");
+    let title: String = conn
+      .query_row("SELECT title FROM pages WHERE id = 'p1'", [], |r| r.get(0))
+      .expect("original data preserved");
+    assert_eq!(title, "Restored Page");
+  }
+
+  let _ = std::fs::remove_dir_all(&dir);
+}
