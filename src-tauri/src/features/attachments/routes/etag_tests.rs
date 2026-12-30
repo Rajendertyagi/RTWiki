@@ -142,6 +142,10 @@ fn if_none_match_rfc9110_byte_oriented_rules() {
     &headers_with(&[b"\"att-123\", broken"]),
     tag
   ));
+  assert!(!if_none_match_matches(
+    &headers_with(&[b"\"att-123\"", b"broken"]),
+    tag
+  ));
   assert!(!if_none_match_matches(&headers_with(&[b"*extra"]), tag));
 }
 

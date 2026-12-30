@@ -15,6 +15,13 @@ fn apply_pragmas_preserves_durability_and_sqlite_defaults() {
     read_pragma(&conn, "auto_vacuum"),
     Some(AUTO_VACUUM_INCREMENTAL)
   );
+  let journal_mode: String = conn
+    .pragma_query_value(None, "journal_mode", |row| row.get(0))
+    .expect("read journal_mode");
+  assert!(
+    journal_mode.eq_ignore_ascii_case("wal"),
+    "expected WAL journal mode, got {journal_mode}"
+  );
   assert_eq!(read_pragma(&conn, "foreign_keys"), Some(1));
   assert_eq!(read_pragma(&conn, "busy_timeout"), Some(BUSY_TIMEOUT_MS));
   assert_eq!(read_pragma(&conn, "synchronous"), Some(SYNCHRONOUS_FULL));

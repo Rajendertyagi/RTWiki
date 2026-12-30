@@ -81,10 +81,18 @@ pub fn next_child_position<'a>(
   }
 }
 
+const GET_PAGE_SQL: &str = concat!(
+  "SELECT ",
+  page_columns!(),
+  " FROM pages WHERE id = ? AND deleted_at IS NULL"
+);
+
+const GET_PAGE_INCLUDING_TRASHED_SQL: &str =
+  concat!("SELECT ", page_columns!(), " FROM pages WHERE id = ?");
+
 /// Living page by id, or `None` (trashed pages are invisible here).
 pub fn get_page_core(conn: &mut Connection, id: &str) -> PageResult<Option<Page>> {
-  let sql = format!("SELECT {PAGE_COLUMNS} FROM pages WHERE id = ? AND deleted_at IS NULL");
-  let mut stmt = conn.prepare_cached(&sql)?;
+  let mut stmt = conn.prepare_cached(GET_PAGE_SQL)?;
   let mut rows = stmt.query(params![id])?;
   let row = match rows.next()? {
     Some(row) => Some(row_to_page(row)?),
@@ -109,8 +117,7 @@ pub(crate) fn get_page_including_trashed(
   conn: &mut Connection,
   id: &str,
 ) -> PageResult<Option<Page>> {
-  let sql = format!("SELECT {PAGE_COLUMNS} FROM pages WHERE id = ?");
-  let mut stmt = conn.prepare_cached(&sql)?;
+  let mut stmt = conn.prepare_cached(GET_PAGE_INCLUDING_TRASHED_SQL)?;
   let mut rows = stmt.query(params![id])?;
   let row = match rows.next()? {
     Some(row) => Some(row_to_page(row)?),
