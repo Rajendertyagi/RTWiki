@@ -28,11 +28,13 @@ export function formatRelativeTime(value: string): string {
   const diffSec = Math.round((Date.now() - then) / 1000)
   if (Math.abs(diffSec) < 45) return 'just now'
   const delta = -diffSec
-  const absSec = Math.abs(diffSec)
-  if (absSec < 3600) return relativeTimeFormatter.format(Math.round(delta / 60), 'minute')
-  if (absSec < 86_400) return relativeTimeFormatter.format(Math.round(delta / 3600), 'hour')
-  if (absSec < 2_592_000) return relativeTimeFormatter.format(Math.round(delta / 86_400), 'day')
-  if (absSec < 31_536_000)
-    return relativeTimeFormatter.format(Math.round(delta / 2_592_000), 'month')
-  return relativeTimeFormatter.format(Math.round(delta / 31_536_000), 'year')
+  const min = Math.round(delta / 60)
+  if (Math.abs(min) < 60) return relativeTimeFormatter.format(min, 'minute')
+  const hr = Math.round(min / 60)
+  if (Math.abs(hr) < 24) return relativeTimeFormatter.format(hr, 'hour')
+  const day = Math.round(hr / 24)
+  if (Math.abs(day) < 30) return relativeTimeFormatter.format(day, 'day')
+  const mon = Math.round(day / 30)
+  if (Math.abs(mon) < 12) return relativeTimeFormatter.format(mon, 'month')
+  return relativeTimeFormatter.format(Math.round(mon / 12), 'year')
 }

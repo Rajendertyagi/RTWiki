@@ -31,7 +31,7 @@ import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import { listTextSnippets } from '../snippets/snippet-sources.js'
-import type { EditorCapabilities } from '../workspace/capabilities.js'
+import { createCapabilityNotifier, type EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import {
   isAutosaveDirty,
@@ -303,9 +303,10 @@ export default function CodeNoteWorkspace({
     })
   }, [editorLanguage])
 
+  const capabilityNotifier = useMemo(createCapabilityNotifier, [])
   const capabilities = useMemo(
-    () =>
-      createSourceCapabilities({
+    () => ({
+      ...createSourceCapabilities({
         getView: () => getViewRef.current?.() ?? null,
         onFormat:
           editorLanguage && hasFormatter(editorLanguage) ? () => void handleFormat() : undefined,
@@ -323,7 +324,9 @@ export default function CodeNoteWorkspace({
           if (view) openSearchPanel(view)
         }
       }),
-    [editorPrefs.wordWrap, fontSize, editorLanguage, handleFormat, save]
+      subscribe: capabilityNotifier.subscribe
+    }),
+    [capabilityNotifier, editorPrefs.wordWrap, fontSize, editorLanguage, handleFormat, save]
   )
 
   // Publish without withdrawing on identity change (null only on unmount):
@@ -475,9 +478,13 @@ export default function CodeNoteWorkspace({
           fontSize={fontSize}
           indentUnit={indentUnit}
           readOnly={readOnly}
-          onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
+          onStatsChange={(next) => {
+            setStats((prev) => ({ ...prev, ...next }))
+            capabilityNotifier.notify()
+          }}
           onViewAccessor={(getView) => {
             getViewRef.current = getView
+            capabilityNotifier.notify()
           }}
         />
       </div>

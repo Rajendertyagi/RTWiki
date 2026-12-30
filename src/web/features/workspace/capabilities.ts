@@ -197,6 +197,26 @@ export interface EditorCapabilities {
   readonly subscribe?: (listener: () => void) => () => void
 }
 
+export interface CapabilityNotifier {
+  readonly subscribe: (listener: () => void) => () => void
+  readonly notify: () => void
+}
+
+export function createCapabilityNotifier(): CapabilityNotifier {
+  const listeners = new Set<() => void>()
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    notify: () => {
+      for (const listener of listeners) listener()
+    }
+  }
+}
+
 /**
  * A panel a capability opens, supplied by the surface and hosted by the shell.
  *

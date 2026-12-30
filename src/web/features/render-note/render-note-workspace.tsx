@@ -21,7 +21,7 @@ import { createSourceCapabilities } from '../html-editor/source-capabilities.js'
 import type { EditorStatus, UseCodeMirrorResult } from '../html-editor/use-codemirror.js'
 import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
-import type { EditorCapabilities } from '../workspace/capabilities.js'
+import { createCapabilityNotifier, type EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import type { StatusSaveState } from '../workspace/save-state.js'
 import { isAutosaveDirty, mapAutosaveStatus } from '../workspace/save-state.js'
@@ -285,9 +285,10 @@ export default function RenderNoteWorkspace({
     })
   }, [content.language])
 
+  const capabilityNotifier = useMemo(createCapabilityNotifier, [])
   const capabilities = useMemo(
-    () =>
-      createSourceCapabilities({
+    () => ({
+      ...createSourceCapabilities({
         getView: () => getViewRef.current?.() ?? null,
         onFormat: hasFormatter(content.language) ? () => void handleFormat() : undefined,
         wordWrap: editorPrefs.wordWrap,
@@ -304,7 +305,9 @@ export default function RenderNoteWorkspace({
           if (view) openSearchPanel(view)
         }
       }),
-    [content.language, editorPrefs.wordWrap, fontSize, handleFormat, save]
+      subscribe: capabilityNotifier.subscribe
+    }),
+    [capabilityNotifier, content.language, editorPrefs.wordWrap, fontSize, handleFormat, save]
   )
 
   // Publish without withdrawing on identity change (null only on unmount):
@@ -399,9 +402,13 @@ export default function RenderNoteWorkspace({
             wordWrap={editorPrefs.wordWrap}
             fontSize={fontSize}
             readOnly={readOnly}
-            onStatsChange={(next) => setStats((prev) => ({ ...prev, ...next }))}
+            onStatsChange={(next) => {
+              setStats((prev) => ({ ...prev, ...next }))
+              capabilityNotifier.notify()
+            }}
             onViewAccessor={(getView) => {
               getViewRef.current = getView
+              capabilityNotifier.notify()
             }}
           />
         </div>

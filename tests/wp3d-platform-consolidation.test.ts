@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { restorePageRevision } from '../src/web/features/page-history/page-history-api.js'
 import { pickFile, pickFiles } from '../src/web/features/rich-editor/blocks/file-picker.js'
+import { createCapabilityNotifier } from '../src/web/features/workspace/capabilities.js'
 import { formatRelativeTime } from '../src/web/util/format-date.js'
 import { subscribeWindowWake } from '../src/web/util/window-wake.js'
 import { sharedDom } from './utils/dom-harness.js'
@@ -230,7 +231,33 @@ describe('WP-3D platform consolidations', () => {
       expect(formatRelativeTime(new Date(now - 400 * 86_400_000).toISOString())).toMatch(
         /last yr|1 yr/i
       )
+      // Boundary rounding must promote to the next unit instead of emitting 60 min / 24 hr / 30 days.
+      expect(formatRelativeTime(new Date(now - (59 * 60 + 50) * 1000).toISOString())).toMatch(
+        /1 hr/i
+      )
+      expect(formatRelativeTime(new Date(now - (23 * 3600 + 3000) * 1000).toISOString())).toMatch(
+        /yesterday|1 day/i
+      )
+      expect(
+        formatRelativeTime(new Date(now - (29 * 86_400 + 20 * 3600) * 1000).toISOString())
+      ).toMatch(/last mo|1 mo/i)
       expect(formatRelativeTime('not-a-date')).toBe('Invalid Date')
+    })
+  })
+
+  describe('createCapabilityNotifier (WP-3C/WP-3D toolbar subscription)', () => {
+    it('notifies active subscribers and stops after unsubscribe', () => {
+      const notifier = createCapabilityNotifier()
+      let calls = 0
+      const unsub = notifier.subscribe(() => {
+        calls += 1
+      })
+      notifier.notify()
+      notifier.notify()
+      expect(calls).toBe(2)
+      unsub()
+      notifier.notify()
+      expect(calls).toBe(2)
     })
   })
 

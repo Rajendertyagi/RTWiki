@@ -66,7 +66,7 @@ import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import { listTextSnippets } from '../snippets/snippet-sources.js'
-import type { EditorCapabilities } from '../workspace/capabilities.js'
+import { createCapabilityNotifier, type EditorCapabilities } from '../workspace/capabilities.js'
 import {
   createMarkdownCapabilities,
   INLINE_DELIMITERS
@@ -363,18 +363,13 @@ export default function MarkdownPageWorkspace({
    * new object — which is what made the first attempt's bar visibly re-lay-out
    * on every keystroke.
    */
-  const capabilityListenersRef = useRef<Set<() => void>>(new Set())
+  const capabilityNotifier = useMemo(createCapabilityNotifier, [])
   const capabilities = useMemo(
     () => ({
       ...createMarkdownCapabilities(() => getViewRef.current?.() ?? null),
-      subscribe: (listener: () => void) => {
-        capabilityListenersRef.current.add(listener)
-        return () => {
-          capabilityListenersRef.current.delete(listener)
-        }
-      }
+      subscribe: capabilityNotifier.subscribe
     }),
-    []
+    [capabilityNotifier]
   )
 
   /*
@@ -757,10 +752,10 @@ export default function MarkdownPageWorkspace({
   const handleEditorStats = useCallback(
     (next: EditorStats): void => {
       setStats((prev) => ({ ...prev, ...next }))
-      for (const listener of capabilityListenersRef.current) listener()
+      capabilityNotifier.notify()
       scheduleSync()
     },
-    [scheduleSync]
+    [capabilityNotifier, scheduleSync]
   )
 
   // Recompute anchors when the rendered HTML or the source changes, and
