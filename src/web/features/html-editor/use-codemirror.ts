@@ -35,7 +35,7 @@ import {
   lineNumbers,
   placeholder
 } from '@codemirror/view'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { registerCompositionProbe } from '../../services/close-quiesce.js'
 import { EDITOR_LANGUAGES, loadEditorLanguage } from '../code/editor-language-loader.js'
 import { htmlEditorHighlighting, htmlEditorTheme } from './editor-theme.js'
@@ -239,7 +239,7 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     readOnly: boolean | undefined
   } | null>(null)
   const statsRafRef = useRef<number | null>(null)
-  const emitStats = (view: EditorView): void => {
+  const emitStats = useCallback((view: EditorView): void => {
     const head = view.state.selection.main.head
     const line = view.state.doc.lineAt(head)
     statsRef.current?.({
@@ -247,18 +247,21 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
       column: head - line.from + 1,
       selectedChars: view.state.selection.main.to - view.state.selection.main.from
     })
-  }
-  const scheduleEmitStats = (view: EditorView): void => {
-    if (typeof requestAnimationFrame !== 'function') {
-      emitStats(view)
-      return
-    }
-    if (statsRafRef.current !== null) return
-    statsRafRef.current = requestAnimationFrame(() => {
-      statsRafRef.current = null
-      if (viewRef.current === view) emitStats(view)
-    })
-  }
+  }, [])
+  const scheduleEmitStats = useCallback(
+    (view: EditorView): void => {
+      if (typeof requestAnimationFrame !== 'function') {
+        emitStats(view)
+        return
+      }
+      if (statsRafRef.current !== null) return
+      statsRafRef.current = requestAnimationFrame(() => {
+        statsRafRef.current = null
+        if (viewRef.current === view) emitStats(view)
+      })
+    },
+    [emitStats]
+  )
   // The editor is constructed exactly once per pane mount; value/onChange/
   // language flow through refs plus the sync effects below.
   // biome-ignore lint/correctness/useExhaustiveDependencies: one-time view construction; options flow via refs and the sync effects
@@ -369,11 +372,12 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
           historyCompartmentRef.current.reconfigure(history())
         ]
       })
+      scheduleEmitStats(view)
     })
     return () => {
       cancelled = true
     }
-  }, [options.language])
+  }, [options.language, scheduleEmitStats])
 
   // External value sync (field switch, external reset). Skipped when the
   // incoming value equals what the editor last emitted, so typing never
@@ -441,12 +445,11 @@ export function useCodeMirror(options: UseCodeMirrorOptions): UseCodeMirrorResul
     options.extraExtensions,
     options.readOnly
   ])
-  return {
-    attach: (element: HTMLDivElement | null) => {
-      hostRef.current = element
-    },
-    getView: () => viewRef.current
-  }
+  const attach = useCallback((element: HTMLDivElement | null) => {
+    hostRef.current = element
+  }, [])
+  const getView = useCallback(() => viewRef.current, [])
+  return { attach, getView }
 }
 
 export { BASE_FONT_SIZE }

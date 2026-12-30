@@ -66,6 +66,9 @@ export function CodeEditor(props: CodeEditorProps): JSX.Element {
   // toolbar buttons can dispatch into this exact view instance.
   useEffect(() => {
     props.onViewAccessor?.(getView)
+    return () => {
+      props.onViewAccessor?.(() => null)
+    }
   }, [getView, props.onViewAccessor])
 
   return <div ref={attach} className={classes.host} data-testid={`code-editor-${props.language}`} />

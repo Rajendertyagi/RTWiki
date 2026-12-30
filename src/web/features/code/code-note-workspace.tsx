@@ -304,6 +304,13 @@ export default function CodeNoteWorkspace({
   }, [editorLanguage])
 
   const capabilityNotifier = useMemo(createCapabilityNotifier, [])
+  const handleViewAccessor = useCallback(
+    (getView: UseCodeMirrorResult['getView']): void => {
+      getViewRef.current = getView
+      capabilityNotifier.notify()
+    },
+    [capabilityNotifier]
+  )
   const capabilities = useMemo(
     () => ({
       ...createSourceCapabilities({
@@ -482,10 +489,7 @@ export default function CodeNoteWorkspace({
             setStats((prev) => ({ ...prev, ...next }))
             capabilityNotifier.notify()
           }}
-          onViewAccessor={(getView) => {
-            getViewRef.current = getView
-            capabilityNotifier.notify()
-          }}
+          onViewAccessor={handleViewAccessor}
         />
       </div>
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: read-only preview; aria-readonly conveys the state to assistive tech */}

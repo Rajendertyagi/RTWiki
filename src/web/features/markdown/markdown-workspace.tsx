@@ -364,6 +364,13 @@ export default function MarkdownPageWorkspace({
    * on every keystroke.
    */
   const capabilityNotifier = useMemo(createCapabilityNotifier, [])
+  const handleViewAccessor = useCallback(
+    (getView: UseCodeMirrorResult['getView']): void => {
+      getViewRef.current = getView
+      capabilityNotifier.notify()
+    },
+    [capabilityNotifier]
+  )
   const capabilities = useMemo(
     () => ({
       ...createMarkdownCapabilities(() => getViewRef.current?.() ?? null),
@@ -1022,9 +1029,7 @@ export default function MarkdownPageWorkspace({
               wordWrap={editorPrefs.wordWrap}
               readOnly={readOnly}
               onStatsChange={handleEditorStats}
-              onViewAccessor={(getView) => {
-                getViewRef.current = getView
-              }}
+              onViewAccessor={handleViewAccessor}
             />
           </div>
           {/* biome-ignore lint/a11y/noStaticElementInteractions: delegation only — the interactive elements are the real anchors inside the preview, which are natively focusable; this container is a document, not a control, so a role would be wrong */}

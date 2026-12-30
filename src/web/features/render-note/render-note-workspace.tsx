@@ -286,6 +286,13 @@ export default function RenderNoteWorkspace({
   }, [content.language])
 
   const capabilityNotifier = useMemo(createCapabilityNotifier, [])
+  const handleViewAccessor = useCallback(
+    (getView: UseCodeMirrorResult['getView']): void => {
+      getViewRef.current = getView
+      capabilityNotifier.notify()
+    },
+    [capabilityNotifier]
+  )
   const capabilities = useMemo(
     () => ({
       ...createSourceCapabilities({
@@ -406,10 +413,7 @@ export default function RenderNoteWorkspace({
               setStats((prev) => ({ ...prev, ...next }))
               capabilityNotifier.notify()
             }}
-            onViewAccessor={(getView) => {
-              getViewRef.current = getView
-              capabilityNotifier.notify()
-            }}
+            onViewAccessor={handleViewAccessor}
           />
         </div>
 

@@ -1,6 +1,6 @@
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
-import { ApiError, requestJson } from '../../services/http.js'
+import { ApiError, errorFromRaw, requestJson, requestRaw } from '../../services/http.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 
 /**
@@ -60,19 +60,18 @@ export async function restorePageRevision(
   revisionId: string
 ): Promise<RestoreRevisionResult> {
   try {
-    await requestJson<unknown>(
+    const { response, text } = await requestRaw(
       `/api/pages/${encodeURIComponent(pageId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
       { method: 'POST' }
     )
-    return { ok: true }
-  } catch (err) {
-    if (err instanceof ApiError && err.status !== undefined) {
-      return {
-        ok: false,
-        status: err.status,
-        code: err.code === 'request_failed' ? null : err.code
-      }
+    if (response.ok) return { ok: true }
+    const err = errorFromRaw(response, text)
+    return {
+      ok: false,
+      status: response.status,
+      code: err.code === 'request_failed' ? null : err.code
     }
+  } catch {
     return { ok: false, status: 0, code: null }
   }
 }

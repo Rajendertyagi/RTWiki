@@ -168,7 +168,11 @@ function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false 
   }
 }
 
-function errorFromRaw(response: Response, rawText: string, fallbackError?: string): ApiError {
+export function errorFromRaw(
+  response: Response,
+  rawText: string,
+  fallbackError?: string
+): ApiError {
   const status = response.status
   const truncated = truncateText(rawText)
   const parsed = tryParseJson(truncated)
