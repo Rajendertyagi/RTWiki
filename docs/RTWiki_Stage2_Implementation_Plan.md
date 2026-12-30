@@ -1,6 +1,6 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** Corrected per independent review against `4a5a45b` — awaiting final independent review before `WP-2-A` implementation (zero production edits).  
+**Status:** `WP-2-0` baseline & inventory completed (`docs/STAGE_2_BASELINE_REPORT.md`); all P1/P2 audit corrections applied — awaiting independent review before `WP-2-A` implementation (zero production edits).  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
 **Current HEAD:** `e9235fe` (`WP-1B` landed and pushed; prior `3c6f3de` CI runs `52735716206`, `52735717083`, `52735434416` green; roadmap reorganized at `03ed281`).  
@@ -50,10 +50,14 @@ Verified directly against `e9235fe` (2026-12-30):
      - `html`: both strip tags, but `htmlPlainText` uses a double-strip pass around entity decode and collapses whitespace; verify exact parity against `extract_searchable_html`.
      - `diagram`: both return `""` (exact match).
      - *Trashed pages:* `soft_delete_page_core` (`repo/trash.rs:101`) deletes `search_index` rows, so `search_index` is absent for trashed pages (Trash view does not render body previews).
-     - **Binding `WP-2-B` rule:** Do **not** substitute `SUBSTR(search_index.content, 1, 120)` without parity verification. Before replacing `pagePreviewText()`, verify exact 7-type preview parity via a dedicated Rust `extract_preview_text(page_type, content)` parity-tested against `PAGE_TYPE_REGISTRY` (stored/updated on write — e.g. additive `preview_text` column with backfill — so `GET /api/pages/tree` never reads `content` and never leaks raw Markdown or attachment text, or explicitly approved per-type divergence).
-  2. **Shared On-Demand Document Fetcher (Markdown `:::include`, Rich `IncludeBlock`, `/snippet` menus, `handleExportPage`):**
+     - **Binding `WP-2-B` preview storage & migration rule (P1):** Do **not** substitute `SUBSTR(search_index.content, 1, 120)` without parity verification. Persist `preview_text TEXT NOT NULL DEFAULT ''` on `pages` via additive migration `002_page_preview.sql` + transactional Rust backfill in `src-tauri/src/core/db/migrations/runner.rs` (updating `MIGRATION_NAMES` and `ReferenceSchema`), computed by a dedicated Rust `extract_preview_text(page_type, content)` parity-tested across all 7 `PAGE_TYPE_REGISTRY` types. Maintain `preview_text` transactionally at **all 4 production content-writing SQL sites** confirmed by local grep:
+       1. `src-tauri/src/features/pages/repo/pages_crud.rs:30` (`create_page_core` — covers create, batch-create, import)
+       2. `src-tauri/src/features/pages/repo/pages_crud.rs:227` (`update_page_core` — covers update, convert, diagram edit, file-note update)
+       3. `src-tauri/src/features/pages/repo/pages_crud.rs:336` (`duplicate_page_core`)
+       4. `src-tauri/src/features/pages/repo/restore.rs:315` (`restore_page_revision_core`)
+  2. **Shared On-Demand Document Fetcher — Zero Temporary Custom Cache (P2):**
      - Affected surfaces: Markdown `:::include` (`markdown-workspace.tsx:653`), Rich `IncludeBlock` (`rich-editor.tsx:612`, `include-resolution.ts:103`), `/snippet` loaders (`snippet-sources.ts` ← `code-note-workspace.tsx:178`, `markdown-workspace.tsx:478`, `slash-menu.tsx:126`), and Markdown Export (`App.tsx:738-750` `handleExportPage`).
-     - **Binding `WP-2-B` rule:** Route all four surfaces through **one shared document-fetching path** (`src/web/services/page-document-loader.ts` in `WP-2-B`, backed directly by TanStack Query `document(id)` in `WP-2-E`) providing: (a) in-flight request deduplication by `pageId`, (b) `AbortSignal` cancellation on unmount/change, (c) stale-result fencing by request generation and monotonic `version` (so late responses cannot overwrite newer state), and (d) explicit cache invalidation on mutation/restore. Never add per-feature fetch loops or duplicate caches.
+     - **Binding `WP-2-B` rule:** Do **not** build a temporary custom document cache/loader only to replace it in `WP-2-E`. Install `@tanstack/react-query@5.109.0` and bootstrap the single `QueryClient` + `pageQueries.document(id)` query key directly in `WP-2-B` (using `requestJson` + `AbortSignal`, `retry: false`, lifecycle generation fencing). All four surfaces use TanStack Query's native in-flight deduplication, cancellation, and invalidation from day one; `WP-2-E` then migrates the remaining controllers (`use-pages-controller.ts`, `use-schedule-controller.ts`, `use-page-links.ts`, Trash/History/Backup) onto the same `QueryClient` and deletes the legacy fetch boilerplate.
   3. **HTML Preview Bridge (`src/web/features/html/preview-document.ts:216`):** Exposes `listPages()` to authored HTML frames; verify its return shape in `WP-2-B` so authored HTML notes keep their documented contract.
 
 ---
@@ -63,7 +67,7 @@ Verified directly against `e9235fe` (2026-12-30):
 | Package | Work | Status / Dependency |
 |---|---|---|
 | **1B** | Remove `codemirror@6.0.2`, promote `@codemirror/commands@6.11.2` & `@codemirror/search@6.7.3`, update `@codemirror/view@6.44.5` & `@codemirror/lang-markdown@6.5.3` | **DONE & pushed (`e9235fe`)** |
-| **2-0** | Capture comparable baseline measurements + full `Page`/`PagesResult` consumer inventory | Next (depends on `1B`) |
+| **2-0** | Capture comparable baseline measurements + full `Page`/`PagesResult` consumer inventory ([`docs/STAGE_2_BASELINE_REPORT.md`](STAGE_2_BASELINE_REPORT.md)) | **DONE (`WP-2-0`)** |
 | **2-A** | Establish Rust-owned wire contracts (`ts-rs@12.0.1` or approved fallback) + drift check; zero wire changes | Depends on `2-0` |
 | **2-B** | Atomic `PageSummary`/`PageDocument` split (list, search, **trash**), `GET /api/pages/tree`, consumers, and affected fixtures | Depends on `2-A` |
 | **2-C** | Version-safe no-op writes in service + repo core + behavioral regression tests | Depends on `2-B` |
@@ -85,8 +89,7 @@ Verified directly against `e9235fe` (2026-12-30):
   - Document-open latency, combined shell/WebView2 private working set, bundle raw/gzip.
   - Mark any metric lacking comparable instrumentation as non-comparable rather than inventing values.
 - Inventory every `Page`, `PagesResult`, `listPages`, `listAllPages`, `listTrashedPages`, `.content` reader, mutation response, AI route, and fixture reference (`rg` + TS references); classify summary vs document.
-- **Pre-modernization baseline preservation:** Bundle baseline recorded at `4a5a45b` (`HTML-referenced JS`: 2,057,532 B raw / 648,348 B gzip; `App JS total`: 24,954,350 B raw / 7,582,544 B gzip; `CSS total`: 863,524 B raw / 138,948 B gzip; `Worker/WASM total`: 10,797,635 B raw / 5,167,366 B gzip). Runtime startup, RAM, list/tree byte count, and corpus timings must be captured on the same Windows machine/build before `WP-2-B`/`WP-2-E` (or explicitly marked non-comparable — never invented).
-- Record raw benchmark artifacts outside production data and save summary evidence in `docs/`.
+- **Completed evidence:** Recorded in [`docs/STAGE_2_BASELINE_REPORT.md`](STAGE_2_BASELINE_REPORT.md) (`1880824`): exact bundle baseline, 5 cold/warm packaged Windows desktop smoke pairs (`3,439 ms` / `3,021 ms` median `time_to_health_ms`; `9.30` / `9.49 MiB` shell Private WS; `147.05` / `147.40 MiB` combined Private WS), complete contract consumer inventory, 4-site Rust content-write SQL inventory, and 15-file fixture inventory. Uninstrumented corpus/queue metrics (and absent `tests/browser/perf.pwspec.ts`) are explicitly marked non-comparable rather than invented.
 
 ---
 
@@ -94,7 +97,7 @@ Verified directly against `e9235fe` (2026-12-30):
 
 - **Recommended generator:** `ts-rs = "=12.0.1"` (MSRV `1.88.0`, default `serde-compat`) — **APPROVED by owner (2026-12-30)**.
   - Export only public wire DTOs via explicit test/dev command (`TS::export_all(&Config)` with `Config::with_out_dir("src/shared/contracts/generated")` and `Config::with_large_int("number")`), not on every production build.
-  - Commit generated files to git; CI regenerates in a clean checkout and fails on `git diff --exit-code src/shared/contracts/generated/`.
+  - Commit generated files to git; CI cleans `src/shared/contracts/generated/`, regenerates bindings in a clean checkout, and fails if **`git status --porcelain -- src/shared/contracts/generated/`** is non-empty (catching modified, deleted, **and untracked** generated files — `git diff --exit-code` alone is insufficient).
   - Retain Zod for runtime validation and verify integer precision, nullable vs optional-omitted fields, and Serde compatibility.
 - **Precision & Serde parity rules:**
   - Start with page wire DTOs and dependent enums (`PageType`, `NoteIcon`, `NoteColor`); expand to remaining changed contracts in `2-D`.
@@ -119,7 +122,7 @@ Verified directly against `e9235fe` (2026-12-30):
   - Add `GET /api/pages/tree` in `pages_router()` before `/{id}`: returns complete living `PageSummary[]` + `total` in **one** `DbWorker` read transaction with deterministic `parent_id, position, id` ordering and snapshot-consistent `backlinkCount` (no N+1, no silent truncation). Verify the query's `EXPLAIN QUERY PLAN` and benchmark against `count_backlinks_by_target_core` before finalizing.
   - OpenAPI/AI manifest visibility for `GET /api/pages/tree`: **APPROVED by owner (2026-12-30) — internal frontend infrastructure only.** Keep undocumented (no `utoipa` annotation, excluded from `/openapi.json` and `/api/ai/tools`), matching `/api/pages/trash`, because AI already has page-listing operations. Add `/api/pages/tree` to the `absent` assertion list in `tests/pages_api/openapi.rs`.
   - Keep full `PageDocument` on detail/create/update/duplicate/convert responses; confirm move/batch/restore individually.
-  - Content consumers (Markdown `:::include`, Rich `IncludeBlock`, `/snippet` loaders, `handleExportPage`) fetch documents through **one shared document-fetching path** with in-flight deduplication, `AbortSignal` cancellation, and stale-result fencing (no empty-string placeholders, casts, or duplicate per-feature fetchers).
+  - Content consumers (Markdown `:::include`, Rich `IncludeBlock`, `/snippet` loaders, `handleExportPage`) fetch documents through the bootstrapped TanStack Query `QueryClient` + `pageQueries.document(id)` query key (no temporary custom cache/loader, no empty-string placeholders, no casts).
   - Remove `listAllPages` offset-pagination dedup loop (`pages-api.ts:127`) once `GET /api/pages/tree` is wired.
   - Preserve monotonic version observation and conflict latches; never let background summary observations silently advance an editor's offered version.
 - **Fixture & OpenAPI updates (same commit, no blind blessing):**
