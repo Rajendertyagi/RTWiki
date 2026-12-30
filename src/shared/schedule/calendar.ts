@@ -129,8 +129,3 @@ export function expandForRange(
 
   return events
 }
-
-/** True when two timed ranges on the same day overlap. */
-export function rangesOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
-  return startA < endB && startB < endA
-}

@@ -27,14 +27,3 @@ export const ACCEPTED_MEDIA_FORMATS: readonly AcceptedMediaFormat[] = [
   { mime: 'video/ogg', ext: 'ogv', mediaType: 'video' },
   { mime: 'video/quicktime', ext: 'mov', mediaType: 'video' }
 ]
-
-const ACCEPTED_BY_MIME: ReadonlyMap<string, AcceptedMediaFormat> = new Map(
-  ACCEPTED_MEDIA_FORMATS.map((format) => [format.mime, format])
-)
-
-export function acceptedMediaFormatFor(
-  mime: string | null | undefined
-): AcceptedMediaFormat | null {
-  if (!mime) return null
-  return ACCEPTED_BY_MIME.get(mime.toLowerCase()) ?? null
-}

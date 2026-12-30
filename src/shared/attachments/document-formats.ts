@@ -200,23 +200,6 @@ const ACCEPTED_BY_MIME: ReadonlyMap<string, AcceptedDocumentFormat> = new Map(
 )
 
 /**
- * Fast lookup from a bare format key to the format RTWiki stores.
- *
- * The document parser reports a format key (`pdf`, `docx`, `odt`) rather than a
- * media type, so this is the index its results are resolved through. Without it
- * every detected format would need a hand-written key-to-MIME mapping, which is
- * exactly the second list that lets two things disagree.
- */
-const ACCEPTED_BY_EXT: ReadonlyMap<string, AcceptedDocumentFormat> = new Map(
-  ACCEPTED_DOCUMENT_FORMATS.map((format) => [format.ext, format])
-)
-
-/** The subset whose bytes can identify them, and which is therefore served. */
-export const SERVED_DOCUMENT_MIME_TYPES: readonly string[] = ACCEPTED_DOCUMENT_FORMATS.filter(
-  (f) => !f.signatureless
-).map((f) => f.mime)
-
-/**
  * The legacy binary Office MIME types (Track A2): stored and previewed
  * view-only in a File Note, but never served inline on `/view` — the one
  * definition both the preview strategy and the attachment route consult, so
@@ -292,26 +275,4 @@ export function normaliseMimeType(mime: string | null | undefined): string | nul
   if (typeof mime !== 'string') return null
   const trimmed = mime.split(';')[0]?.trim().toLowerCase() ?? ''
   return trimmed.length > 0 ? trimmed : null
-}
-
-/** A format key the parser reported, resolved to what RTWiki stores. */
-export function acceptedDocumentFormatByExt(
-  ext: string | null | undefined
-): AcceptedDocumentFormat | null {
-  if (!ext) return null
-  return ACCEPTED_BY_EXT.get(ext.toLowerCase()) ?? null
-}
-
-/**
- * The format a signature-less type maps to, or `null`.
- *
- * Separate from {@link acceptedDocumentFormatFor} because it is only ever
- * consulted for a type the parser could not identify, and a caller must not be
- * able to reach a *served* format through it.
- */
-export function signaturelessDocumentFormatFor(
-  mime: string | null | undefined
-): AcceptedDocumentFormat | null {
-  const format = acceptedDocumentFormatFor(mime)
-  return format?.signatureless ? format : null
 }
