@@ -16,7 +16,8 @@ mod common;
 
 use common::{test_logger, TempDir};
 use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::features::pages::models::ListPagesOptions;
+use rtwiki_lib::features::pages::models::{ListPagesOptions, PageType};
+use rtwiki_lib::features::pages::preview::extract_page_preview_text;
 use rtwiki_lib::features::pages::{repo, service};
 use rusqlite::{params, Connection, ToSql};
 use std::collections::HashSet;
@@ -74,8 +75,8 @@ async fn seed_corpus(db_path: &Path, pages: usize) -> (usize, usize, usize) {
       {
         let mut ins_page = tx
           .prepare(
-            "INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version)
-             VALUES (?1, ?2, ?3, 'markdown', ?4, ?5, ?6, ?7, ?8, 1, NULL, NULL, 0, 0, 1)",
+            "INSERT INTO pages (id, title, content, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version)
+             VALUES (?1, ?2, ?3, ?4, 'markdown', ?5, ?6, ?7, ?8, ?9, 1, NULL, NULL, 0, 0, 1)",
           )
           .expect("prep ins_page");
         let mut ins_search = tx
@@ -110,11 +111,13 @@ async fn seed_corpus(db_path: &Path, pages: usize) -> (usize, usize, usize) {
             "markdown": markdown,
           })
           .to_string();
+          let preview_text = extract_page_preview_text(PageType::Markdown, &content);
           ins_page
             .execute(params![
               id,
               title,
               content,
+              preview_text,
               parent,
               i as i64,
               ts,

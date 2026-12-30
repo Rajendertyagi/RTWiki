@@ -8,12 +8,11 @@
 //!   [`release_stored_json`].
 //! - Explicit block/inline walk depth cap (`PREVIEW_MAX_BLOCK_DEPTH = 64`).
 //! - ECMAScript `\s` whitespace semantics via [`is_js_whitespace`].
-//! - Unicode-safe UTF-16 truncation at `PREVIEW_MAX_CHARS = 120` code units
-//!   via [`truncate_utf16_boundary`] (never splitting surrogate pairs).
+//! - Unicode-safe streaming UTF-16 truncation at `PREVIEW_MAX_CHARS = 120`
+//!   code units (never splitting surrogate pairs).
 
 use crate::features::pages::models::{
-  parse_stored_json, release_stored_json, truncate_utf16_boundary, PageType,
-  UNSUPPORTED_BLOCK_MARKER,
+  parse_stored_json, release_stored_json, PageType, UNSUPPORTED_BLOCK_MARKER,
 };
 use crate::http::query::is_js_whitespace;
 use regex::Regex;
@@ -47,13 +46,17 @@ static HTML_REGEXES: OnceLock<HtmlRegexes> = OnceLock::new();
 
 fn html_regexes() -> &'static HtmlRegexes {
   HTML_REGEXES.get_or_init(|| HtmlRegexes {
-    script: Regex::new(r"(?is)<script.*?</script>").expect("valid script regex"),
-    style: Regex::new(r"(?is)<style.*?</style>").expect("valid style regex"),
+    // Explicit ASCII case classes match JavaScript `/gi` (without `/u`), which
+    // does not fold Unicode characters such as `ſ` (U+017F) into ASCII `s`.
+    script: Regex::new(r"(?s)<[sS][cC][rR][iI][pP][tT].*?</[sS][cC][rR][iI][pP][tT]>")
+      .expect("valid script regex"),
+    style: Regex::new(r"(?s)<[sS][tT][yY][lL][eE].*?</[sS][tT][yY][lL][eE]>")
+      .expect("valid style regex"),
     tag: Regex::new(r"<[/!a-zA-Z][^>]*>?").expect("valid html tag regex"),
-    nbsp: Regex::new(r"(?i)&nbsp;").expect("valid nbsp regex"),
-    amp: Regex::new(r"(?i)&amp;").expect("valid amp regex"),
-    lt: Regex::new(r"(?i)&lt;").expect("valid lt regex"),
-    gt: Regex::new(r"(?i)&gt;").expect("valid gt regex"),
+    nbsp: Regex::new(r"&[nN][bB][sS][pP];").expect("valid nbsp regex"),
+    amp: Regex::new(r"&[aA][mM][pP];").expect("valid amp regex"),
+    lt: Regex::new(r"&[lL][tT];").expect("valid lt regex"),
+    gt: Regex::new(r"&[gG][tT];").expect("valid gt regex"),
   })
 }
 
@@ -92,13 +95,45 @@ fn markdown_regexes() -> &'static MarkdownRegexes {
   })
 }
 
-/// Normalises whitespace identically to JavaScript `text.replace(/\s+/g, ' ').trim()`.
-fn collapse_js_whitespace(input: &str) -> String {
-  input
+/// Normalises whitespace identically to JavaScript `text.replace(/\s+/g, ' ').trim()`
+/// and optionally streams directly up to `max_utf16_units` UTF-16 code units
+/// without splitting surrogate pairs or allocating the full collapsed document.
+fn collapse_and_truncate_js_whitespace(input: &str, max_utf16_units: Option<usize>) -> String {
+  if max_utf16_units == Some(0) {
+    return String::new();
+  }
+  let mut out =
+    String::with_capacity(max_utf16_units.map_or(input.len(), |limit| limit.min(input.len())));
+  let mut units = 0usize;
+  let mut has_token = false;
+
+  for token in input
     .split(is_js_whitespace)
     .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ")
+  {
+    if has_token {
+      if let Some(limit) = max_utf16_units {
+        if units + 1 > limit {
+          break;
+        }
+      }
+      out.push(' ');
+      units += 1;
+    }
+    for ch in token.chars() {
+      let ch_units = ch.len_utf16();
+      if let Some(limit) = max_utf16_units {
+        if units + ch_units > limit {
+          return out;
+        }
+      }
+      out.push(ch);
+      units += ch_units;
+    }
+    has_token = true;
+  }
+
+  out
 }
 
 fn beyond_depth_cap(depth: usize) -> bool {
@@ -230,7 +265,7 @@ fn text_from_blocks(blocks: &[Value], out: &mut Vec<String>, depth: usize) {
   }
 }
 
-fn rich_plain_text(content: &str) -> String {
+fn rich_plain_text(content: &str, max_utf16_units: Option<usize>) -> String {
   if content.is_empty() {
     return String::new();
   }
@@ -242,23 +277,32 @@ fn rich_plain_text(content: &str) -> String {
     text_from_blocks(blocks, &mut chunks, 0);
   }
   release_stored_json(parsed);
-  collapse_js_whitespace(&chunks.join(" "))
+  collapse_and_truncate_js_whitespace(&chunks.join(" "), max_utf16_units)
 }
 
-fn strip_html_tags(html: &str) -> String {
+fn strip_html_tags(html: &str, max_utf16_units: Option<usize>) -> String {
   let re = html_regexes();
   let s = re.script.replace_all(html, " ");
   let s = re.style.replace_all(&s, " ");
   let s = re.tag.replace_all(&s, " ");
-  let s = re.nbsp.replace_all(&s, " ");
-  let s = re.amp.replace_all(&s, "&");
-  let s = re.lt.replace_all(&s, "<");
-  let s = re.gt.replace_all(&s, ">");
-  let s = re.tag.replace_all(&s, " ");
-  collapse_js_whitespace(&s)
+  let s = if s.contains('&') {
+    let s = re.nbsp.replace_all(&s, " ");
+    let s = re.amp.replace_all(&s, "&");
+    let s = re.lt.replace_all(&s, "<");
+    let s = re.gt.replace_all(&s, ">");
+    std::borrow::Cow::Owned(s.into_owned())
+  } else {
+    s
+  };
+  let s = if s.contains('<') {
+    re.tag.replace_all(&s, " ")
+  } else {
+    s
+  };
+  collapse_and_truncate_js_whitespace(&s, max_utf16_units)
 }
 
-fn html_plain_text(content: &str) -> String {
+fn html_plain_text(content: &str, max_utf16_units: Option<usize>) -> String {
   if content.is_empty() {
     return String::new();
   }
@@ -277,7 +321,7 @@ fn html_plain_text(content: &str) -> String {
     .map(str::to_string);
   release_stored_json(parsed);
   match html {
-    Some(raw) => strip_html_tags(&raw),
+    Some(raw) => strip_html_tags(&raw, max_utf16_units),
     None => String::new(),
   }
 }
@@ -296,7 +340,7 @@ fn normalize_js_line_terminators(input: &str) -> std::borrow::Cow<'_, str> {
   std::borrow::Cow::Owned(out)
 }
 
-fn markdown_to_plain_text(md: &str) -> String {
+fn markdown_to_plain_text(md: &str, max_utf16_units: Option<usize>) -> String {
   let re = markdown_regexes();
   // Rust's `(?m)` only treats `\n` as a line terminator, whereas ECMAScript
   // `/m` treats `\n`, `\r`, `\u{2028}`, and `\u{2029}` as line terminators.
@@ -313,10 +357,10 @@ fn markdown_to_plain_text(md: &str) -> String {
   let s = re.emphasis.replace_all(&s, "$1");
   let s = re.horizontal_rule.replace_all(&s, " ");
   let s = re.stray_punct.replace_all(&s, " ");
-  collapse_js_whitespace(&s)
+  collapse_and_truncate_js_whitespace(&s, max_utf16_units)
 }
 
-fn markdown_plain_text(content: &str) -> String {
+fn markdown_plain_text(content: &str, max_utf16_units: Option<usize>) -> String {
   if content.is_empty() {
     return String::new();
   }
@@ -330,12 +374,12 @@ fn markdown_plain_text(content: &str) -> String {
     .map(str::to_string);
   release_stored_json(parsed);
   match md {
-    Some(raw) => markdown_to_plain_text(&raw),
+    Some(raw) => markdown_to_plain_text(&raw, max_utf16_units),
     None => String::new(),
   }
 }
 
-fn source_field_plain_text(content: &str) -> String {
+fn source_field_plain_text(content: &str, max_utf16_units: Option<usize>) -> String {
   if content.is_empty() {
     return String::new();
   }
@@ -349,12 +393,12 @@ fn source_field_plain_text(content: &str) -> String {
     .map(str::to_string);
   release_stored_json(parsed);
   match source {
-    Some(raw) => collapse_js_whitespace(&raw),
+    Some(raw) => collapse_and_truncate_js_whitespace(&raw, max_utf16_units),
     None => String::new(),
   }
 }
 
-fn file_plain_text(content: &str) -> String {
+fn file_plain_text(content: &str, max_utf16_units: Option<usize>) -> String {
   if content.is_empty() {
     return String::new();
   }
@@ -375,21 +419,29 @@ fn file_plain_text(content: &str) -> String {
     }
   }
   release_stored_json(parsed);
-  collapse_js_whitespace(&parts.join(" "))
+  collapse_and_truncate_js_whitespace(&parts.join(" "), max_utf16_units)
+}
+
+fn extract_page_text_inner(
+  page_type: PageType,
+  content: &str,
+  max_utf16_units: Option<usize>,
+) -> String {
+  match page_type {
+    PageType::Rich => rich_plain_text(content, max_utf16_units),
+    PageType::Html => html_plain_text(content, max_utf16_units),
+    PageType::Markdown => markdown_plain_text(content, max_utf16_units),
+    PageType::Code => source_field_plain_text(content, max_utf16_units),
+    PageType::File => file_plain_text(content, max_utf16_units),
+    PageType::Render => source_field_plain_text(content, max_utf16_units),
+    PageType::Diagram => String::new(),
+  }
 }
 
 /// Full plain-text reduction of a page's stored content (untruncated).
 /// Matches `pagePlainText` in `src/web/util/page-preview-text.ts`.
 pub fn extract_page_plain_text(page_type: PageType, content: &str) -> String {
-  match page_type {
-    PageType::Rich => rich_plain_text(content),
-    PageType::Html => html_plain_text(content),
-    PageType::Markdown => markdown_plain_text(content),
-    PageType::Code => source_field_plain_text(content),
-    PageType::File => file_plain_text(content),
-    PageType::Render => source_field_plain_text(content),
-    PageType::Diagram => String::new(),
-  }
+  extract_page_text_inner(page_type, content, None)
 }
 
 /// Truncated plain-text preview for `pages.preview_text` (default 120 UTF-16
@@ -404,7 +456,7 @@ pub fn extract_page_preview_text_with_limit(
   content: &str,
   max_chars: usize,
 ) -> String {
-  truncate_utf16_boundary(&extract_page_plain_text(page_type, content), max_chars)
+  extract_page_text_inner(page_type, content, Some(max_chars))
 }
 
 /// Parses `page_type` leniently for migration backfills; unknown types degrade

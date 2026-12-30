@@ -63,6 +63,13 @@
     "expectedPreview": "visible tail"
   },
   {
+    "name": "html_v3_ascii_case_folding_does_not_fold_long_s",
+    "pageType": "html",
+    "content": "{\"version\":3,\"html\":\"<p>&nb\\u017Fp; <\\u017Fcript>kept</\\u017Fcript></p>\",\"jsEnabled\":false}",
+    "expectedPlain": "&nb\u017fp; <\u017fcript>kept",
+    "expectedPreview": "&nb\u017fp; <\u017fcript>kept"
+  },
+  {
     "name": "html_wrong_version_empty",
     "pageType": "html",
     "content": "{\"version\":2,\"html\":\"<p>Legacy</p>\"}",

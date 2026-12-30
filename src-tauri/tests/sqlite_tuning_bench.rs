@@ -14,6 +14,8 @@ mod common;
 
 use common::{test_logger, TempDir};
 use rtwiki_lib::core::db::DbWorker;
+use rtwiki_lib::features::pages::models::PageType;
+use rtwiki_lib::features::pages::preview::extract_page_preview_text;
 use rusqlite::{params, Connection, ToSql};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -113,8 +115,8 @@ async fn seed_tier(db_path: &Path, spec: &TierSpec) {
       {
         let mut ins_page = tx
           .prepare(
-            "INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version)
-             VALUES (?1, ?2, ?3, 'markdown', ?4, ?5, ?6, ?7, ?8, 1, NULL, NULL, 0, 0, 1)",
+            "INSERT INTO pages (id, title, content, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version)
+             VALUES (?1, ?2, ?3, ?4, 'markdown', ?5, ?6, ?7, ?8, ?9, 1, NULL, NULL, 0, 0, 1)",
           )
           .expect("prep ins_page");
         let mut ins_search = tx
@@ -133,16 +135,32 @@ async fn seed_tier(db_path: &Path, spec: &TierSpec) {
             Some(format!("page-{:05}", i % 20))
           };
           let deleted: Option<&str> = if i % 50 == 49 { Some(now) } else { None };
-          let content = if i % 25 == 0 {
+          let markdown = if i % 25 == 0 {
             format!("# {title}\n\n{body}\nSpecial marker: needle_token_{i}")
           } else {
             format!("# {title}\n\n{body}")
           };
+          let content = serde_json::json!({
+            "version": 1,
+            "markdown": markdown,
+          })
+          .to_string();
+          let preview_text = extract_page_preview_text(PageType::Markdown, &content);
           ins_page
-            .execute(params![id, title, content, parent, (i as i64), now, now, deleted])
+            .execute(params![
+              id,
+              title,
+              content,
+              preview_text,
+              parent,
+              (i as i64),
+              now,
+              now,
+              deleted
+            ])
             .expect("insert page");
           ins_search
-            .execute(params![id, title, content])
+            .execute(params![id, title, markdown])
             .expect("insert search");
         }
       }

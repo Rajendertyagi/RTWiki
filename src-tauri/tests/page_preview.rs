@@ -111,6 +111,57 @@ fn rich_preview_enforces_depth_cap_without_stack_overflow() {
 }
 
 #[test]
+fn rich_preview_enforces_inline_depth_cap_without_stack_overflow() {
+  // Build a single paragraph with 90-level nested inline `content` arrays:
+  // inline depths 0..=64 are included, depths 65..=89 are skipped cleanly.
+  let mut json = String::from("[{\"type\":\"paragraph\",\"content\":");
+  for depth in 0..90usize {
+    json.push_str(&format!(
+      "[{{\"type\":\"link\",\"text\":\"I{depth}\",\"content\":"
+    ));
+  }
+  json.push_str("[]");
+  for _ in 0..90 {
+    json.push_str("}]");
+  }
+  json.push_str("}]");
+
+  let plain = extract_page_plain_text(PageType::Rich, &json);
+  assert!(plain.contains("I0"), "root inline depth included");
+  assert!(
+    plain.contains(&format!("I{PREVIEW_MAX_BLOCK_DEPTH}")),
+    "inline depth == PREVIEW_MAX_BLOCK_DEPTH included"
+  );
+  assert!(
+    !plain.contains(&format!("I{}", PREVIEW_MAX_BLOCK_DEPTH + 1)),
+    "inline depth > PREVIEW_MAX_BLOCK_DEPTH excluded"
+  );
+}
+
+#[test]
+fn pathological_raw_json_nesting_degrades_gracefully_without_stack_overflow() {
+  // 1,000 nested JSON arrays exceed serde_json's recursion limit; iterative
+  // depth-safe parsing degrades to "" without overflowing the stack.
+  let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+  assert_eq!(extract_page_plain_text(PageType::Rich, &deep), "");
+  assert_eq!(extract_page_preview_text(PageType::Rich, &deep), "");
+
+  let logger = test_logger();
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  run_migrations_up_to(&mut conn, MIGRATIONS, 1, logger.as_ref()).expect("001_initial");
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content, page_type) VALUES ('p-deep', 'Deep', ?1, 'rich')",
+      params![deep],
+    )
+    .expect("seed pathological row");
+
+  let applied = run_migrations(&mut conn, logger.as_ref()).expect("002_page_preview succeeds");
+  assert_eq!(applied, vec!["001_initial", "002_page_preview"]);
+  assert_eq!(read_preview_text(&conn, "p-deep"), "");
+}
+
+#[test]
 fn truncate_utf16_boundary_never_splits_surrogate_pairs() {
   assert_eq!(truncate_utf16_boundary("hello", 0), "");
   assert_eq!(truncate_utf16_boundary("hello", 3), "hel");
@@ -234,6 +285,53 @@ fn historical_001_initial_upgrade_backfills_living_and_trashed_pages_for_all_typ
       "backfilled preview mismatch for {id}"
     );
   }
+}
+
+#[test]
+fn historical_001_initial_upgrade_degrades_unknown_page_type_to_empty() {
+  let logger = test_logger();
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  run_migrations_up_to(&mut conn, MIGRATIONS, 1, logger.as_ref()).expect("001_initial");
+
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content, page_type) VALUES ('p-unknown', 'Future', '{\"raw\":\"data\"}', 'future_unknown')",
+      [],
+    )
+    .expect("seed unknown page_type row");
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content, page_type) VALUES ('p-ok', 'Valid', '{\"markdown\":\"# Hello **World**\"}', 'markdown')",
+      [],
+    )
+    .expect("seed valid markdown row");
+
+  let upgraded = run_migrations(&mut conn, logger.as_ref()).expect("upgrade succeeds");
+  assert_eq!(upgraded, vec!["001_initial", "002_page_preview"]);
+  assert_eq!(read_preview_text(&conn, "p-unknown"), "");
+  assert_eq!(read_preview_text(&conn, "p-ok"), "Hello World");
+}
+
+#[test]
+fn migration_002_page_preview_is_idempotent_on_repeat_runs() {
+  let logger = test_logger();
+  let mut conn = Connection::open_in_memory().expect("in-memory db");
+  run_migrations_up_to(&mut conn, MIGRATIONS, 1, logger.as_ref()).expect("001_initial");
+
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content, page_type) VALUES ('p-md', 'Note', '{\"markdown\":\"# First\"}', 'markdown')",
+      [],
+    )
+    .expect("seed page");
+
+  let first = run_migrations(&mut conn, logger.as_ref()).expect("first upgrade");
+  assert_eq!(first, vec!["001_initial", "002_page_preview"]);
+  assert_eq!(read_preview_text(&conn, "p-md"), "First");
+
+  let second = run_migrations(&mut conn, logger.as_ref()).expect("repeat run");
+  assert_eq!(second, vec!["001_initial", "002_page_preview"]);
+  assert_eq!(read_preview_text(&conn, "p-md"), "First");
 }
 
 #[test]

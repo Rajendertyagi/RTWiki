@@ -38,7 +38,10 @@ pub(super) fn apply_002_page_preview(db: &mut Connection) -> Result<()> {
     })?;
     let mut out = Vec::new();
     for entry in mapped {
-      out.push(entry?);
+      let (id, preview_text) = entry?;
+      if !preview_text.is_empty() {
+        out.push((id, preview_text));
+      }
     }
     out
   };
