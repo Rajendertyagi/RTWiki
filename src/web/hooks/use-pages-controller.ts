@@ -1,4 +1,4 @@
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, Page, PageType } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
@@ -79,9 +79,7 @@ export interface PagesController {
   moveTo: (id: string, newParentId: string | null) => Promise<boolean>
   moveRelative: (id: string, delta: number) => Promise<boolean>
   moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
-  movePagesBatch: (
-    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
-  ) => Promise<boolean>
+  movePagesBatch: (moves: BatchMovePageInput[]) => Promise<boolean>
   createChild: (parentId: string, pageType?: PageType) => Promise<void>
   /** Creates a sibling of `pageId` of the given type, placed directly after it. */
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
@@ -447,9 +445,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   const movePagesBatch = useCallback(
-    async (
-      moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
-    ): Promise<boolean> => {
+    async (moves: BatchMovePageInput[]): Promise<boolean> => {
       setMutationStatus('saving')
       setMutationError(null)
       try {

@@ -11,8 +11,9 @@
 use rtwiki_lib::features::pages::models::{
   BatchCreatePagesInput, BatchDeletePagesInput, BatchMovePageInput, BatchMovePagesInput,
   BatchRestorePagesInput, ConvertPageInput, CreatePageInput, MovePageResult, NoteColor, NoteIcon,
-  Page, PageListResult, PageMoveInput, PageType, SiblingRef, UpdatePageInput,
+  Page, PageListResult, PageMoveInput, PageType, SiblingRef, UpdatePageInput, MAX_SAFE_JS_INT,
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,179 @@ fn committed_dir() -> PathBuf {
     .join("shared")
     .join("contracts")
     .join("generated")
+}
+
+fn wire_parity_fixture_path() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("tests")
+    .join("fixtures")
+    .join("pages-wire-parity.json")
+}
+
+/// Serializes real Rust page wire structs via `serde_json` so TypeScript Zod
+/// parity tests validate actual Rust wire output instead of handwritten objects.
+fn build_pages_wire_parity_fixture() -> String {
+  let page_id = "11111111-1111-4111-8111-111111111111".to_string();
+  let parent_id = "22222222-2222-4222-8222-222222222222".to_string();
+  let template_id = "33333333-3333-4333-8333-333333333333".to_string();
+  let ts = "2026-12-30T10:00:00.000Z".to_string();
+
+  let page_minimal = Page {
+    id: page_id.clone(),
+    title: "Architecture Notes".to_string(),
+    content: "# Hello".to_string(),
+    page_type: PageType::Markdown,
+    parent_id: None,
+    position: 0,
+    created_at: ts.clone(),
+    updated_at: ts.clone(),
+    deleted_at: None,
+    version: 1,
+    structure_version: 42,
+    icon: None,
+    color: None,
+    is_template: false,
+    is_snippet: false,
+    backlink_count: None,
+  };
+
+  let page_full = Page {
+    parent_id: Some(parent_id.clone()),
+    icon: Some(NoteIcon::Book),
+    color: Some(NoteColor::Blue),
+    is_template: true,
+    backlink_count: Some(7),
+    ..page_minimal.clone()
+  };
+
+  let page_max_safe = Page {
+    position: MAX_SAFE_JS_INT,
+    version: MAX_SAFE_JS_INT,
+    backlink_count: Some(MAX_SAFE_JS_INT),
+    ..page_minimal.clone()
+  };
+
+  let page_unsafe_version_above = Page {
+    version: MAX_SAFE_JS_INT + 1,
+    ..page_minimal.clone()
+  };
+
+  let page_unsafe_version_zero = Page {
+    version: 0,
+    ..page_minimal.clone()
+  };
+
+  let page_list_result = PageListResult {
+    pages: vec![page_minimal.clone(), page_full.clone()],
+    total: MAX_SAFE_JS_INT,
+  };
+
+  let move_page_result = MovePageResult {
+    page: page_full.clone(),
+    origin_parent_id: None,
+    origin_siblings: vec![SiblingRef {
+      id: page_id.clone(),
+      position: MAX_SAFE_JS_INT,
+    }],
+    destination_parent_id: Some(parent_id.clone()),
+    destination_siblings: vec![SiblingRef {
+      id: page_id.clone(),
+      position: 0,
+    }],
+  };
+
+  let create_page_minimal = CreatePageInput {
+    title: "Quick Note".to_string(),
+    page_type: PageType::Rich,
+    content: String::new(),
+    parent_id: None,
+    icon: None,
+    color: None,
+    template_id: None,
+    is_template: None,
+    is_snippet: None,
+  };
+
+  let create_page_full = CreatePageInput {
+    title: "From Template".to_string(),
+    page_type: PageType::Markdown,
+    content: "# Draft".to_string(),
+    parent_id: Some(parent_id.clone()),
+    icon: Some(NoteIcon::Book),
+    color: Some(NoteColor::Blue),
+    template_id: Some(template_id),
+    is_template: Some(false),
+    is_snippet: Some(true),
+  };
+
+  let update_page_omitted = UpdatePageInput {
+    title: Some("Renamed".to_string()),
+    content: None,
+    version: 3,
+    icon: None,
+    color: None,
+    is_template: None,
+    is_snippet: None,
+  };
+
+  let update_page_clear_identity = UpdatePageInput {
+    title: None,
+    content: None,
+    version: 3,
+    icon: Some(None),
+    color: Some(None),
+    is_template: None,
+    is_snippet: None,
+  };
+
+  let update_page_set_identity = UpdatePageInput {
+    title: None,
+    content: Some("# Updated".to_string()),
+    version: MAX_SAFE_JS_INT,
+    icon: Some(Some(NoteIcon::Book)),
+    color: Some(Some(NoteColor::Blue)),
+    is_template: Some(true),
+    is_snippet: Some(false),
+  };
+
+  let convert_page_input = ConvertPageInput {
+    target_type: PageType::Markdown,
+    expected_version: MAX_SAFE_JS_INT,
+  };
+
+  let batch_create_pages_input = BatchCreatePagesInput {
+    pages: vec![create_page_minimal.clone(), create_page_full.clone()],
+  };
+
+  let batch_delete_pages_input = BatchDeletePagesInput {
+    ids: vec![page_id.clone(), parent_id.clone()],
+  };
+
+  let batch_restore_pages_input = BatchRestorePagesInput { ids: vec![page_id] };
+
+  let doc = json!({
+    "pageMinimal": page_minimal,
+    "pageFull": page_full,
+    "pageMaxSafe": page_max_safe,
+    "pageUnsafeVersionAbove": page_unsafe_version_above,
+    "pageUnsafeVersionZero": page_unsafe_version_zero,
+    "pageListResult": page_list_result,
+    "movePageResult": move_page_result,
+    "createPageMinimal": create_page_minimal,
+    "createPageFull": create_page_full,
+    "updatePageOmitted": update_page_omitted,
+    "updatePageClearIdentity": update_page_clear_identity,
+    "updatePageSetIdentity": update_page_set_identity,
+    "convertPageInput": convert_page_input,
+    "batchCreatePagesInput": batch_create_pages_input,
+    "batchDeletePagesInput": batch_delete_pages_input,
+    "batchRestorePagesInput": batch_restore_pages_input,
+  });
+
+  let mut serialized =
+    serde_json::to_string_pretty(&doc).expect("serialize pages wire parity fixture");
+  serialized.push('\n');
+  serialized.replace("\r\n", "\n")
 }
 
 fn export_all_to(out_dir: &Path) {
@@ -132,11 +306,18 @@ fn unique_temp_dir(prefix: &str) -> PathBuf {
 fn export_ts_contracts() {
   let dir = committed_dir();
   export_all_to(&dir);
+  let fixture_path = wire_parity_fixture_path();
+  if let Some(parent) = fixture_path.parent() {
+    fs::create_dir_all(parent).expect("create fixtures directory");
+  }
+  fs::write(&fixture_path, build_pages_wire_parity_fixture())
+    .expect("write pages wire parity fixture");
   let files = read_dir_snapshot(&dir);
   println!(
-    "Exported {} TypeScript contract files to {}",
+    "Exported {} TypeScript contract files to {} and updated {}",
     files.len(),
-    dir.display()
+    dir.display(),
+    fixture_path.display()
   );
 }
 
@@ -164,6 +345,21 @@ fn ts_contracts_match_committed_files() {
       "generated contract file `{name}` drifted; run `bun run contracts:generate`"
     );
   }
+
+  let fixture_path = wire_parity_fixture_path();
+  let actual_fixture = fs::read_to_string(&fixture_path)
+    .unwrap_or_else(|e| {
+      panic!(
+        "missing wire parity fixture {}: {e}; run `bun run contracts:generate`",
+        fixture_path.display()
+      )
+    })
+    .replace("\r\n", "\n");
+  let expected_fixture = build_pages_wire_parity_fixture();
+  assert_eq!(
+    actual_fixture, expected_fixture,
+    "Rust-serialized wire parity fixture drifted; run `bun run contracts:generate`"
+  );
 }
 
 #[test]

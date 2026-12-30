@@ -47,7 +47,7 @@ use super::models::{
   ConvertPageInput, CreatePageInput, ListPagesOptions, MovePageResult, OperationKind,
   OperationRecord, OperationStatus, Page, PageError, PageListResult, PageResult, PageType,
   PruneResult, RecoveryActor, RevisionCaptureKind, RevisionSnapshot, UpdatePageInput,
-  MAX_PAGE_REVISIONS_PER_PAGE, MAX_TEXT_SOURCE_CHARS, RECOVERY_RETENTION_DAYS,
+  MAX_PAGE_REVISIONS_PER_PAGE, MAX_SAFE_JS_INT, MAX_TEXT_SOURCE_CHARS, RECOVERY_RETENTION_DAYS,
 };
 use super::repo::{
   self, CreatePageCoreArgs, RestoreLivingPageCoreOptions, RestorePageCoreOptions,

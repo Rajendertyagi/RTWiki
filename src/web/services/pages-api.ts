@@ -3,7 +3,13 @@ import {
   MAX_BATCH_MOVE_PAGES,
   MAX_BATCH_RESTORE_PAGES
 } from '@rtwiki/shared/constants'
-import type { CreatePageRequest, Page, UpdatePageRequest } from '@rtwiki/shared/contracts/pages'
+import type {
+  BatchMovePageInput,
+  CreatePageRequest,
+  Page,
+  PageMoveInput,
+  UpdatePageRequest
+} from '@rtwiki/shared/contracts/pages'
 import {
   type ConvertPageResult,
   ConvertPageResultSchema,
@@ -193,10 +199,7 @@ export async function createPage(request: CreatePageRequest, signal?: AbortSigna
   return data.page
 }
 
-export interface MovePageRequest {
-  newParentId: string | null
-  newPosition: number
-}
+export type MovePageRequest = PageMoveInput
 
 export async function movePage(
   id: string,
@@ -446,7 +449,7 @@ export async function batchRestorePages(ids: string[], signal?: AbortSignal): Pr
 
 /** Moves pages via chunked atomic POST /api/pages/batch-move calls. */
 export async function batchMovePages(
-  moves: Array<{ id: string; newParentId: string | null; newPosition: number }>,
+  moves: BatchMovePageInput[],
   signal?: AbortSignal
 ): Promise<string[]> {
   const movedIds: string[] = []

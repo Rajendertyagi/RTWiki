@@ -34,6 +34,8 @@ const LIST_OPERATIONS_SQL: &str = concat!(
 
 /// Inserts one revision snapshot. Caller must hold the write lock.
 pub fn insert_revision_core(conn: &mut Connection, revision: &RevisionSnapshot) -> PageResult<()> {
+  ensure_safe_js_int(revision.version, 1, "version")?;
+  ensure_safe_js_int(revision.position, 0, "position")?;
   conn.execute(
     "INSERT INTO page_revisions
        (id, page_id, version, title, content, page_type, parent_id, position,

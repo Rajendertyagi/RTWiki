@@ -28,6 +28,11 @@ pub async fn move_page(
   new_parent_id: Option<&str>,
   new_position: i64,
 ) -> PageResult<MovePageResult> {
+  if !(0..=MAX_SAFE_JS_INT).contains(&new_position) {
+    return Err(PageError::Validation(format!(
+      "newPosition must be between 0 and {MAX_SAFE_JS_INT}"
+    )));
+  }
   repo::move_page(worker, page_id, new_parent_id, new_position).await
 }
 

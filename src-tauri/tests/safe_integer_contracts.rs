@@ -17,11 +17,13 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
 use rtwiki_lib::core::state::AppState;
 use rtwiki_lib::features::pages::models::{
-  ConvertPageInput, PageError, PageMoveInput, RecoveryActor, UpdatePageInput, MAX_SAFE_JS_INT,
+  BatchMovePageInput, ConvertPageInput, ListPagesOptions, PageError, PageMoveInput, PageType,
+  RecoveryActor, RevisionCaptureKind, RevisionSnapshot, UpdatePageInput, MAX_SAFE_JS_INT,
 };
 use rtwiki_lib::features::pages::repo::{
-  self, list_child_refs_core, move_page_core, restore_living_page_core, restore_page_core,
-  update_page_core, RestoreLivingPageCoreOptions, RestorePageCoreOptions, UpdatePageCoreFields,
+  self, insert_revision_core, list_child_refs_core, move_page_core, restore_living_page_core,
+  restore_page_core, update_page_core, RestoreLivingPageCoreOptions, RestorePageCoreOptions,
+  UpdatePageCoreFields,
 };
 use rtwiki_lib::features::pages::service;
 use rtwiki_lib::http::build_router;
@@ -519,4 +521,460 @@ async fn repo_cores_refuse_version_overflow_and_unsafe_stored_positions() {
     })
     .await
     .expect("repo core assertions");
+}
+
+#[tokio::test]
+async fn stored_zero_or_negative_integers_are_rejected_matching_zod() {
+  let harness = TestHarness::new("stored-zero-negative");
+  let (status, created) = harness
+    .request_json(
+      Method::POST,
+      "/api/pages",
+      Some(json!({ "title": "Stored Bounds", "pageType": "markdown" })),
+    )
+    .await;
+  assert_eq!(status, StatusCode::CREATED);
+  let id = created["page"]["id"].as_str().expect("id").to_string();
+
+  for bad_version in [0_i64, -1, UNSAFE_INT, i64::MAX] {
+    let id_clone = id.clone();
+    harness
+      .state
+      .db
+      .submit(move |conn| {
+        conn.execute(
+          "UPDATE pages SET version = ? WHERE id = ?",
+          rusqlite::params![bad_version, id_clone],
+        )?;
+        Ok(())
+      })
+      .await
+      .expect("set bad version");
+
+    let (st, _) = harness
+      .request_json(Method::GET, &format!("/api/pages/{id}"), None)
+      .await;
+    assert_eq!(
+      st,
+      StatusCode::INTERNAL_SERVER_ERROR,
+      "stored version={bad_version} must be rejected"
+    );
+  }
+
+  // Restore valid version, then verify negative position is rejected on read.
+  let id_clone = id.clone();
+  harness
+    .state
+    .db
+    .submit(move |conn| {
+      conn.execute(
+        "UPDATE pages SET version = 1, position = -1 WHERE id = ?",
+        rusqlite::params![id_clone],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("set negative position");
+
+  let (st_neg_pos, _) = harness
+    .request_json(Method::GET, &format!("/api/pages/{id}"), None)
+    .await;
+  assert_eq!(st_neg_pos, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn direct_service_and_pre_write_repo_calls_enforce_safe_integer_bounds() {
+  let harness = TestHarness::new("direct-service-pre-write");
+  let page = service::create_page(
+    &harness.state.db,
+    &rtwiki_lib::features::pages::models::CreatePageInput {
+      title: "Direct".to_string(),
+      page_type: PageType::Markdown,
+      content: String::new(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("create page");
+
+  // Direct service::move_page rejects negative and > MAX_SAFE_JS_INT positions.
+  for bad_pos in [-1_i64, UNSAFE_INT, i64::MAX] {
+    let err = service::move_page(&harness.state.db, &page.id, None, bad_pos)
+      .await
+      .expect_err("move_page must reject unsafe position");
+    assert!(matches!(err, PageError::Validation(_)), "got {err:?}");
+  }
+
+  // Direct service::edit_diagram_source rejects 0, -1, and > MAX_SAFE_JS_INT versions.
+  for bad_ver in [0_i64, -1, UNSAFE_INT, i64::MAX] {
+    let err = service::edit_diagram_source(
+      &harness.state.db,
+      &page.id,
+      0,
+      "graph TD; A-->B",
+      None,
+      bad_ver,
+    )
+    .await
+    .expect_err("edit_diagram_source must reject unsafe version");
+    assert!(matches!(err, PageError::Validation(_)), "got {err:?}");
+  }
+
+  // Direct service::list_pages rejects out-of-range limit/offset.
+  for bad_opts in [
+    ListPagesOptions {
+      limit: 0,
+      ..Default::default()
+    },
+    ListPagesOptions {
+      limit: UNSAFE_INT,
+      ..Default::default()
+    },
+    ListPagesOptions {
+      offset: -1,
+      ..Default::default()
+    },
+    ListPagesOptions {
+      offset: UNSAFE_INT,
+      ..Default::default()
+    },
+  ] {
+    let err = service::list_pages(&harness.state.db, &bad_opts)
+      .await
+      .expect_err("list_pages must reject unsafe pagination");
+    assert!(matches!(err, PageError::Validation(_)), "got {err:?}");
+  }
+
+  // Direct service::list_page_revisions & list_recovery_operations reject unsafe limits.
+  for bad_limit in [0_i64, -1, UNSAFE_INT] {
+    let err_rev = service::list_page_revisions(&harness.state.db, &page.id, Some(bad_limit))
+      .await
+      .expect_err("list_page_revisions must reject unsafe limit");
+    assert!(matches!(err_rev, PageError::Validation(_)));
+
+    let err_ops = service::list_recovery_operations(&harness.state.db, bad_limit)
+      .await
+      .expect_err("list_recovery_operations must reject unsafe limit");
+    assert!(matches!(err_ops, PageError::Validation(_)));
+  }
+
+  // Pre-write repo guards: create_page_core, update_page_core, insert_revision_core, move_page_core.
+  let existing_id = page.id.clone();
+  harness
+    .state
+    .db
+    .submit(move |conn| {
+      for bad_pos in [-1_i64, UNSAFE_INT] {
+        let bad_id = format!("bad-create-{bad_pos}");
+        let err = repo::create_page_core(
+          conn,
+          &repo::CreatePageCoreArgs {
+            id: bad_id.clone(),
+            title: "Bad".to_string(),
+            page_type: PageType::Markdown,
+            content: String::new(),
+            search_content: String::new(),
+            parent_id: None,
+            position: bad_pos,
+            icon: None,
+            color: None,
+            is_template: false,
+            is_snippet: false,
+          },
+        )
+        .expect_err("create_page_core must reject unsafe position before INSERT");
+        assert!(matches!(
+          err,
+          PageError::Database(CoreError::IntegrityFailed(_))
+        ));
+        let count: i64 = conn
+          .query_row(
+            "SELECT COUNT(*) FROM pages WHERE id = ?",
+            rusqlite::params![bad_id],
+            |r| r.get(0),
+          )
+          .expect("count");
+        assert_eq!(
+          count, 0,
+          "no row may be written on rejected create_page_core"
+        );
+      }
+
+      for bad_ver in [0_i64, -1, UNSAFE_INT] {
+        let err = update_page_core(
+          conn,
+          &existing_id,
+          &UpdatePageCoreFields {
+            title: Some("Nope".to_string()),
+            version: bad_ver,
+            ..Default::default()
+          },
+        )
+        .expect_err("update_page_core must reject unsafe version");
+        assert!(matches!(err, PageError::Validation(_)));
+      }
+
+      for bad_pos in [-1_i64, UNSAFE_INT] {
+        let err = move_page_core(conn, &existing_id, None, bad_pos)
+          .expect_err("move_page_core must reject unsafe position");
+        assert!(matches!(err, PageError::Validation(_)));
+      }
+
+      for (bad_ver, bad_pos) in [(0_i64, 0_i64), (UNSAFE_INT, 0), (1, -1), (1, UNSAFE_INT)] {
+        let rev_id = format!("bad-rev-{bad_ver}-{bad_pos}");
+        let rev = RevisionSnapshot {
+          id: rev_id.clone(),
+          page_id: existing_id.clone(),
+          version: bad_ver,
+          title: "Rev".to_string(),
+          content: String::new(),
+          page_type: PageType::Markdown,
+          parent_id: None,
+          position: bad_pos,
+          search_content: None,
+          children_snapshot: None,
+          links_snapshot: None,
+          capture_kind: RevisionCaptureKind::BeforeUpdate,
+          actor: None,
+          captured_at: "2026-12-30T10:00:00.000Z".to_string(),
+          created_at: "2026-12-30T10:00:00.000Z".to_string(),
+          icon: None,
+          color: None,
+          is_template: false,
+          is_snippet: false,
+        };
+        let err = insert_revision_core(conn, &rev)
+          .expect_err("insert_revision_core must reject unsafe version/position before INSERT");
+        assert!(matches!(
+          err,
+          PageError::Database(CoreError::IntegrityFailed(_))
+        ));
+        let count: i64 = conn
+          .query_row(
+            "SELECT COUNT(*) FROM page_revisions WHERE id = ?",
+            rusqlite::params![rev_id],
+            |r| r.get(0),
+          )
+          .expect("rev count");
+        assert_eq!(
+          count, 0,
+          "no revision row may be written on rejected insert"
+        );
+      }
+
+      Ok(())
+    })
+    .await
+    .expect("pre-write assertions");
+}
+
+#[tokio::test]
+async fn safe_integer_overflow_rolls_back_transactions_with_zero_partial_writes() {
+  let harness = TestHarness::new("tx-rollback");
+
+  let parent = service::create_page(
+    &harness.state.db,
+    &rtwiki_lib::features::pages::models::CreatePageInput {
+      title: "Parent".to_string(),
+      page_type: PageType::Markdown,
+      content: String::new(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("parent");
+
+  let normal = service::create_page(
+    &harness.state.db,
+    &rtwiki_lib::features::pages::models::CreatePageInput {
+      title: "Normal".to_string(),
+      page_type: PageType::Markdown,
+      content: String::new(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("normal");
+
+  let ceiling = service::create_page(
+    &harness.state.db,
+    &rtwiki_lib::features::pages::models::CreatePageInput {
+      title: "Ceiling Code".to_string(),
+      page_type: PageType::Code,
+      content: json!({ "version": 1, "language": "markdown", "source": "# body" }).to_string(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("ceiling");
+
+  let ceiling_id = ceiling.id.clone();
+  harness
+    .state
+    .db
+    .submit(move |conn| {
+      conn.execute(
+        "UPDATE pages SET version = ? WHERE id = ?",
+        rusqlite::params![MAX_SAFE_JS_INT, ceiling_id],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("set ceiling version");
+
+  // 1. service::update_page captures a before_update revision before update_page_core;
+  //    when version + 1 overflows, the entire transaction must roll back (0 revisions, 0 ops).
+  let err_upd = service::update_page(
+    &harness.state.db,
+    &ceiling.id,
+    &UpdatePageInput {
+      title: Some("Should Roll Back".to_string()),
+      content: None,
+      version: MAX_SAFE_JS_INT,
+      icon: None,
+      color: None,
+      is_template: None,
+      is_snippet: None,
+    },
+    None,
+  )
+  .await
+  .expect_err("update_page must fail on version overflow");
+  assert!(matches!(
+    err_upd,
+    PageError::Database(CoreError::IntegrityFailed(_))
+  ));
+  assert_eq!(
+    service::list_page_revisions(&harness.state.db, &ceiling.id, None)
+      .await
+      .expect("revs")
+      .len(),
+    0,
+    "before_update revision must be rolled back"
+  );
+  assert_eq!(
+    service::list_recovery_operations(&harness.state.db, 10)
+      .await
+      .expect("ops")
+      .len(),
+    0
+  );
+
+  // 2. service::convert_page captures a before_update revision before update_page_core;
+  //    when version + 1 overflows, page_type, revisions, and operation_log remain untouched.
+  let err_conv = service::convert_page(
+    &harness.state.db,
+    &ceiling.id,
+    &ConvertPageInput {
+      target_type: PageType::Markdown,
+      expected_version: MAX_SAFE_JS_INT,
+    },
+  )
+  .await
+  .expect_err("convert_page must fail on version overflow");
+  assert!(matches!(
+    err_conv,
+    PageError::Database(CoreError::IntegrityFailed(_))
+  ));
+  let ceiling_after_conv = service::get_page_or_throw(&harness.state.db, &ceiling.id)
+    .await
+    .expect("still exists");
+  assert_eq!(ceiling_after_conv.page_type, PageType::Code);
+  assert_eq!(ceiling_after_conv.version, MAX_SAFE_JS_INT);
+  assert_eq!(
+    service::list_page_revisions(&harness.state.db, &ceiling.id, None)
+      .await
+      .expect("revs")
+      .len(),
+    0
+  );
+
+  // 3. service::move_pages (batch): 1st move succeeds, 2nd reparent overflows version ->
+  //    the 1st page's move MUST be completely rolled back.
+  let err_batch_move = service::move_pages(
+    &harness.state.db,
+    &[
+      BatchMovePageInput {
+        id: normal.id.clone(),
+        new_parent_id: Some(parent.id.clone()),
+        new_position: 0,
+      },
+      BatchMovePageInput {
+        id: ceiling.id.clone(),
+        new_parent_id: Some(parent.id.clone()),
+        new_position: 1,
+      },
+    ],
+  )
+  .await
+  .expect_err("batch move must fail when second item overflows version");
+  assert!(matches!(
+    err_batch_move,
+    PageError::Database(CoreError::IntegrityFailed(_))
+  ));
+  let normal_after = service::get_page_or_throw(&harness.state.db, &normal.id)
+    .await
+    .expect("normal");
+  assert_eq!(
+    normal_after.parent_id, None,
+    "first page reparent must be rolled back"
+  );
+  assert_eq!(normal_after.version, 1, "first page version must not bump");
+
+  // 4. service::restore_page from trash at version = MAX_SAFE_JS_INT must roll back:
+  //    page remains trashed and no page.restore operation row persists.
+  assert!(
+    service::soft_delete_page(&harness.state.db, &ceiling.id, None)
+      .await
+      .expect("soft delete")
+  );
+  let ops_before_restore = service::list_recovery_operations(&harness.state.db, 10)
+    .await
+    .expect("ops")
+    .len();
+  let err_restore = service::restore_page(
+    &harness.state.db,
+    &ceiling.id,
+    &service::RestorePageInput::default(),
+  )
+  .await
+  .expect_err("restore_page must fail on version overflow");
+  assert!(matches!(
+    err_restore,
+    PageError::Database(CoreError::IntegrityFailed(_))
+  ));
+  assert!(
+    service::get_page(&harness.state.db, &ceiling.id)
+      .await
+      .expect("get living")
+      .is_none(),
+    "page must remain trashed after rollback"
+  );
+  assert_eq!(
+    service::list_recovery_operations(&harness.state.db, 10)
+      .await
+      .expect("ops")
+      .len(),
+    ops_before_restore
+  );
 }

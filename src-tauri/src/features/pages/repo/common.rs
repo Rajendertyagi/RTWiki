@@ -76,7 +76,7 @@ pub(super) fn row_to_page(row: &rusqlite::Row) -> PageResult<Page> {
   let is_snippet: Option<i64> = row.get(13)?;
   let structure_version: Option<i64> = row.get(14)?;
   let position = ensure_safe_js_int(row.get::<_, Option<i64>>(5)?.unwrap_or(0), 0, "position")?;
-  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(9)?.unwrap_or(0), 0, "version")?;
+  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(9)?.unwrap_or(0), 1, "version")?;
   Ok(Page {
     id: row.get(0)?,
     title: row.get(1)?,
@@ -108,7 +108,7 @@ pub(super) fn revision_row_to_snapshot(row: &rusqlite::Row) -> PageResult<Revisi
   let is_template: Option<i64> = row.get(17)?;
   let is_snippet: Option<i64> = row.get(18)?;
   let parent_id: Option<String> = row.get(6)?;
-  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(2)?.unwrap_or(0), 0, "version")?;
+  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(2)?.unwrap_or(0), 1, "version")?;
   let position = ensure_safe_js_int(row.get::<_, Option<i64>>(7)?.unwrap_or(0), 0, "position")?;
   Ok(RevisionSnapshot {
     id: row.get(0)?,

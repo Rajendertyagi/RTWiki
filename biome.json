@@ -68,6 +68,7 @@
       "**/*.mjs",
       "**/*.cjs",
       "**/*.json",
+      "!src-tauri/tests/fixtures/pages-wire-parity.json",
       "**/*.jsonc",
       "**/*.css",
       "**/*.graphql",

@@ -44,7 +44,7 @@ use super::models::{
   checked_next_version, ensure_safe_js_int, js_trim, BacklinkRef, ChildSnapshot, ListPagesOptions,
   MovePageResult, NoteColor, NoteIcon, OperationKind, OperationRecord, OperationStatus, Page,
   PageError, PageListResult, PageResult, PageType, PruneResult, RecoveryActor, RevisionCaptureKind,
-  RevisionSnapshot, SiblingRef, RECOVERY_RETENTION_DAYS,
+  RevisionSnapshot, SiblingRef, MAX_SAFE_JS_INT, RECOVERY_RETENTION_DAYS,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::CoreError;

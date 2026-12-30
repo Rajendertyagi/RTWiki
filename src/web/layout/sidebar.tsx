@@ -13,7 +13,7 @@ import {
 } from '@mantine/core'
 import { useFileDialog } from '@mantine/hooks'
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { IMPORT_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/import/policy'
 import {
   IconAlertCircle,
@@ -64,9 +64,7 @@ interface SidebarProps {
   /** Positional move used by drag-and-drop (optimistic + rollback). */
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
   /** Batch positional move for a multi-page drag (sidebar-tree Phase 9). */
-  onDropMoves?: (
-    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
-  ) => Promise<boolean>
+  onDropMoves?: (moves: BatchMovePageInput[]) => Promise<boolean>
   /**
    * Authoritative page-list refetch (plan Phase 13): keyboard
    * hierarchy operations and paste refetch once on failure / after

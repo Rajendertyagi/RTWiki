@@ -25,6 +25,7 @@ pub struct CreatePageCoreArgs {
 /// `UnknownNoteIdentityError` guard for typed callers; untyped
 /// boundaries use [`NoteIcon::parse`]/[`NoteColor::parse`].
 pub fn create_page_core(conn: &mut Connection, args: &CreatePageCoreArgs) -> PageResult<Page> {
+  ensure_safe_js_int(args.position, 0, "position")?;
   let now = now_iso();
   conn.execute(
     "INSERT INTO pages
@@ -180,6 +181,11 @@ pub fn update_page_core(
   id: &str,
   fields: &UpdatePageCoreFields,
 ) -> PageResult<Option<Page>> {
+  if !(1..=MAX_SAFE_JS_INT).contains(&fields.version) {
+    return Err(PageError::Validation(
+      "A page version is required: reload the page and try again".to_string(),
+    ));
+  }
   let Some(existing) = get_page_core(conn, id)? else {
     return Ok(None);
   };

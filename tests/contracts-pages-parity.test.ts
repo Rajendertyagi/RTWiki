@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { z } from 'zod'
 import type {
   BatchCreatePagesInput as GeneratedBatchCreatePagesInput,
@@ -16,11 +18,11 @@ import type {
 } from '../src/shared/contracts/generated/index.js'
 import type { NoteColor, NoteIcon } from '../src/shared/schemas/note-identity.js'
 import {
-  type BatchCreatePagesSchema,
-  type BatchDeletePagesSchema,
-  type BatchRestorePagesSchema,
+  BatchCreatePagesSchema,
+  BatchDeletePagesSchema,
+  BatchRestorePagesSchema,
   ConvertPageSchema,
-  type CreatePageSchema,
+  CreatePageSchema,
   MoveReconciliationSchema,
   PageSchema,
   PagesResultSchema,
@@ -87,98 +89,127 @@ const _typeChecks: [
 const MAX_SAFE = Number.MAX_SAFE_INTEGER // 9007199254740991 (2^53 - 1)
 const UNSAFE_ABOVE = MAX_SAFE + 1 // 9007199254740992 (2^53)
 
-const sampleRustPage: GeneratedPage = {
-  id: '11111111-1111-4111-8111-111111111111',
-  title: 'Architecture Notes',
-  content: '# Hello',
-  pageType: 'markdown',
-  parentId: null,
-  position: 0,
-  createdAt: '2026-12-30T10:00:00.000Z',
-  updatedAt: '2026-12-30T10:00:00.000Z',
-  deletedAt: null,
-  version: 1,
-  icon: null,
-  color: null,
-  isTemplate: false,
-  isSnippet: false
+interface PagesWireParityFixture {
+  pageMinimal: Record<string, unknown>
+  pageFull: Record<string, unknown>
+  pageMaxSafe: Record<string, unknown>
+  pageUnsafeVersionAbove: Record<string, unknown>
+  pageUnsafeVersionZero: Record<string, unknown>
+  pageListResult: Record<string, unknown>
+  movePageResult: Record<string, unknown>
+  createPageMinimal: Record<string, unknown>
+  createPageFull: Record<string, unknown>
+  updatePageOmitted: Record<string, unknown>
+  updatePageClearIdentity: Record<string, unknown>
+  updatePageSetIdentity: Record<string, unknown>
+  convertPageInput: Record<string, unknown>
+  batchCreatePagesInput: Record<string, unknown>
+  batchDeletePagesInput: Record<string, unknown>
+  batchRestorePagesInput: Record<string, unknown>
 }
+
+const wireFixturePath = resolve(
+  import.meta.dir,
+  '../src-tauri/tests/fixtures/pages-wire-parity.json'
+)
+const wireFixture = JSON.parse(readFileSync(wireFixturePath, 'utf8')) as PagesWireParityFixture
 
 describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A)', () => {
   test('compile-time bidirectional assignability checks are inhabited', () => {
     expect(_typeChecks.length).toBe(12)
   })
 
-  test('PageSchema accepts serialized Rust Page with omitted or present backlinkCount', () => {
-    expect(PageSchema.parse(sampleRustPage)).toEqual(sampleRustPage)
+  test('Zod accepts actual Rust-serialized Page, PageListResult, and MovePageResult JSON', () => {
+    // Rust #[serde(skip)] and skip_serializing_if must omit internal/absent keys on the wire.
+    expect('structureVersion' in wireFixture.pageMinimal).toBe(false)
+    expect('backlinkCount' in wireFixture.pageMinimal).toBe(false)
 
-    const withBacklinks: GeneratedPage = {
-      ...sampleRustPage,
-      icon: 'book',
-      color: 'blue',
-      backlinkCount: 7
-    }
-    expect(PageSchema.parse(withBacklinks)).toEqual(withBacklinks)
-  })
-
-  test('UpdatePageSchema preserves omitted vs explicit null identity fields', () => {
-    const omitted: GeneratedUpdatePageInput = { version: 3, title: 'Renamed' }
-    expect(UpdatePageSchema.parse(omitted)).toEqual(omitted)
-
-    const cleared: GeneratedUpdatePageInput = { version: 3, icon: null, color: null }
-    expect(UpdatePageSchema.parse(cleared)).toEqual(cleared)
-  })
-
-  test('enforces JavaScript safe-integer upper bound (2^53 - 1 accepted, 2^53 rejected)', () => {
-    expect(
-      PageSchema.safeParse({
-        ...sampleRustPage,
-        version: MAX_SAFE,
-        position: MAX_SAFE,
-        backlinkCount: MAX_SAFE
-      }).success
-    ).toBe(true)
-
-    expect(PageSchema.safeParse({ ...sampleRustPage, version: UNSAFE_ABOVE }).success).toBe(false)
-    expect(PageSchema.safeParse({ ...sampleRustPage, position: UNSAFE_ABOVE }).success).toBe(false)
-    expect(PageSchema.safeParse({ ...sampleRustPage, backlinkCount: UNSAFE_ABOVE }).success).toBe(
-      false
+    expect(PageSchema.parse(wireFixture.pageMinimal)).toEqual(
+      wireFixture.pageMinimal as unknown as GeneratedPage
+    )
+    expect(PageSchema.parse(wireFixture.pageFull)).toEqual(
+      wireFixture.pageFull as unknown as GeneratedPage
+    )
+    expect(PageSchema.parse(wireFixture.pageMaxSafe)).toEqual(
+      wireFixture.pageMaxSafe as unknown as GeneratedPage
     )
 
-    expect(PagesResultSchema.safeParse({ pages: [sampleRustPage], total: MAX_SAFE }).success).toBe(
-      true
+    expect(PagesResultSchema.parse(wireFixture.pageListResult)).toEqual(
+      wireFixture.pageListResult as unknown as GeneratedPageListResult
     )
+    expect(MoveReconciliationSchema.parse(wireFixture.movePageResult)).toEqual(
+      wireFixture.movePageResult as unknown as GeneratedMovePageResult
+    )
+  })
+
+  test('Zod accepts actual Rust-serialized request DTOs including omitted vs explicit null fields', () => {
+    expect('templateId' in wireFixture.createPageMinimal).toBe(false)
+    expect(CreatePageSchema.safeParse(wireFixture.createPageMinimal).success).toBe(true)
+    expect(CreatePageSchema.safeParse(wireFixture.createPageFull).success).toBe(true)
+
+    // UpdatePageInput: outer None omits keys; Some(None) serializes explicit null to clear.
+    expect('icon' in wireFixture.updatePageOmitted).toBe(false)
+    expect('color' in wireFixture.updatePageOmitted).toBe(false)
+    expect(UpdatePageSchema.parse(wireFixture.updatePageOmitted)).toEqual(
+      wireFixture.updatePageOmitted as unknown as GeneratedUpdatePageInput
+    )
+
+    expect(wireFixture.updatePageClearIdentity.icon).toBeNull()
+    expect(wireFixture.updatePageClearIdentity.color).toBeNull()
+    expect(UpdatePageSchema.parse(wireFixture.updatePageClearIdentity)).toEqual(
+      wireFixture.updatePageClearIdentity as unknown as GeneratedUpdatePageInput
+    )
+
+    expect(UpdatePageSchema.parse(wireFixture.updatePageSetIdentity)).toEqual(
+      wireFixture.updatePageSetIdentity as unknown as GeneratedUpdatePageInput
+    )
+
+    expect(ConvertPageSchema.parse(wireFixture.convertPageInput)).toEqual(
+      wireFixture.convertPageInput as unknown as GeneratedConvertPageInput
+    )
+    expect(BatchCreatePagesSchema.safeParse(wireFixture.batchCreatePagesInput).success).toBe(true)
+    expect(BatchDeletePagesSchema.parse(wireFixture.batchDeletePagesInput)).toEqual(
+      wireFixture.batchDeletePagesInput as unknown as GeneratedBatchDeletePagesInput
+    )
+    expect(BatchRestorePagesSchema.parse(wireFixture.batchRestorePagesInput)).toEqual(
+      wireFixture.batchRestorePagesInput as unknown as GeneratedBatchRestorePagesInput
+    )
+  })
+
+  test('enforces JavaScript safe-integer bounds against Rust-serialized and boundary payloads', () => {
+    expect(PageSchema.safeParse(wireFixture.pageUnsafeVersionAbove).success).toBe(false)
+    expect(PageSchema.safeParse(wireFixture.pageUnsafeVersionZero).success).toBe(false)
+
     expect(
-      PagesResultSchema.safeParse({ pages: [sampleRustPage], total: UNSAFE_ABOVE }).success
+      PageSchema.safeParse({ ...wireFixture.pageMinimal, position: UNSAFE_ABOVE }).success
+    ).toBe(false)
+    expect(PageSchema.safeParse({ ...wireFixture.pageMinimal, position: -1 }).success).toBe(false)
+    expect(
+      PageSchema.safeParse({ ...wireFixture.pageMinimal, backlinkCount: UNSAFE_ABOVE }).success
     ).toBe(false)
 
     expect(
-      MoveReconciliationSchema.safeParse({
-        page: sampleRustPage,
-        originParentId: null,
-        originSiblings: [{ id: sampleRustPage.id, position: MAX_SAFE }],
-        destinationParentId: null,
-        destinationSiblings: [{ id: sampleRustPage.id, position: 0 }]
-      }).success
-    ).toBe(true)
+      PagesResultSchema.safeParse({ ...wireFixture.pageListResult, total: UNSAFE_ABOVE }).success
+    ).toBe(false)
     expect(
       MoveReconciliationSchema.safeParse({
-        page: sampleRustPage,
-        originParentId: null,
-        originSiblings: [{ id: sampleRustPage.id, position: UNSAFE_ABOVE }],
-        destinationParentId: null,
-        destinationSiblings: []
+        ...wireFixture.movePageResult,
+        originSiblings: [{ id: wireFixture.pageMinimal.id, position: UNSAFE_ABOVE }]
       }).success
     ).toBe(false)
 
     expect(UpdatePageSchema.safeParse({ version: MAX_SAFE }).success).toBe(true)
     expect(UpdatePageSchema.safeParse({ version: UNSAFE_ABOVE }).success).toBe(false)
+    expect(UpdatePageSchema.safeParse({ version: 0 }).success).toBe(false)
 
     expect(
       ConvertPageSchema.safeParse({ targetType: 'markdown', expectedVersion: MAX_SAFE }).success
     ).toBe(true)
     expect(
       ConvertPageSchema.safeParse({ targetType: 'markdown', expectedVersion: UNSAFE_ABOVE }).success
+    ).toBe(false)
+    expect(
+      ConvertPageSchema.safeParse({ targetType: 'markdown', expectedVersion: 0 }).success
     ).toBe(false)
 
     expect(
@@ -188,8 +219,10 @@ describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A)', () => {
       UpdateDiagramSourceSchema.safeParse({ version: UNSAFE_ABOVE, source: 'graph TD; A-->B' })
         .success
     ).toBe(false)
+    expect(
+      UpdateDiagramSourceSchema.safeParse({ version: 0, source: 'graph TD; A-->B' }).success
+    ).toBe(false)
   })
-
   test('z.toJSONSchema reflects safe-integer bounds and required wire keys', () => {
     const updateInput = z.toJSONSchema(UpdatePageSchema, { io: 'input' }) as {
       required?: string[]

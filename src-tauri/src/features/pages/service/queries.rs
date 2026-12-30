@@ -57,6 +57,16 @@ pub async fn list_pages(
   worker: &DbWorker,
   options: &ListPagesOptions,
 ) -> PageResult<PageListResult> {
+  if !(1..=MAX_SAFE_JS_INT).contains(&options.limit) {
+    return Err(PageError::Validation(format!(
+      "limit must be between 1 and {MAX_SAFE_JS_INT}"
+    )));
+  }
+  if !(0..=MAX_SAFE_JS_INT).contains(&options.offset) {
+    return Err(PageError::Validation(format!(
+      "offset must be between 0 and {MAX_SAFE_JS_INT}"
+    )));
+  }
   let options = options.clone();
   repo::run(worker, move |conn| {
     let mut result = repo::list_pages_core(conn, &options)?;
@@ -112,6 +122,11 @@ pub async fn list_page_revisions(
   limit: Option<i64>,
 ) -> PageResult<Vec<RevisionSnapshot>> {
   let limit = limit.unwrap_or(MAX_PAGE_REVISIONS_PER_PAGE);
+  if !(1..=MAX_SAFE_JS_INT).contains(&limit) {
+    return Err(PageError::Validation(format!(
+      "limit must be between 1 and {MAX_SAFE_JS_INT}"
+    )));
+  }
   repo::list_revisions(worker, id, limit).await
 }
 
@@ -135,6 +150,11 @@ pub async fn list_recovery_operations(
   worker: &DbWorker,
   limit: i64,
 ) -> PageResult<Vec<OperationRecord>> {
+  if !(1..=MAX_SAFE_JS_INT).contains(&limit) {
+    return Err(PageError::Validation(format!(
+      "limit must be between 1 and {MAX_SAFE_JS_INT}"
+    )));
+  }
   repo::list_operations(worker, limit).await
 }
 

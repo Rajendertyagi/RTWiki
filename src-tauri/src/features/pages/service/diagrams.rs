@@ -18,7 +18,7 @@ pub async fn edit_diagram_source(
   language: Option<VisualPageDiagramLanguage>,
   version: i64,
 ) -> PageResult<Page> {
-  if version < 1 {
+  if !(1..=MAX_SAFE_JS_INT).contains(&version) {
     return Err(PageError::Validation(
       "A page version is required: reload the page and try again".to_string(),
     ));

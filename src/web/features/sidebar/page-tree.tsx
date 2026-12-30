@@ -1,5 +1,5 @@
 import { UnstyledButton } from '@mantine/core'
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
@@ -51,9 +51,7 @@ export interface PageTreeControllerHooks {
    * one atomic `POST /api/pages/batch-move`, one refresh, no optimistic
    * update. Absent hosts fall back to the single primary move.
    */
-  onDropMoves?: (
-    moves: Array<{ id: string; newParentId: string | null; newPosition: number }>
-  ) => Promise<boolean>
+  onDropMoves?: (moves: BatchMovePageInput[]) => Promise<boolean>
   /**
    * Authoritative page-list refetch (plan Phase 13): sequential
    * keyboard moves refetch once on the first failure, and paste

@@ -97,10 +97,11 @@ fn reindex_siblings(
   skip_id: Option<&str>,
 ) -> PageResult<()> {
   for (index, sibling) in siblings.iter().enumerate() {
+    let next_pos = ensure_safe_js_int(index as i64, 0, "position")?;
     if Some(sibling.id.as_str()) == skip_id {
       conn.execute(
         "UPDATE pages SET position = ? WHERE id = ?",
-        params![index as i64, sibling.id],
+        params![next_pos, sibling.id],
       )?;
       continue;
     }
@@ -119,7 +120,7 @@ fn reindex_siblings(
     }
     conn.execute(
       "UPDATE pages SET position = ?, structure_version = structure_version + 1 WHERE id = ?",
-      params![index as i64, sibling.id],
+      params![next_pos, sibling.id],
     )?;
   }
   Ok(())
@@ -144,6 +145,7 @@ pub(super) fn write_sibling_order(
   restore: Option<&RestoreOverride>,
 ) -> PageResult<()> {
   for (index, id) in ordered_ids.iter().enumerate() {
+    let next_pos = ensure_safe_js_int(index as i64, 0, "position")?;
     let row: Option<(Option<String>, Option<i64>, Option<i64>)> = conn
       .query_row(
         "SELECT parent_id, position, version FROM pages WHERE id = ?",
@@ -167,14 +169,14 @@ pub(super) fn write_sibling_order(
         Some(p) => SqlValue::Text(p.to_string()),
         None => SqlValue::Null,
       },
-      SqlValue::Integer(index as i64),
+      SqlValue::Integer(next_pos),
     ];
     if parent_changed || position_changed {
       sets.push("structure_version = structure_version + 1".to_string());
     }
     if is_restored {
       let restore = restore.expect("is_restored implies restore is Some");
-      let next_version = checked_next_version(row_version.unwrap_or(1))?;
+      let next_version = checked_next_version(row_version.unwrap_or(0))?;
       sets.push("deleted_at = NULL".to_string());
       sets.push("created_at = ?".to_string());
       sets.push("updated_at = ?".to_string());
@@ -209,6 +211,11 @@ pub fn move_page_core(
   new_parent_id: Option<&str>,
   new_position: i64,
 ) -> PageResult<MovePageResult> {
+  if !(0..=MAX_SAFE_JS_INT).contains(&new_position) {
+    return Err(PageError::Validation(format!(
+      "newPosition must be between 0 and {MAX_SAFE_JS_INT}"
+    )));
+  }
   let Some(existing_page) = get_page_core(conn, page_id)? else {
     return Err(hierarchy_error("Page not found", 404));
   };

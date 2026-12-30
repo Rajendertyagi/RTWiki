@@ -51,27 +51,27 @@ pub struct CreatePageInput {
   #[ts(as = "Option<String>", optional)]
   pub content: String,
   /// Optional parent; omitted/NULL creates a root page.
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional = nullable)]
   pub parent_id: Option<String>,
   /// Optional per-page icon; omitted/NULL leaves it unset.
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional = nullable)]
   pub icon: Option<NoteIcon>,
   /// Optional per-page colour; omitted/NULL leaves it unset.
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional = nullable)]
   pub color: Option<NoteColor>,
   /// Optional user-template page to copy verbatim on create (ADR-037).
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub template_id: Option<String>,
   /// Marks the new page as a user-defined template.
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub is_template: Option<bool>,
   /// Marks the new page as a snippet.
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub is_snippet: Option<bool>,
 }
@@ -113,26 +113,34 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePageInput {
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub title: Option<String>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub content: Option<String>,
   /// The page version the writer last read. Required.
   pub version: i64,
   /// `None` (omitted) leaves untouched; `Some(None)` (JSON null) clears.
-  #[serde(default, deserialize_with = "deserialize_double_option")]
+  #[serde(
+    default,
+    skip_serializing_if = "Option::is_none",
+    deserialize_with = "deserialize_double_option"
+  )]
   #[ts(as = "Option<NoteIcon>", optional = nullable)]
   pub icon: Option<Option<NoteIcon>>,
   /// `None` (omitted) leaves untouched; `Some(None)` (JSON null) clears.
-  #[serde(default, deserialize_with = "deserialize_double_option")]
+  #[serde(
+    default,
+    skip_serializing_if = "Option::is_none",
+    deserialize_with = "deserialize_double_option"
+  )]
   #[ts(as = "Option<NoteColor>", optional = nullable)]
   pub color: Option<Option<NoteColor>>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub is_template: Option<bool>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub is_snippet: Option<bool>,
 }

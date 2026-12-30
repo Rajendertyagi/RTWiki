@@ -164,8 +164,8 @@ async fn seed_page(worker: &DbWorker, id: &str, content: &str, deleted_at: Optio
   worker
     .submit(move |conn| {
       conn.execute(
-        "INSERT INTO pages (id, title, content, page_type, parent_id, position, deleted_at) \
-         VALUES (?1, 'seeded', ?2, 'rich', NULL, 0, ?3)",
+        "INSERT INTO pages (id, title, content, page_type, parent_id, position, deleted_at, version) \
+         VALUES (?1, 'seeded', ?2, 'rich', NULL, 0, ?3, 1)",
         rusqlite::params![id, content, deleted_at],
       )?;
       Ok(())
