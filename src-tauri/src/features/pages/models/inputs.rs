@@ -24,7 +24,7 @@ fn validate_optional_uuid(value: &Option<String>, field: &str) -> Result<(), Pag
 }
 
 fn validate_version(version: i64) -> Result<(), PageError> {
-  if version < 1 {
+  if !(1..=MAX_SAFE_JS_INT).contains(&version) {
     // Bun's Zod schema carries this exact message for a missing/invalid
     // version token; the Rust type makes "missing" unrepresentable, so
     // out-of-range values reuse it.
@@ -40,31 +40,39 @@ fn validate_version(version: i64) -> Result<(), PageError> {
 /// optional template source (UUID), optional template/snippet flags.
 /// Existence/trash/flag checks for `parent_id`/`template_id` happen
 /// inside the creation transaction (service layer, Round B), not here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePageInput {
   pub title: String,
   #[serde(default)]
+  #[ts(as = "Option<PageType>", optional)]
   pub page_type: PageType,
   #[serde(default)]
+  #[ts(as = "Option<String>", optional)]
   pub content: String,
   /// Optional parent; omitted/NULL creates a root page.
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub parent_id: Option<String>,
   /// Optional per-page icon; omitted/NULL leaves it unset.
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub icon: Option<NoteIcon>,
   /// Optional per-page colour; omitted/NULL leaves it unset.
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub color: Option<NoteColor>,
   /// Optional user-template page to copy verbatim on create (ADR-037).
   #[serde(default)]
+  #[ts(optional)]
   pub template_id: Option<String>,
   /// Marks the new page as a user-defined template.
   #[serde(default)]
+  #[ts(optional)]
   pub is_template: Option<bool>,
   /// Marks the new page as a snippet.
   #[serde(default)]
+  #[ts(optional)]
   pub is_snippet: Option<bool>,
 }
 
@@ -102,24 +110,30 @@ where
 /// clears and omitted leaves untouched, optional template/snippet flags.
 /// `pageType` and hierarchy are deliberately absent — type changes go
 /// through conversion and moves through the move endpoint (Round B).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePageInput {
   #[serde(default)]
+  #[ts(optional)]
   pub title: Option<String>,
   #[serde(default)]
+  #[ts(optional)]
   pub content: Option<String>,
   /// The page version the writer last read. Required.
   pub version: i64,
   /// `None` (omitted) leaves untouched; `Some(None)` (JSON null) clears.
   #[serde(default, deserialize_with = "deserialize_double_option")]
+  #[ts(as = "Option<NoteIcon>", optional = nullable)]
   pub icon: Option<Option<NoteIcon>>,
   /// `None` (omitted) leaves untouched; `Some(None)` (JSON null) clears.
   #[serde(default, deserialize_with = "deserialize_double_option")]
+  #[ts(as = "Option<NoteColor>", optional = nullable)]
   pub color: Option<Option<NoteColor>>,
   #[serde(default)]
+  #[ts(optional)]
   pub is_template: Option<bool>,
   #[serde(default)]
+  #[ts(optional)]
   pub is_snippet: Option<bool>,
 }
 
@@ -146,7 +160,7 @@ impl UpdatePageInput {
 /// `ConvertPageSchema`: target type plus the version-checked token.
 /// The allowed source/target pairs are owned by the service (Round B),
 /// not by this schema.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertPageInput {
   pub target_type: PageType,
@@ -164,7 +178,7 @@ impl ConvertPageInput {
 /// `newPosition` (final zero-based index after removal from origin;
 /// oversized values clamp in the repository, negative/non-integer are
 /// rejected here).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PageMoveInput {
   /// Destination parent; `None` (JSON null) moves to the root level.
@@ -173,7 +187,7 @@ pub struct PageMoveInput {
 }
 
 impl PageMoveInput {
-  /// Schema-level validation (parent UUID when present, position ≥ 0).
+  /// Schema-level validation (parent UUID when present, position in `0..=MAX_SAFE_JS_INT`).
   pub fn validate(&self) -> Result<(), PageError> {
     validate_optional_uuid(&self.new_parent_id, "newParentId")?;
     if self.new_position < 0 {
@@ -181,13 +195,18 @@ impl PageMoveInput {
         "newPosition must be greater than or equal to 0".to_string(),
       ));
     }
+    if self.new_position > MAX_SAFE_JS_INT {
+      return Err(PageError::Validation(format!(
+        "newPosition must be less than or equal to {MAX_SAFE_JS_INT}"
+      )));
+    }
     Ok(())
   }
 }
 
 /// `BatchCreatePagesSchema`: 1–[`MAX_BATCH_PAGES`] items, each validated
 /// with the very same rules as single create.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BatchCreatePagesInput {
   pub pages: Vec<CreatePageInput>,
 }
@@ -210,7 +229,7 @@ impl BatchCreatePagesInput {
 /// `BatchDeletePagesSchema`: 1–[`MAX_BATCH_DELETE_PAGES`] UUIDs.
 /// Unknown/already-trashed ids are a service concern (skipped), not
 /// schema validation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BatchDeletePagesInput {
   pub ids: Vec<String>,
 }
@@ -223,7 +242,7 @@ impl BatchDeletePagesInput {
 }
 
 /// `BatchRestorePagesSchema`: 1–[`MAX_BATCH_RESTORE_PAGES`] UUIDs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BatchRestorePagesInput {
   pub ids: Vec<String>,
 }
@@ -252,7 +271,7 @@ fn validate_id_list(ids: &[String], max: usize, field: &str) -> Result<(), PageE
 }
 
 /// One item of `BatchMovePagesSchema`: a single move plus its page id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchMovePageInput {
   pub id: String,
@@ -276,7 +295,7 @@ impl BatchMovePageInput {
 
 /// `BatchMovePagesSchema`: 1–[`MAX_BATCH_MOVE_PAGES`] moves committed in
 /// ONE transaction by the service (Round B); all-or-nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BatchMovePagesInput {
   pub moves: Vec<BatchMovePageInput>,
 }

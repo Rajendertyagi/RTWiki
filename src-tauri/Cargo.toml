@@ -104,6 +104,10 @@ http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 utoipa = { version = "6.0.0", features = ["preserve_path_order"] }
+# Stage 2 (WP-2-A): Rust-owned TypeScript wire contract generation. Default
+# `serde-compat` feature keeps exported TS types aligned with Serde renames,
+# skips and tagging. Export runs only via explicit test command, not builds.
+ts-rs = "=12.0.1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"

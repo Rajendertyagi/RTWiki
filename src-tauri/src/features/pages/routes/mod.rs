@@ -39,7 +39,7 @@ use super::models::{
   is_schema_uuid, utf16_len, BatchMovePageInput, ConvertPageInput, CreatePageInput,
   ListPagesOptions, NoteColor, NoteIcon, PageError, PageType, UpdatePageInput,
   MAX_BATCH_DELETE_PAGES, MAX_BATCH_MOVE_PAGES, MAX_BATCH_PAGES, MAX_BATCH_RESTORE_PAGES,
-  MAX_PAGE_TITLE_LENGTH, MAX_TEXT_SOURCE_CHARS,
+  MAX_PAGE_TITLE_LENGTH, MAX_SAFE_JS_INT, MAX_TEXT_SOURCE_CHARS,
 };
 use super::service::{self, RestorePageInput};
 use crate::core::config::MAX_PAGE_JSON_BODY_BYTES;

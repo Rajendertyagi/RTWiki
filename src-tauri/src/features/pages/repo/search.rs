@@ -69,6 +69,7 @@ pub fn list_pages_core(
       let mut stmt = conn.prepare_cached(&count_sql)?;
       stmt.query_row(params![like_term, like_term], |row| row.get(0))?
     };
+    let total = ensure_safe_js_int(total, 0, "total")?;
     return Ok(PageListResult { pages, total });
   }
 
@@ -89,6 +90,7 @@ pub fn list_pages_core(
     let mut stmt = conn.prepare_cached(&count_sql)?;
     stmt.query_row([], |row| row.get(0))?
   };
+  let total = ensure_safe_js_int(total, 0, "total")?;
   Ok(PageListResult { pages, total })
 }
 

@@ -1,7 +1,28 @@
-import type { NoteColor, NoteIcon } from '../schemas/note-identity.js'
-import type { Page, PageType } from '../schemas/pages.js'
+import type { NoteColor, NoteIcon, PageType } from './generated/index.js'
 
-export type { Page, PageType }
+export type {
+  BatchCreatePagesInput,
+  BatchDeletePagesInput,
+  BatchMovePageInput,
+  BatchMovePagesInput,
+  BatchRestorePagesInput,
+  ConvertPageInput,
+  CreatePageInput,
+  MovePageResult,
+  NoteColor,
+  NoteIcon,
+  Page,
+  PageListResult,
+  PageMoveInput,
+  PageType,
+  SiblingRef,
+  UpdatePageInput
+} from './generated/index.js'
+
+/**
+ * Client-side convenience wrapper for `POST /api/pages`. Wire DTOs live in
+ * `./generated/index.js` (owned by Rust via `ts-rs`).
+ */
 export interface CreatePageRequest {
   title: string
   pageType?: PageType

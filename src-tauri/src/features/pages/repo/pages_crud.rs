@@ -59,12 +59,22 @@ pub async fn create_page(worker: &DbWorker, args: CreatePageCoreArgs) -> PageRes
 
 /// Next free position at the end of the given parent's living children.
 pub fn next_child_position_core(conn: &mut Connection, parent_id: Option<&str>) -> PageResult<i64> {
-  let pos: Option<i64> = conn.query_row(
-    "SELECT COALESCE(MAX(position) + 1, 0) AS pos FROM pages WHERE parent_id IS ? AND deleted_at IS NULL",
+  let max_pos: Option<i64> = conn.query_row(
+    "SELECT MAX(position) AS pos FROM pages WHERE parent_id IS ? AND deleted_at IS NULL",
     params![parent_id],
     |row| row.get(0),
   )?;
-  Ok(pos.unwrap_or(0))
+  match max_pos {
+    None => Ok(0),
+    Some(max) => {
+      let next = max.checked_add(1).ok_or_else(|| {
+        PageError::Database(CoreError::IntegrityFailed(format!(
+          "page position {max} cannot increment within JavaScript safe-integer range"
+        )))
+      })?;
+      ensure_safe_js_int(next, 0, "position")
+    }
+  }
 }
 
 /// Next free position at the end of the given parent's living children.
@@ -217,9 +227,18 @@ pub fn update_page_core(
     return Ok(Some(existing));
   }
 
+  if existing.version != fields.version {
+    return Err(PageError::VersionConflict {
+      expected: fields.version,
+      actual: existing.version,
+    });
+  }
+  let next_version = checked_next_version(existing.version)?;
+
   sets.push("updated_at = ?".to_string());
   values.push(SqlValue::Text(now_iso()));
-  sets.push("version = version + 1".to_string());
+  sets.push("version = ?".to_string());
+  values.push(SqlValue::Integer(next_version));
   values.push(SqlValue::Text(id.to_string()));
   values.push(SqlValue::Integer(fields.version));
 
@@ -327,6 +346,17 @@ pub fn duplicate_page_core(
   let now = now_iso();
   let copy_title = format!("{} - Copy", source.title);
 
+  let copy_position = source
+    .position
+    .checked_add(1)
+    .ok_or_else(|| {
+      PageError::Database(CoreError::IntegrityFailed(format!(
+        "page position {} cannot increment within JavaScript safe-integer range",
+        source.position
+      )))
+    })
+    .and_then(|pos| ensure_safe_js_int(pos, 0, "position"))?;
+
   with_immediate_tx(conn, |conn| {
     conn.execute(
       "UPDATE pages SET position = position + 1, structure_version = structure_version + 1 WHERE parent_id IS ? AND deleted_at IS NULL AND position > ?",
@@ -342,7 +372,7 @@ pub fn duplicate_page_core(
         source.content,
         source.page_type.as_str(),
         source.parent_id,
-        source.position + 1,
+        copy_position,
         now,
         now,
         source.version,

@@ -75,17 +75,19 @@ pub(super) fn row_to_page(row: &rusqlite::Row) -> PageResult<Page> {
   let is_template: Option<i64> = row.get(12)?;
   let is_snippet: Option<i64> = row.get(13)?;
   let structure_version: Option<i64> = row.get(14)?;
+  let position = ensure_safe_js_int(row.get::<_, Option<i64>>(5)?.unwrap_or(0), 0, "position")?;
+  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(9)?.unwrap_or(0), 0, "version")?;
   Ok(Page {
     id: row.get(0)?,
     title: row.get(1)?,
     content: row.get(2)?,
     page_type,
     parent_id: parent_id.filter(|s| !s.is_empty()),
-    position: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+    position,
     created_at: row.get(6)?,
     updated_at: row.get(7)?,
     deleted_at: deleted_at.filter(|s| !s.is_empty()),
-    version: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+    version,
     structure_version: structure_version.unwrap_or(0),
     icon: icon_raw.and_then(|s| NoteIcon::from_str_exact(&s)),
     color: color_raw.and_then(|s| NoteColor::from_str_exact(&s)),
@@ -106,15 +108,17 @@ pub(super) fn revision_row_to_snapshot(row: &rusqlite::Row) -> PageResult<Revisi
   let is_template: Option<i64> = row.get(17)?;
   let is_snippet: Option<i64> = row.get(18)?;
   let parent_id: Option<String> = row.get(6)?;
+  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(2)?.unwrap_or(0), 0, "version")?;
+  let position = ensure_safe_js_int(row.get::<_, Option<i64>>(7)?.unwrap_or(0), 0, "position")?;
   Ok(RevisionSnapshot {
     id: row.get(0)?,
     page_id: row.get(1)?,
-    version: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+    version,
     title: row.get(3)?,
     content: row.get(4)?,
     page_type: PageType::parse(&page_type_raw)?,
     parent_id: parent_id.filter(|s| !s.is_empty()),
-    position: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
+    position,
     search_content: row.get(8)?,
     children_snapshot: row.get(9)?,
     links_snapshot: row.get(10)?,

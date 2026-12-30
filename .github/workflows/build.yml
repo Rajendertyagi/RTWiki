@@ -172,6 +172,25 @@ jobs:
       - name: Test (locked)
         run: cargo test --locked
         working-directory: src-tauri
+      # Stage 2 (WP-2-A): clean generated wire contracts, regenerate from Rust
+      # DTOs, and fail if git status reports any modified, deleted, or untracked
+      # file under src/shared/contracts/generated/.
+      - name: Check generated wire contract drift
+        shell: pwsh
+        run: |
+          if (Test-Path src/shared/contracts/generated) {
+            Remove-Item -Recurse -Force src/shared/contracts/generated
+          }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --test contract_export export_ts_contracts -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $status = git status --porcelain -- src/shared/contracts/generated/
+          if ($status) {
+            Write-Host "ERROR: Generated wire contracts drifted from Rust DTOs:"
+            Write-Host $status
+            Write-Host "Run `bun run contracts:generate` and commit the updated files."
+            exit 1
+          }
+          Write-Host "Generated wire contracts are up to date."
 
   rust-release-tests:
     name: Rust backend tests (release-test profile)

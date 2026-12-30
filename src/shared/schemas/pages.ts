@@ -46,16 +46,16 @@ export const PageSchema = z.object({
   content: z.string(),
   pageType: PageTypeSchema,
   parentId: z.string().nullable(),
-  position: z.number(),
+  position: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   createdAt: z.string(),
   updatedAt: z.string(),
   deletedAt: z.string().nullable(),
-  version: z.number().int().min(1),
+  version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   icon: NoteIconSchema.nullable().catch(null),
   color: NoteColorSchema.nullable().catch(null),
   isTemplate: z.boolean().catch(false),
   isSnippet: z.boolean().catch(false),
-  backlinkCount: z.number().int().min(0).optional()
+  backlinkCount: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
 })
 
 export type Page = z.infer<typeof PageSchema>
@@ -66,7 +66,7 @@ export const PageEnvelopeSchema = z.object({
 
 export const PagesResultSchema = z.object({
   pages: z.array(PageSchema),
-  total: z.number().int().min(0)
+  total: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 })
 
 export type PagesResult = z.infer<typeof PagesResultSchema>
@@ -74,9 +74,13 @@ export type PagesResult = z.infer<typeof PagesResultSchema>
 export const MoveReconciliationSchema = z.object({
   page: PageSchema,
   originParentId: z.string().nullable(),
-  originSiblings: z.array(z.object({ id: z.string(), position: z.number() })),
+  originSiblings: z.array(
+    z.object({ id: z.string(), position: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) })
+  ),
   destinationParentId: z.string().nullable(),
-  destinationSiblings: z.array(z.object({ id: z.string(), position: z.number() }))
+  destinationSiblings: z.array(
+    z.object({ id: z.string(), position: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) })
+  )
 })
 
 export type MoveReconciliation = z.infer<typeof MoveReconciliationSchema>
@@ -134,7 +138,8 @@ export const UpdatePageSchema = z.object({
   version: z
     .number({ error: 'A page version is required: reload the page and try again' })
     .int()
-    .min(1),
+    .min(1)
+    .max(Number.MAX_SAFE_INTEGER),
   // NULL clears the value back to "unset"; omitted leaves it untouched. Both
   // are captured in a revision exactly like a title/content change.
   icon: NoteIconSchema.nullable().optional(),
@@ -159,7 +164,7 @@ export const UpdatePageSchema = z.object({
  */
 export const ConvertPageSchema = z.object({
   targetType: z.enum(PAGE_TYPES),
-  expectedVersion: z.number().int().min(1)
+  expectedVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 })
 
 export type ConvertPageInput = z.infer<typeof ConvertPageSchema>
@@ -217,7 +222,8 @@ export const UpdateDiagramSourceSchema = z.object({
   version: z
     .number({ error: 'A page version is required: reload the page and try again' })
     .int()
-    .min(1),
+    .min(1)
+    .max(Number.MAX_SAFE_INTEGER),
   source: z.string().max(MAX_TEXT_SOURCE_CHARS),
   language: z.enum(VISUAL_PAGE_DIAGRAM_LANGUAGES).optional()
 })

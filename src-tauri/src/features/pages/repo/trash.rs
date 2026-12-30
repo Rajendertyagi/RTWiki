@@ -129,7 +129,7 @@ pub fn list_trashed_pages_core(conn: &mut Connection) -> PageResult<PageListResu
   while let Some(row) = rows.next()? {
     pages.push(row_to_page(row)?);
   }
-  let total = pages.len() as i64;
+  let total = ensure_safe_js_int(pages.len() as i64, 0, "total")?;
   Ok(PageListResult { pages, total })
 }
 

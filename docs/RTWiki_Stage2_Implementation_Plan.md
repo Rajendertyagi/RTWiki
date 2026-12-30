@@ -1,6 +1,6 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** `WP-2-0` baseline & inventory completed (`docs/STAGE_2_BASELINE_REPORT.md`); all P1/P2 audit corrections applied — awaiting independent review before `WP-2-A` implementation (zero production edits).  
+**Status:** `WP-2-A` implemented (Rust-owned wire contracts via `ts-rs = "=12.0.1"`, bidirectional Zod/Serde parity, CI drift check, and full JS safe-integer enforcement) — awaiting independent audit before `WP-2-B`.  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
 **Current HEAD:** `e9235fe` (`WP-1B` landed and pushed; prior `3c6f3de` CI runs `52735716206`, `52735717083`, `52735434416` green; roadmap reorganized at `03ed281`).  
@@ -68,7 +68,7 @@ Verified directly against `e9235fe` (2026-12-30):
 |---|---|---|
 | **1B** | Remove `codemirror@6.0.2`, promote `@codemirror/commands@6.11.2` & `@codemirror/search@6.7.3`, update `@codemirror/view@6.44.5` & `@codemirror/lang-markdown@6.5.3` | **DONE & pushed (`e9235fe`)** |
 | **2-0** | Capture comparable baseline measurements + full `Page`/`PagesResult` consumer inventory ([`docs/STAGE_2_BASELINE_REPORT.md`](STAGE_2_BASELINE_REPORT.md)) | **DONE (`WP-2-0`)** |
-| **2-A** | Establish Rust-owned wire contracts (`ts-rs@12.0.1` or approved fallback) + drift check; zero wire changes | Depends on `2-0` |
+| **2-A** | Establish Rust-owned wire contracts (`ts-rs = "=12.0.1"`) + drift check + safe-integer enforcement | **DONE (`WP-2-A`)** — awaiting audit before `2-B` |
 | **2-B** | Atomic `PageSummary`/`PageDocument` split (list, search, **trash**), `GET /api/pages/tree`, consumers, and affected fixtures | Depends on `2-A` |
 | **2-C** | Version-safe no-op writes in service + repo core + behavioral regression tests | Depends on `2-B` |
 | **2-D** | Retire remaining Bun-era fixtures (10 `phase0_*` + `bun_schema_snapshot.json`) & expand contract coverage | Depends on `2-C` |
@@ -103,10 +103,15 @@ Verified directly against `e9235fe` (2026-12-30):
   - Start with page wire DTOs and dependent enums (`PageType`, `NoteIcon`, `NoteColor`); expand to remaining changed contracts in `2-D`.
   - Keep `#[serde(skip)]` fields (`structure_version`) unexported.
   - Apply `#[ts(optional)]` on every `skip_serializing_if = "Option::is_none"` field (`backlink_count`) so generated TS emits `?:` instead of `| null`.
-  - **Safe-integer enforcement (generating `number` alone is insufficient):** Enforce JS safe-integer bounds (`0..=9_007_199_254_740_991` / `1..=9_007_199_254_740_991`, `2^53 - 1`) on every `i64` wire field (`version`, `position`, `newPosition`, `backlinkCount`, `total`) in **both** Rust validation (rejecting out-of-range inputs with `400` before any DB mutation) and Zod runtime schemas (`Number.isSafeInteger` / `z.int().max(Number.MAX_SAFE_INTEGER)`), with explicit unit tests covering `2^53 - 1` (accepted) and `2^53` (rejected).
+  - **Safe-integer enforcement (intentional validation change — generating `number` alone is insufficient):** Enforce JS safe-integer bounds (`0..=9_007_199_254_740_991` / `1..=9_007_199_254_740_991`, `2^53 - 1`, preserving `Number.MAX_SAFE_INTEGER` as the frontend's append-to-end `newPosition` sentinel) across the entire contract surface:
+    1. **Incoming HTTP/service requests (`400`):** Reject out-of-range integer inputs (`version`, `expectedVersion`, `position`, `newPosition`, `offset`) before any DB mutation.
+    2. **Outgoing DB reads (`500` / `CoreError::IntegrityFailed`):** Validate every `i64` wire field read from SQLite (`Page.version`, `Page.position`, `SiblingRef.position`, `RevisionSnapshot.version`, `PageListResult.total`, merged `Page.backlink_count`) so corrupted or out-of-range stored integers can never silently lose precision across the JSON/JS boundary.
+    3. **Every `version` increment & position calculation (`500` / `CoreError::IntegrityFailed`):** Guard all 4 SQL `version` increment sites (`update_page_core`, `write_sibling_order` on restore, `move_page_core` across parents, `restore_living_page_core`) plus `next_child_position_core` and `duplicate_page_core` with checked safe-integer bounds (`checked_next_version` / `ensure_safe_js_int`) so incrementing from `2^53 - 1` fails cleanly instead of persisting `2^53`.
+    4. **Zod runtime schemas (`src/shared/schemas/pages.ts`):** Enforce `.int().max(Number.MAX_SAFE_INTEGER)` on `PageSchema` (`position`, `version`, `backlinkCount`), `PagesResultSchema.total`, `MoveReconciliationSchema` sibling `position`, `UpdatePageSchema.version`, `ConvertPageSchema.expectedVersion`, and `UpdateDiagramSourceSchema.version`.
+    - Explicitly unit- and integration-tested for `2^53 - 1` (accepted) and `2^53` (rejected) across incoming requests, outgoing reads, version increments, and Zod schemas.
   - Verify Zod schemas (`src/shared/schemas/pages.ts`) agree bidirectionally with generated types, and real serialized Rust fixtures pass Zod validation. Preserve stricter runtime validation (UUID, bounds, discriminants). Use `z.toJSONSchema()` only for supported shapes as explicit assertions, not full semantic proof.
   - Keep wire request DTOs separate from client convenience wrappers (`version` required on wire; optional only in `pages-api.ts`).
-- **Acceptance gate:** Zero wire behavior change; `cargo test --locked`, `bun run typecheck`, `bun test`, and clean drift check pass.
+- **Acceptance gate:** Existing API payload shapes and runtime behavior preserved except the explicitly approved safe-integer validation change above; `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `bun run typecheck`, `bun run format:check`, `bun run lint`, `bun test`, `bun run build:web`, and clean drift check pass.
 
 ---
 

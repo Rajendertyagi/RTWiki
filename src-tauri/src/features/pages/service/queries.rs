@@ -63,7 +63,12 @@ pub async fn list_pages(
     let ids: Vec<String> = result.pages.iter().map(|p| p.id.clone()).collect();
     let counts = repo::count_backlinks_by_target_core(conn, &ids)?;
     for page in &mut result.pages {
-      page.backlink_count = Some(counts.get(&page.id).copied().unwrap_or(0));
+      let count = super::models::ensure_safe_js_int(
+        counts.get(&page.id).copied().unwrap_or(0),
+        0,
+        "backlinkCount",
+      )?;
+      page.backlink_count = Some(count);
     }
     Ok(result)
   })

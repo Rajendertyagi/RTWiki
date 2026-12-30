@@ -10,7 +10,7 @@ use super::*;
 /// Bun's DTO omits it) and `backlink_count` (Bun populates it only in
 /// the service's list merge; repo reads leave it `None`, Round B fills
 /// it). Timestamps are ISO-8601 UTC strings exactly as Bun stores them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
   pub id: String,
@@ -42,6 +42,7 @@ pub struct Page {
   /// Living pages linking to this page; populated only by the service
   /// list merge (Round B). Absent on single-page DTOs; treat as 0.
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[ts(optional)]
   pub backlink_count: Option<i64>,
 }
 
@@ -107,14 +108,16 @@ pub struct PruneResult {
 }
 
 /// A living sibling reference (`SiblingRef`): id + position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct SiblingRef {
   pub id: String,
   pub position: i64,
 }
 
 /// Result of a hierarchy move (`MovePageResult`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct MovePageResult {
   pub page: Page,
   pub origin_parent_id: Option<String>,
@@ -132,7 +135,8 @@ pub struct BacklinkRef {
 }
 
 /// A page list plus its unpaginated total (`listPages`/`listTrashedPages`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct PageListResult {
   pub pages: Vec<Page>,
   pub total: i64,

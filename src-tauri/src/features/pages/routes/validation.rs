@@ -126,8 +126,9 @@ pub(super) fn opt_bool(obj: &Map<String, Value>, key: &str) -> Result<Option<boo
 }
 
 /// JSON number to `i64` when it is integral (Zod `.int()` accepts
-/// `1.0`/`1e2`); magnitudes past `i64` saturate, which preserves the
-/// comparisons the service makes (version conflict / position clamp).
+/// `1.0`/`1e2`). Magnitudes past `i64` saturate to `i64::MAX`/`i64::MIN` so
+/// [`int_field`] rejects them against `MAX_SAFE_JS_INT` with a range error
+/// rather than misreporting them as non-integers.
 pub(crate) fn json_int(value: &Value) -> Option<i64> {
   let number = value.as_number()?;
   if let Some(int) = number.as_i64() {
@@ -171,6 +172,11 @@ pub(super) fn int_field(
   if int < minimum {
     return Err(fail(format!(
       "Too small: expected number to be >={minimum}"
+    )));
+  }
+  if int > MAX_SAFE_JS_INT {
+    return Err(fail(format!(
+      "Too big: expected number to be <={MAX_SAFE_JS_INT}"
     )));
   }
   Ok(int)

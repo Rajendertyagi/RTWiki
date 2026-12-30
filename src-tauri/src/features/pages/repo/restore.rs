@@ -255,19 +255,20 @@ pub fn restore_living_page_core(
   id: &str,
   options: &RestoreLivingPageCoreOptions,
 ) -> PageResult<Option<Page>> {
-  let existing_row: Option<(Option<String>, Option<String>)> = conn
+  let existing_row: Option<(Option<String>, Option<String>, Option<i64>)> = conn
     .query_row(
-      "SELECT parent_id, deleted_at FROM pages WHERE id = ?",
+      "SELECT parent_id, deleted_at, version FROM pages WHERE id = ?",
       params![id],
-      |row| Ok((row.get(0)?, row.get(1)?)),
+      |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .optional()?;
-  let Some((origin_parent_id, deleted_at)) = existing_row else {
+  let Some((origin_parent_id, deleted_at, current_version)) = existing_row else {
     return Ok(None);
   };
   if deleted_at.is_some() {
     return Ok(None);
   }
+  let next_version = checked_next_version(current_version.unwrap_or(1))?;
 
   let revision = &options.revision;
   let now = now_iso();
@@ -315,7 +316,7 @@ pub fn restore_living_page_core(
     "UPDATE pages
      SET title = ?, content = ?, page_type = ?, icon = ?, color = ?,
          is_template = ?, is_snippet = ?,
-         created_at = ?, updated_at = ?, version = version + 1
+         created_at = ?, updated_at = ?, version = ?
      WHERE id = ?",
     params![
       revision.title,
@@ -327,6 +328,7 @@ pub fn restore_living_page_core(
       if revision.is_snippet { 1 } else { 0 },
       revision.created_at,
       now,
+      next_version,
       id,
     ],
   )?;

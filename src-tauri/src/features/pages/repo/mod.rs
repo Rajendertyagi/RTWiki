@@ -41,10 +41,10 @@
 //! instead of Bun's `SELECT *` (same columns, same order).
 
 use super::models::{
-  js_trim, BacklinkRef, ChildSnapshot, ListPagesOptions, MovePageResult, NoteColor, NoteIcon,
-  OperationKind, OperationRecord, OperationStatus, Page, PageError, PageListResult, PageResult,
-  PageType, PruneResult, RecoveryActor, RevisionCaptureKind, RevisionSnapshot, SiblingRef,
-  RECOVERY_RETENTION_DAYS,
+  checked_next_version, ensure_safe_js_int, js_trim, BacklinkRef, ChildSnapshot, ListPagesOptions,
+  MovePageResult, NoteColor, NoteIcon, OperationKind, OperationRecord, OperationStatus, Page,
+  PageError, PageListResult, PageResult, PageType, PruneResult, RecoveryActor, RevisionCaptureKind,
+  RevisionSnapshot, SiblingRef, RECOVERY_RETENTION_DAYS,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::CoreError;

@@ -62,6 +62,7 @@
       "**/*.tsx",
       "!**/build",
       "!src/web/features/html/diagram-runtime-source.ts",
+      "!src/shared/contracts/generated",
       "**/*.js",
       "**/*.jsx",
       "**/*.mjs",

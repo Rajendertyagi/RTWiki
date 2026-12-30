@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use thiserror::Error;
+use ts_rs::TS;
 
 // ---------------------------------------------------------------------------
 // Central constants (single source of truth; `src/shared/constants/index.ts`)
@@ -95,6 +96,42 @@ pub const MAX_PAGE_REVISIONS_PER_PAGE: i64 = 10;
 /// Marker prefixing a contained unknown block's preserved JSON payload
 /// (`UNSUPPORTED_BLOCK_MARKER`). Search extraction never indexes it.
 pub const UNSUPPORTED_BLOCK_MARKER: &str = "[unsupported block preserved below]";
+
+/// Largest integer representable without precision loss in JavaScript IEEE-754
+/// `number` (`Number.MAX_SAFE_INTEGER`, `2^53 - 1`).
+///
+/// Stage 2 (`WP-2-A`) intentional validation hardening: enforced on incoming
+/// wire integers (`400`), outgoing page/revision/sibling/count integers, and
+/// every `version` increment so Rust `i64` values exported to TypeScript as
+/// `number` can never silently lose precision across JSON serialization.
+pub const MAX_SAFE_JS_INT: i64 = 9_007_199_254_740_991;
+
+/// Validates that an outgoing or stored integer fits within `[min, MAX_SAFE_JS_INT]`.
+pub(crate) fn ensure_safe_js_int(value: i64, min: i64, field: &str) -> PageResult<i64> {
+  if (min..=MAX_SAFE_JS_INT).contains(&value) {
+    Ok(value)
+  } else {
+    Err(PageError::Database(
+      crate::core::error::CoreError::IntegrityFailed(format!(
+        "{field} value {value} is outside JavaScript safe-integer range ({min}..={MAX_SAFE_JS_INT})"
+      )),
+    ))
+  }
+}
+
+/// Computes `current + 1` for a page `version` increment while refusing to
+/// cross `MAX_SAFE_JS_INT`.
+pub(crate) fn checked_next_version(current: i64) -> PageResult<i64> {
+  ensure_safe_js_int(current, 1, "version")?;
+  match current.checked_add(1) {
+    Some(next) if next <= MAX_SAFE_JS_INT => Ok(next),
+    _ => Err(PageError::Database(
+      crate::core::error::CoreError::IntegrityFailed(format!(
+        "page version {current} cannot increment within JavaScript safe-integer range (max {MAX_SAFE_JS_INT})"
+      )),
+    )),
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Errors

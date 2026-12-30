@@ -44,6 +44,7 @@ pub(crate) async fn list_pages(State(state): State<Arc<AppState>>, req: Request<
     || limit > MAX_PAGE_LIMIT as f64
     || !is_integer(offset)
     || offset < MIN_PAGE_OFFSET as f64
+    || offset > MAX_SAFE_JS_INT as f64
   {
     return validation_error(&format!(
       "Invalid pagination: limit must be an integer from {MIN_PAGE_LIMIT} to {MAX_PAGE_LIMIT} and offset a non-negative integer"

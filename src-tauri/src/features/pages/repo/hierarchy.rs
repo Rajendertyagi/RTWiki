@@ -47,7 +47,9 @@ pub fn list_child_refs_core(
         })
       })?;
       for row in mapped {
-        out.push(row?);
+        let sibling = row?;
+        ensure_safe_js_int(sibling.position, 0, "position")?;
+        out.push(sibling);
       }
     }
     Some(parent) => {
@@ -61,7 +63,9 @@ pub fn list_child_refs_core(
         })
       })?;
       for row in mapped {
-        out.push(row?);
+        let sibling = row?;
+        ensure_safe_js_int(sibling.position, 0, "position")?;
+        out.push(sibling);
       }
     }
   }
@@ -140,14 +144,14 @@ pub(super) fn write_sibling_order(
   restore: Option<&RestoreOverride>,
 ) -> PageResult<()> {
   for (index, id) in ordered_ids.iter().enumerate() {
-    let row: Option<(Option<String>, Option<i64>)> = conn
+    let row: Option<(Option<String>, Option<i64>, Option<i64>)> = conn
       .query_row(
-        "SELECT parent_id, position FROM pages WHERE id = ?",
+        "SELECT parent_id, position, version FROM pages WHERE id = ?",
         params![id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
       )
       .optional()?;
-    let Some((row_parent, row_position)) = row else {
+    let Some((row_parent, row_position, row_version)) = row else {
       continue;
     };
     let is_restored = restore.map(|r| r.id == *id).unwrap_or(false);
@@ -170,12 +174,14 @@ pub(super) fn write_sibling_order(
     }
     if is_restored {
       let restore = restore.expect("is_restored implies restore is Some");
+      let next_version = checked_next_version(row_version.unwrap_or(1))?;
       sets.push("deleted_at = NULL".to_string());
       sets.push("created_at = ?".to_string());
       sets.push("updated_at = ?".to_string());
-      sets.push("version = version + 1".to_string());
+      sets.push("version = ?".to_string());
       values.push(SqlValue::Text(restore.created_at.clone()));
       values.push(SqlValue::Text(restore.updated_at.clone()));
+      values.push(SqlValue::Integer(next_version));
     }
     values.push(SqlValue::Text(id.clone()));
     let sql = format!("UPDATE pages SET {} WHERE id = ?", sets.join(", "));
@@ -203,9 +209,9 @@ pub fn move_page_core(
   new_parent_id: Option<&str>,
   new_position: i64,
 ) -> PageResult<MovePageResult> {
-  if get_page_core(conn, page_id)?.is_none() {
+  let Some(existing_page) = get_page_core(conn, page_id)? else {
     return Err(hierarchy_error("Page not found", 404));
-  }
+  };
 
   if let Some(parent) = new_parent_id {
     if get_page_core(conn, parent)?.is_none() {
@@ -268,9 +274,10 @@ pub fn move_page_core(
   if !same_parent {
     // The parent change is one structural mutation; the subsequent
     // position write for the same page must not bump the counter twice.
+    let next_version = checked_next_version(existing_page.version)?;
     conn.execute(
-      "UPDATE pages SET parent_id = ?, updated_at = ?, version = version + 1, structure_version = structure_version + 1 WHERE id = ?",
-      params![new_parent_id, now_iso(), page_id],
+      "UPDATE pages SET parent_id = ?, updated_at = ?, version = ?, structure_version = structure_version + 1 WHERE id = ?",
+      params![new_parent_id, now_iso(), next_version, page_id],
     )?;
     reindex_siblings(conn, &without_page, None)?;
     reindex_siblings(conn, &destination_siblings, Some(page_id))?;
