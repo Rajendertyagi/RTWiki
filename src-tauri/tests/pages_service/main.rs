@@ -30,7 +30,7 @@ use rtwiki_lib::features::pages::diagrams::{
 };
 use rtwiki_lib::features::pages::models::{
   BatchMovePageInput, ConvertPageInput, CreatePageInput, ListPagesOptions, NoteColor, NoteIcon,
-  OperationKind, Page, PageError, PageResult, PageType, RecoveryActor, RevisionCaptureKind,
+  OperationKind, PageError, PageResult, PageSummary, PageType, RecoveryActor, RevisionCaptureKind,
   UpdatePageInput,
 };
 use rtwiki_lib::features::pages::repo;
@@ -160,7 +160,7 @@ async fn seed_attachment(worker: &DbWorker, id: &str, extracted_text: &str, orig
     .expect("seed attachment");
 }
 
-fn titles(pages: &[Page]) -> Vec<&str> {
+fn titles(pages: &[PageSummary]) -> Vec<&str> {
   pages.iter().map(|p| p.title.as_str()).collect()
 }
 

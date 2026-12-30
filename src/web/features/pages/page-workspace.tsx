@@ -1,5 +1,5 @@
 import { Box, Skeleton, Stack } from '@mantine/core'
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { Page } from '@rtwiki/shared/contracts/pages'
 import { parseHtmlContent } from '@rtwiki/shared/schemas/html-content'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import type { ReactNode } from 'react'
@@ -15,6 +15,7 @@ import { HtmlPlaceholder } from '../html/html-placeholder.js'
 import { HtmlEditorErrorBoundary } from '../html-editor/html-editor-error-boundary.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
 import type { AnyRichEditor } from '../rich-editor/schema.js'
+import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import type { DiagramCreateActions } from '../visual-pages/mermaid-workspace.js'
 import type { EditorCapabilities } from '../workspace/capabilities.js'
 import type { StatusSaveState } from '../workspace/status-bar.js'
@@ -77,19 +78,14 @@ interface PageWorkspaceProps {
   }) => void
   onEditorStatusChange?: (status: EditorStatus) => void
   onFileNoteStatusChange?: (status: FileNoteStatus | null) => void
-  linkablePages?: Array<{ id: string; title: string; pageType: PageType; content: string }>
+  linkablePages?: LinkablePage[]
   onOpenPageLink?: (pageId: string) => void
   onQuickEditPage?: (pageId: string) => void
   onCreatePage?: (title: string) => Promise<{ id: string } | null>
   onHistoryRestored?: () => void
 }
 
-const EMPTY_LINKABLE_PAGES: Array<{
-  id: string
-  title: string
-  pageType: PageType
-  content: string
-}> = []
+const EMPTY_LINKABLE_PAGES: LinkablePage[] = []
 
 export const PageWorkspace = memo(function PageWorkspace({
   page,
@@ -422,7 +418,7 @@ function PageEditors({
   onAutosaveHandle: (handle: AutosaveConflictHandle | null) => void
   onLocalEdit: () => void
   onReportFileNoteConflict: ReportFileNoteConflict
-  linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
+  linkablePages: LinkablePage[]
   onOpenPageLink?: (pageId: string) => void
   onQuickEditPage?: (pageId: string) => void
   onEditorStatusChange?: (status: EditorStatus) => void

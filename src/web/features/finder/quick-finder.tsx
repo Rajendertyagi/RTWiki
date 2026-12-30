@@ -1,6 +1,6 @@
 import { Combobox, Modal, ScrollArea, Text, TextInput, useCombobox } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { IconSearch } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
@@ -32,13 +32,13 @@ import classes from './quick-finder.module.css'
 export interface QuickFinderProps {
   opened: boolean
   onClose: () => void
-  pages: Page[]
+  pages: PageSummary[]
   /** Opens a page through the controller/tab flow (flushes pending edits). */
   onOpenPage: (pageId: string) => void
 }
 
 interface FinderRow {
-  page: Page
+  page: PageSummary
   group: 'recent' | 'title' | 'content'
 }
 
@@ -46,7 +46,7 @@ const MAX_PER_GROUP = 6
 
 export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderProps): JSX.Element {
   const [query, setQuery] = useState('')
-  const [contentMatches, setContentMatches] = useState<Page[]>([])
+  const [contentMatches, setContentMatches] = useState<PageSummary[]>([])
   const [recents, setRecents] = useState<RecentPageEntry[]>([])
   const inputRef = useRef<HTMLInputElement | null>(null)
 
@@ -96,7 +96,7 @@ export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderP
     const seen = new Set<string>()
     const out: FinderRow[] = []
 
-    const push = (page: Page | undefined, group: FinderRow['group']): void => {
+    const push = (page: PageSummary | undefined, group: FinderRow['group']): void => {
       if (!page || seen.has(page.id)) return
       seen.add(page.id)
       out.push({ page, group })

@@ -4,18 +4,14 @@ import type { NoteIcon } from "./NoteIcon.js";
 import type { PageType } from "./PageType.js";
 
 /**
- * One page row, mirroring the `pages` table columns (migrations
- * 001–003, 015–017) and Bun's `Page` DTO (`contracts/pages.ts`).
- *
- * Two deliberate additions over the Bun DTO, both required by the
- * repository contract: `structure_version` (Bun reads it through the
- * separate `getStructureVersion` query; the Rust record carries it so a
- * single read is complete — it is skipped in JSON serialisation, where
- * Bun's DTO omits it) and `backlink_count` (Bun populates it only in
- * the service's list merge; repo reads leave it `None`, Round B fills
- * it). Timestamps are ISO-8601 UTC strings exactly as Bun stores them.
+ * Lightweight page metadata returned by list, tree, and trash endpoints.
+ * Strictly omits `content` and carries persisted `preview` (`pages.preview_text`).
  */
-export type Page = { id: string, title: string, content: string, pageType: PageType, 
+export type PageSummary = { id: string, title: string, 
+/**
+ * Precomputed plain-text preview sourced from `pages.preview_text`.
+ */
+preview: string, pageType: PageType, 
 /**
  * Parent page id; `None` for root pages.
  */
@@ -49,7 +45,6 @@ isTemplate: boolean,
  */
 isSnippet: boolean, 
 /**
- * Living pages linking to this page; populated only by the service
- * list merge (Round B). Absent on single-page DTOs; treat as 0.
+ * Living pages linking to this page; populated on living list/tree DTOs.
  */
 backlinkCount?: number, };

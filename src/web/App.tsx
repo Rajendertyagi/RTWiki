@@ -1,7 +1,7 @@
-import { Alert, Stack, Text } from '@mantine/core'
+import { Alert, Loader, Stack, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
-import { importedNoteTitle, markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import { importedNoteTitle } from '@rtwiki/shared/import/policy'
 import {
   BLANK_OFFICE_MIME,
   type BlankOfficeKind,
@@ -9,7 +9,7 @@ import {
   buildBlankOfficeFile
 } from '@rtwiki/shared/office/blank-office-file.js'
 import type { ImportItemFields } from '@rtwiki/shared/schemas/import.js'
-import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content.js'
+
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity.js'
 import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
 import { invoke } from '@tauri-apps/api/core'
@@ -91,9 +91,8 @@ import {
   previewImport
 } from './services/import-api.js'
 import { isNativeMode } from './services/native-bridge.js'
-import { downloadTextFile, sanitizeFileName } from './util/file-download.js'
-
-import { pagePreviewText } from './util/page-preview-text.js'
+import { PageVersionConflictError } from './services/pages-api.js'
+import { exportMarkdownPageById } from './util/file-download.js'
 import { recordRecentPage } from './util/recent-pages.js'
 
 /** sessionStorage adapter; unavailable storage degrades to no persistence. */
@@ -386,8 +385,7 @@ export function App(): JSX.Element {
         id: p.id,
         title: p.title,
         pageType: p.pageType,
-        preview: pagePreviewText(p),
-        content: p.content,
+        preview: p.preview,
         deletedAt: p.deletedAt,
         isTemplate: p.isTemplate,
         isSnippet: p.isSnippet
@@ -737,20 +735,18 @@ export function App(): JSX.Element {
 
   const handleExportPage = useCallback(
     (pageId: string): void => {
-      const page = controller.pages.find((p) => p.id === pageId)
-      if (page?.pageType !== 'markdown') return
-      const parsed = parseMarkdownPageContent(page.content)
-      const markdown = parsed.ok ? parsed.value.markdown : ''
-      /*
-       * The same name derivation the import boundary uses, called directly. An export is
-       * not an import — there is no source to convert — so routing it through the converter
-       * would be a fiction. What is genuinely shared is the answer to "what is this note
-       * called", which is why that is a named function rather than a copy of a regex.
-       */
-      const title = markdownNoteTitle(page.title) || UI_TEXT.untitledPage
-      downloadTextFile(`${sanitizeFileName(title)}.md`, markdown, 'text/markdown')
+      const summary = controller.pages.find((p) => p.id === pageId)
+      if (summary?.pageType !== 'markdown') return
+      void exportMarkdownPageById(pageId, UI_TEXT.untitledPage).catch((err: unknown) => {
+        notifications.show({
+          title: UI_TEXT.errorTitle,
+          message: err instanceof Error ? err.message : 'Failed to export page',
+          color: 'red',
+          autoClose: 6000
+        })
+      })
     },
-    [controller]
+    [controller.pages]
   )
 
   const handleNewPage = (): void => {
@@ -1039,7 +1035,7 @@ export function App(): JSX.Element {
       id: string,
       title: string,
       expectedVersion?: number,
-      source: 'main' | 'quick-edit' = 'main'
+      source?: 'main' | 'quick-edit'
     ): Promise<Page | null> => {
       if (isCloseQuiesced()) return null
       const updated = await controller.renamePage(id, title, expectedVersion, source)
@@ -1165,13 +1161,27 @@ export function App(): JSX.Element {
             error={controller.error}
             filter={controller.sidebarFilter}
             onFilterChange={controller.setSidebarFilter}
-            selectedId={controller.selectedPage?.id ?? null}
+            selectedId={controller.selectedPageId}
             onSelect={handleSelectPage}
             searchInputRef={searchInputRef}
-            onRename={async (id, title) => (await handleRenamePage(id, title)) !== null}
+            onRename={async (id, title, expectedVersion) => {
+              try {
+                return (await handleRenamePage(id, title, expectedVersion)) !== null
+              } catch (err) {
+                if (err instanceof PageVersionConflictError) {
+                  controller.refreshPages()
+                  return false
+                }
+                throw err
+              }
+            }}
             onDuplicate={(id) => void handleDuplicate(id)}
-            onToggleTemplate={(id, next) => void controller.savePageFlags(id, { isTemplate: next })}
-            onToggleSnippet={(id, next) => void controller.savePageFlags(id, { isSnippet: next })}
+            onToggleTemplate={(id, next, expectedVersion) =>
+              void controller.savePageFlags(id, { isTemplate: next }, expectedVersion)
+            }
+            onToggleSnippet={(id, next, expectedVersion) =>
+              void controller.savePageFlags(id, { isSnippet: next }, expectedVersion)
+            }
             onDelete={handleDeleteRequest}
             onDeleteMany={handleDeleteManyRequest}
             busy={controller.mutationStatus === 'saving'}
@@ -1327,6 +1337,23 @@ export function App(): JSX.Element {
                 return created ? { id: created.id } : null
               }}
             />
+          ) : controller.selectedPageLoading ? (
+            <Stack align="center" justify="center" flex={1} py="xl" data-testid="page-loading">
+              <Loader size="sm" />
+              <Text size="sm" c="dimmed">
+                {UI_TEXT.loadingPages}
+              </Text>
+            </Stack>
+          ) : controller.selectedPageError ? (
+            <Alert
+              icon={<IconAlertCircle size={16} />}
+              color="red"
+              variant="light"
+              title={UI_TEXT.errorTitle}
+              data-testid="page-load-error"
+            >
+              {controller.selectedPageError}
+            </Alert>
           ) : (
             <Dashboard
               pages={controller.pages}

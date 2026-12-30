@@ -1,5 +1,5 @@
 import { Button, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { IconNotes, IconPlus } from '@tabler/icons-react'
 import { EmptyState, ErrorState, LoadingState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
@@ -7,7 +7,7 @@ import classes from './dashboard.module.css'
 import { PageCard } from './page-card.js'
 
 interface DashboardProps {
-  pages: Page[]
+  pages: PageSummary[]
   loading: boolean
   error: string | null
   onOpen: (id: string) => void

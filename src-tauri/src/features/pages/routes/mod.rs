@@ -83,8 +83,8 @@ pub(crate) use handlers_diagrams::{
 pub(crate) use handlers_pages::{
   __path_convert_page, __path_create_page, __path_delete_page, __path_duplicate_page,
   __path_get_page, __path_list_pages, __path_move_page, __path_restore_page, __path_update_page,
-  convert_page, create_page, delete_page, duplicate_page, get_page, list_pages, move_page,
-  restore_page, update_page,
+  convert_page, create_page, delete_page, duplicate_page, get_page, list_pages, list_tree,
+  move_page, restore_page, update_page,
 };
 pub(crate) use handlers_recovery::{
   list_backlinks, list_links, list_operations, list_revisions, list_trash, permanent_delete,

@@ -1,8 +1,19 @@
-import { ActionIcon, Alert, Button, Group, Modal, Text, Tooltip } from '@mantine/core'
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import {
+  ActionIcon,
+  Alert,
+  Button,
+  Group,
+  Loader,
+  Modal,
+  Stack,
+  Text,
+  Tooltip
+} from '@mantine/core'
+import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { IconArrowLeft, IconArrowsMaximize } from '@tabler/icons-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { QueryClientContext, useQuery } from '@tanstack/react-query'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
 import {
@@ -10,8 +21,16 @@ import {
   registerQuiesceContainer,
   type SurfaceSettlementSnapshot
 } from '../../services/close-quiesce.js'
+import { ApiError } from '../../services/http.js'
+import { getConflictRecord, recordConflict } from '../../services/pages-conflict.js'
+import {
+  appQueryClient,
+  pageDocumentQueryOptions,
+  pageQueryKeys
+} from '../../services/query-client.js'
 import type { EditorStatus } from '../html-editor/use-codemirror.js'
 import { PageWorkspace } from '../pages/page-workspace.js'
+import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import classes from './quick-edit-dialog.module.css'
 import type { StatusSaveState } from './save-state.js'
 
@@ -48,19 +67,23 @@ export interface QuickEditHandle {
 
 export interface QuickEditDialogProps {
   initialStack: readonly string[]
-  pages: Page[]
-  linkablePages: Array<{ id: string; title: string; pageType: PageType; content: string }>
+  pages: PageSummary[]
+  linkablePages: LinkablePage[]
   onClose: () => void
-  onSaveContent: (id: string, content: string, expectedVersion: number) => Promise<Page>
-  onPageReplaced: (page: Page, source?: 'main' | 'quick-edit') => void
-  onRenamePage: (id: string, title: string, expectedVersion?: number) => Promise<Page | null>
+  onSaveContent: (id: string, content: string, expectedVersion: number) => Promise<PageDocument>
+  onPageReplaced: (page: PageDocument, source?: 'main' | 'quick-edit') => void
+  onRenamePage: (
+    id: string,
+    title: string,
+    expectedVersion?: number
+  ) => Promise<PageDocument | null>
   onSaveIdentity: (
     id: string,
     icon: NoteIcon | null,
     color: NoteColor | null,
     expectedVersion?: number
-  ) => Promise<Page | null>
-  onDuplicateCreated?: (page: Page) => void
+  ) => Promise<PageDocument | null>
+  onDuplicateCreated?: (page: PageDocument) => void
   onRegisterHandle?: (handle: QuickEditHandle | null) => void
   onDeleteRequest: (id: string) => void
   onDuplicate: (id: string) => void
@@ -88,24 +111,35 @@ export function QuickEditDialog({
   mainPageId,
   onOpenInTab
 }: QuickEditDialogProps): JSX.Element | null {
+  const queryClient = useContext(QueryClientContext) ?? appQueryClient
   const [stack, setStack] = useState<string[]>([...initialStack])
   const currentId = stack[stack.length - 1]
   const currentIdRef = useRef<string | undefined>(currentId)
   currentIdRef.current = currentId
-  const livePage = pages.find((candidate) => candidate.id === currentId) ?? null
+  const liveSummary = pages.find((candidate) => candidate.id === currentId) ?? null
+
+  const pageQuery = useQuery(
+    {
+      ...pageDocumentQueryOptions(currentId ?? '', queryClient),
+      enabled: Boolean(currentId)
+    },
+    queryClient
+  )
 
   const [saveState, setSaveState] = useState<StatusSaveState>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [formatError, setFormatError] = useState<string | null>(null)
   const [maximizeError, setMaximizeError] = useState<string | null>(null)
-  const [adoptedSnapshot, setAdoptedSnapshot] = useState<Page | null>(null)
+  const [adoptedSnapshot, setAdoptedSnapshot] = useState<PageDocument | null>(null)
   const flushRef = useRef<(() => Promise<boolean | 'cancelled'>) | null>(null)
   const settlementRef = useRef<(() => SurfaceSettlementSnapshot | null) | null>(null)
   const isDirtyRef = useRef(false)
-  const lastSnapshotRef = useRef<Page | null>(null)
+  const lastSnapshotRef = useRef<PageDocument | null>(null)
   const opBusyRef = useRef(false)
   const opGenRef = useRef(0)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
+
+  const livePage = pageQuery.data?.id === currentId ? pageQuery.data : null
 
   if (adoptedSnapshot !== null && adoptedSnapshot.id === currentId) {
     const prev = lastSnapshotRef.current
@@ -125,8 +159,41 @@ export function QuickEditDialog({
       lastSnapshotRef.current = livePage
     }
   }
-  // Keep the last snapshot mounted while dirty or if filtered search hides it from `pages`.
+  // Keep the last snapshot mounted while dirty or if a refetch is in flight.
   const currentPage = lastSnapshotRef.current?.id === currentId ? lastSnapshotRef.current : livePage
+
+  // Guard dirty QuickEdit drafts against external/sidebar version bumps without
+  // overwriting unsaved local edits.
+  useEffect(() => {
+    if (!currentId || !currentPage) return
+    const externalVersion = Math.max(
+      liveSummary?.version ?? currentPage.version,
+      livePage?.version ?? currentPage.version
+    )
+    if (externalVersion > currentPage.version) {
+      if (isDirtyRef.current) {
+        const existing = getConflictRecord(currentPage.id, 'quick-edit')
+        if (!existing || existing.serverVersion !== externalVersion) {
+          recordConflict({
+            pageId: currentPage.id,
+            editorId: 'quick-edit',
+            actionKind: 'content',
+            offeredVersion: currentPage.version,
+            serverVersion: externalVersion,
+            localContent: null,
+            pageType: currentPage.pageType,
+            localRevision: 0,
+            message: 'This page was changed elsewhere, so your changes were not saved.'
+          })
+        }
+      } else if (liveSummary && liveSummary.version > currentPage.version) {
+        void queryClient.invalidateQueries({
+          queryKey: pageQueryKeys.document(currentId),
+          exact: true
+        })
+      }
+    }
+  }, [currentId, currentPage, liveSummary, livePage, queryClient])
 
   // Invalidate in-flight guarded operations on page change or unmount.
   useEffect(() => {
@@ -138,8 +205,31 @@ export function QuickEditDialog({
   }, [currentId])
 
   useEffect(() => {
-    if (!currentPage) onClose()
-  }, [currentPage, onClose])
+    if (!currentId) {
+      onClose()
+      return
+    }
+    const err = pageQuery.error
+    if (err instanceof ApiError && err.status === 404) {
+      const snap = lastSnapshotRef.current
+      if (snap && snap.id === currentId && isDirtyRef.current) {
+        recordConflict({
+          pageId: currentId,
+          editorId: 'quick-edit',
+          actionKind: 'content',
+          offeredVersion: snap.version,
+          serverVersion: null,
+          localContent: null,
+          pageType: snap.pageType,
+          localRevision: 0,
+          serverMissing: true,
+          message: 'This page was deleted elsewhere. Your unsaved edits are still here.'
+        })
+      } else {
+        onClose()
+      }
+    }
+  }, [currentId, pageQuery.error, onClose])
 
   const flush = useCallback(async (): Promise<boolean> => {
     if (!flushRef.current) return true
@@ -273,14 +363,14 @@ export function QuickEditDialog({
     []
   )
 
-  const adoptConfirmed = useCallback((confirmed: Page): void => {
+  const adoptConfirmed = useCallback((confirmed: PageDocument): void => {
     if (confirmed.id !== currentIdRef.current) return
     lastSnapshotRef.current = confirmed
     setAdoptedSnapshot(confirmed)
   }, [])
 
   const handleSaveContent = useCallback(
-    async (id: string, content: string, expectedVersion: number): Promise<Page> => {
+    async (id: string, content: string, expectedVersion: number): Promise<PageDocument> => {
       const confirmed = await onSaveContent(id, content, expectedVersion)
       adoptConfirmed(confirmed)
       return confirmed
@@ -289,7 +379,7 @@ export function QuickEditDialog({
   )
 
   const handlePageReplaced = useCallback(
-    (page: Page, source?: 'main' | 'quick-edit'): void => {
+    (page: PageDocument, source?: 'main' | 'quick-edit'): void => {
       adoptConfirmed(page)
       onPageReplaced(page, source)
     },
@@ -297,7 +387,7 @@ export function QuickEditDialog({
   )
 
   const handleRenamePage = useCallback(
-    async (id: string, title: string, expectedVersion?: number): Promise<Page | null> => {
+    async (id: string, title: string, expectedVersion?: number): Promise<PageDocument | null> => {
       const confirmed = await onRenamePage(id, title, expectedVersion)
       if (confirmed) adoptConfirmed(confirmed)
       return confirmed
@@ -311,7 +401,7 @@ export function QuickEditDialog({
       icon: NoteIcon | null,
       color: NoteColor | null,
       expectedVersion?: number
-    ): Promise<Page | null> => {
+    ): Promise<PageDocument | null> => {
       const confirmed = await onSaveIdentity(id, icon, color, expectedVersion)
       if (confirmed) adoptConfirmed(confirmed)
       return confirmed
@@ -319,7 +409,9 @@ export function QuickEditDialog({
     [onSaveIdentity, adoptConfirmed]
   )
 
-  if (!currentPage) return null
+  if (!currentId) return null
+
+  const headerTitle = currentPage?.title || liveSummary?.title || UI_TEXT.untitledPage
 
   const saveLabel =
     saveState === 'saving'
@@ -353,7 +445,7 @@ export function QuickEditDialog({
             </Button>
           ) : null}
           <Text size="sm" fw={600} truncate>
-            {currentPage.title || UI_TEXT.untitledPage}
+            {headerTitle}
           </Text>
           <Text size="xs" c="dimmed" data-testid="quick-edit-save-state">
             {saveLabel}
@@ -388,28 +480,48 @@ export function QuickEditDialog({
           {formatError}
         </Alert>
       ) : null}
-      <PageWorkspace
-        key={currentPage.id}
-        editorId="quick-edit"
-        page={currentPage}
-        linkablePages={linkablePages}
-        onOpenPageLink={openLinked}
-        onQuickEditPage={openLinked}
-        onSaveContent={handleSaveContent}
-        onPageReplaced={handlePageReplaced}
-        onRenamePage={handleRenamePage}
-        onSaveIdentity={handleSaveIdentity}
-        onDuplicateCreated={onDuplicateCreated}
-        onDuplicate={handleDuplicate}
-        onDelete={handleDelete}
-        onBack={goBack}
-        onFlushRef={handleFlushRef}
-        onSettlementRef={handleSettlementRef}
-        onSaveStateChange={handleSaveStateChange}
-        onEditorStatusChange={handleEditorStatusChange}
-        onHistoryRestored={refreshPages}
-        onCreatePage={onCreatePage}
-      />
+      {currentPage ? (
+        <PageWorkspace
+          key={currentPage.id}
+          editorId="quick-edit"
+          page={currentPage}
+          linkablePages={linkablePages}
+          onOpenPageLink={openLinked}
+          onQuickEditPage={openLinked}
+          onSaveContent={handleSaveContent}
+          onPageReplaced={handlePageReplaced}
+          onRenamePage={handleRenamePage}
+          onSaveIdentity={handleSaveIdentity}
+          onDuplicateCreated={onDuplicateCreated}
+          onDuplicate={handleDuplicate}
+          onDelete={handleDelete}
+          onBack={goBack}
+          onFlushRef={handleFlushRef}
+          onSettlementRef={handleSettlementRef}
+          onSaveStateChange={handleSaveStateChange}
+          onEditorStatusChange={handleEditorStatusChange}
+          onHistoryRestored={refreshPages}
+          onCreatePage={onCreatePage}
+        />
+      ) : pageQuery.error ? (
+        <Alert color="red" variant="light" data-testid="quick-edit-load-error">
+          <Stack gap="xs">
+            <Text size="sm">
+              {pageQuery.error instanceof Error ? pageQuery.error.message : UI_TEXT.errorTitle}
+            </Text>
+            <Button size="xs" variant="light" onClick={() => void pageQuery.refetch()}>
+              Retry
+            </Button>
+          </Stack>
+        </Alert>
+      ) : (
+        <Stack align="center" justify="center" py="xl" data-testid="quick-edit-loading">
+          <Loader size="sm" />
+          <Text size="sm" c="dimmed">
+            {UI_TEXT.loadingPages}
+          </Text>
+        </Stack>
+      )}
     </Modal>
   )
 }

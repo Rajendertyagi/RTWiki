@@ -93,6 +93,14 @@ export interface EmitContextLike {
   raw: (value: string) => void
 }
 
+/** Outcome of looking up an include target when using async document queries. */
+export type MarkdownIncludeLookupResult =
+  | { status: 'ready'; content: string }
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'unsupported'; title: string }
+  | { status: 'missing' }
+
 /** Dependencies for {@link createIncludeHandler}. */
 export interface IncludeHandlerDeps {
   /**
@@ -101,6 +109,17 @@ export interface IncludeHandlerDeps {
    * The title resolver distinguishes the last case from the first two.
    */
   resolvePageContent: (id: string) => string | undefined
+  /**
+   * Optional richer lookup distinguishing loading, transport/server error,
+   * unsupported page type, missing/deleted, and ready Markdown source.
+   */
+  resolveInclude?: (id: string) => MarkdownIncludeLookupResult
+  /**
+   * Optional observer called whenever a valid target UUID passes depth/cycle
+   * checks, allowing the host to fetch referenced documents via TanStack Query
+   * without introducing a second Markdown parser.
+   */
+  onTargetReferenced?: (id: string) => void
   /** The target page's current title, or `undefined` for an unknown id. */
   resolvePageTitle: (id: string) => string | undefined
   /** Page ids already on the include chain, host first. */
@@ -334,7 +353,15 @@ export function sliceMarkdownSection(source: string, slug: string): string | nul
 export function createIncludeHandler(
   deps: IncludeHandlerDeps
 ): (this: EmitContextLike, directive: Directive) => boolean | undefined {
-  const { resolvePageContent, resolvePageTitle, ancestors, depth, renderTarget } = deps
+  const {
+    resolvePageContent,
+    resolveInclude,
+    onTargetReferenced,
+    resolvePageTitle,
+    ancestors,
+    depth,
+    renderTarget
+  } = deps
 
   return function includeHandler(this: EmitContextLike, directive: Directive): boolean | undefined {
     if (directive.type !== 'containerDirective') return false
@@ -364,29 +391,71 @@ export function createIncludeHandler(
       return undefined
     }
 
-    const source = resolvePageContent(id)
-    if (source === undefined) {
-      const title = resolvePageTitle(id)
-      if (title !== undefined) {
-        // The target exists but is not a Markdown page: it cannot be
-        // embedded, so the placeholder links to it by title instead. The
-        // href is built from the validated UUID; the title is encoded
-        // text, never markup.
+    onTargetReferenced?.(id)
+
+    let source: string | undefined
+    if (resolveInclude) {
+      const lookup = resolveInclude(id)
+      if (lookup.status === 'loading') {
+        this.tag('<div class="rtwiki-include rtwiki-include--loading">')
+        this.raw(this.encode(UI_TEXT.includeLoading))
+        this.raw(' ')
+        this.raw(this.encode(`[[${id}]]`))
+        this.tag('</div>')
+        return undefined
+      }
+      if (lookup.status === 'error') {
+        this.tag('<div class="rtwiki-include rtwiki-include--error">')
+        this.raw(this.encode(UI_TEXT.includeError))
+        this.raw(' ')
+        this.raw(this.encode(`[[${id}]]`))
+        this.tag('</div>')
+        return undefined
+      }
+      if (lookup.status === 'unsupported') {
         this.tag('<div class="rtwiki-include rtwiki-include--unsupported">')
         this.raw(this.encode(UI_TEXT.includeUnsupported))
         this.raw(' ')
         this.tag(`<a href="${buildInternalLinkHref(id)}">`)
-        this.raw(this.encode(title))
+        this.raw(this.encode(lookup.title))
         this.tag('</a>')
         this.tag('</div>')
         return undefined
       }
-      this.tag('<div class="rtwiki-include rtwiki-include--missing">')
-      this.raw(this.encode(UI_TEXT.includeMissing))
-      this.raw(' ')
-      this.raw(this.encode(`[[${id}]]`))
-      this.tag('</div>')
-      return undefined
+      if (lookup.status === 'missing') {
+        this.tag('<div class="rtwiki-include rtwiki-include--missing">')
+        this.raw(this.encode(UI_TEXT.includeMissing))
+        this.raw(' ')
+        this.raw(this.encode(`[[${id}]]`))
+        this.tag('</div>')
+        return undefined
+      }
+      source = lookup.content
+    } else {
+      source = resolvePageContent(id)
+      if (source === undefined) {
+        const title = resolvePageTitle(id)
+        if (title !== undefined) {
+          // The target exists but is not a Markdown page: it cannot be
+          // embedded, so the placeholder links to it by title instead. The
+          // href is built from the validated UUID; the title is encoded
+          // text, never markup.
+          this.tag('<div class="rtwiki-include rtwiki-include--unsupported">')
+          this.raw(this.encode(UI_TEXT.includeUnsupported))
+          this.raw(' ')
+          this.tag(`<a href="${buildInternalLinkHref(id)}">`)
+          this.raw(this.encode(title))
+          this.tag('</a>')
+          this.tag('</div>')
+          return undefined
+        }
+        this.tag('<div class="rtwiki-include rtwiki-include--missing">')
+        this.raw(this.encode(UI_TEXT.includeMissing))
+        this.raw(' ')
+        this.raw(this.encode(`[[${id}]]`))
+        this.tag('</div>')
+        return undefined
+      }
     }
 
     // Heading-scoped include: a fragment embeds only the section starting

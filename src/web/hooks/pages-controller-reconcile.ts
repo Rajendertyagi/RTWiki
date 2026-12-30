@@ -1,0 +1,247 @@
+import type {
+  BatchMovePageInput,
+  PageDocument,
+  PageSummary,
+  PageType
+} from '@rtwiki/shared/contracts/pages'
+import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
+import { pageDocumentToSummary } from '@rtwiki/shared/schemas/pages'
+import type { MoveReconciliation } from '../services/pages-api.js'
+import { getConflictRecord, recordConflict } from '../services/pages-conflict.js'
+
+export type MutationStatus = 'idle' | 'saving' | 'saved' | 'error'
+
+export interface PagesController {
+  pages: PageSummary[]
+  selectedPageId: string | null
+  selectedPage: PageDocument | null
+  selectedPageLoading: boolean
+  selectedPageError: string | null
+  loading: boolean
+  error: string | null
+  searchQuery: string
+  setSearchQuery: (query: string) => void
+  /** Local, client-only sidebar tree filter (never triggers server search). */
+  sidebarFilter: string
+  setSidebarFilter: (value: string) => void
+  selectPage: (id: string | null) => void
+  createPage: (
+    title: string,
+    pageType: PageType,
+    content?: string,
+    templateId?: string
+  ) => Promise<PageDocument | null>
+  moveTo: (id: string, newParentId: string | null) => Promise<boolean>
+  moveRelative: (id: string, delta: number) => Promise<boolean>
+  moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
+  movePagesBatch: (moves: BatchMovePageInput[]) => Promise<boolean>
+  createChild: (parentId: string, pageType?: PageType) => Promise<void>
+  /** Creates a sibling of `pageId` of the given type, placed directly after it. */
+  createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>
+  savePageContent: (
+    id: string,
+    content: string,
+    expectedVersion?: number,
+    source?: 'main' | 'quick-edit'
+  ) => Promise<PageDocument>
+  savePageIdentity: (
+    id: string,
+    icon: NoteIcon | null,
+    color: NoteColor | null,
+    expectedVersion?: number,
+    source?: 'main' | 'quick-edit'
+  ) => Promise<PageDocument | null>
+  savePageFlags: (
+    id: string,
+    flags: { isTemplate?: boolean; isSnippet?: boolean },
+    expectedVersion?: number
+  ) => Promise<boolean>
+  applyServerPage: (page: PageDocument, source?: 'main' | 'quick-edit') => void
+  insertPages: (pages: Array<PageSummary | PageDocument>) => void
+  renamePage: (
+    id: string,
+    title: string,
+    expectedVersion?: number,
+    source?: 'main' | 'quick-edit'
+  ) => Promise<PageDocument | null>
+  duplicatePage: (id: string) => Promise<PageDocument | null>
+  deletePage: (id: string) => Promise<boolean>
+  deletePages: (ids: string[]) => Promise<string[] | null>
+  mutationStatus: MutationStatus
+  mutationError: string | null
+  refreshPages: () => void
+}
+
+export interface PagesControllerOptions {
+  /** Flush gate run before controller-initiated selection changes. */
+  flushBeforeNavigate?: () => Promise<boolean>
+  /** Returns true when the currently mounted main editor holds unsaved edits. */
+  isSelectedPageDirty?: () => boolean
+}
+
+export function toSummaryPreservingBacklinks(
+  doc: PageDocument,
+  existing?: PageSummary
+): PageSummary {
+  const summary = pageDocumentToSummary(doc)
+  if (existing?.backlinkCount !== undefined) {
+    return { ...summary, backlinkCount: existing.backlinkCount }
+  }
+  return summary
+}
+
+/**
+ * Pure optimistic arrangement for a positional move: mirrors the server's
+ * final-index-after-removal semantics so the UI does not wait for the
+ * round trip. The authoritative reconciliation replaces this afterwards.
+ */
+export function arrangeOptimisticMove<T extends PageSummary>(
+  pages: T[],
+  id: string,
+  newParentId: string | null,
+  newPosition: number
+): T[] {
+  const moved = pages.find((p) => p.id === id)
+  if (!moved) return pages
+  const originParentId = moved.parentId ?? null
+  const others = pages.filter((p) => p.id !== id)
+
+  // Destination siblings (excluding the moved page), insert at the clamped slot.
+  const destination = others
+    .filter((p) => (p.parentId ?? null) === newParentId)
+    .sort((a, b) => a.position - b.position)
+  const clamped = Math.max(0, Math.min(newPosition, destination.length))
+  const destinationPositions = new Map<string, number>()
+  destination.forEach((page, index) => {
+    destinationPositions.set(page.id, index)
+  })
+
+  // Remaining origin siblings compact back to contiguous positions.
+  const originPositions = new Map<string, number>()
+  if (newParentId !== originParentId) {
+    const remainingOrigin = others
+      .filter((p) => (p.parentId ?? null) === originParentId && !destinationPositions.has(p.id))
+      .sort((a, b) => a.position - b.position)
+    remainingOrigin.forEach((page, index) => {
+      originPositions.set(page.id, index)
+    })
+  }
+
+  return pages.map((page) => {
+    if (page.id === id) {
+      return { ...moved, parentId: newParentId, position: clamped }
+    }
+    const destinationPosition = destinationPositions.get(page.id)
+    if (destinationPosition !== undefined) return { ...page, position: destinationPosition }
+    const originPosition = originPositions.get(page.id)
+    if (originPosition !== undefined) return { ...page, position: originPosition }
+    return page
+  })
+}
+
+export function applyMoveToSummaryList(
+  prev: PageSummary[],
+  result: MoveReconciliation
+): PageSummary[] {
+  const positions = new Map<string, number>()
+  for (const s of result.originSiblings) positions.set(s.id, s.position)
+  for (const s of result.destinationSiblings) positions.set(s.id, s.position)
+  return prev.map((page) => {
+    if (page.id === result.page.id) {
+      return result.page.version >= page.version
+        ? toSummaryPreservingBacklinks(result.page, page)
+        : page
+    }
+    const position = positions.get(page.id)
+    return position === undefined ? page : { ...page, position }
+  })
+}
+
+export function updateSummaryListFromDocument(
+  prev: PageSummary[],
+  doc: PageDocument
+): PageSummary[] {
+  return prev.map((p) =>
+    p.id === doc.id && doc.version >= p.version ? toSummaryPreservingBacklinks(doc, p) : p
+  )
+}
+
+export function mergeInsertedPageSummaries(
+  current: PageSummary[],
+  incoming: Array<PageSummary | PageDocument>,
+  onDocument: (doc: PageDocument) => void
+): PageSummary[] {
+  const summaries: PageSummary[] = incoming.map((item) => {
+    if ('content' in item) {
+      onDocument(item)
+      return pageDocumentToSummary(item)
+    }
+    return item
+  })
+  const incomingIds = new Set(summaries.map((p) => p.id))
+  return [...summaries, ...current.filter((p) => !incomingIds.has(p.id))]
+}
+
+export function recordMainEditorVersionConflict(
+  pageId: string,
+  offeredVersion: number,
+  serverVersion: number,
+  pageType: PageDocument['pageType']
+): void {
+  const existing = getConflictRecord(pageId, 'main')
+  if (!existing || existing.serverVersion !== serverVersion) {
+    recordConflict({
+      pageId,
+      editorId: 'main',
+      actionKind: 'content',
+      offeredVersion,
+      serverVersion,
+      localContent: null,
+      pageType,
+      localRevision: 0,
+      message: 'This page was changed elsewhere, so your changes were not saved.'
+    })
+  }
+}
+
+export function recordMainEditorMissingConflict(
+  pageId: string,
+  offeredVersion: number,
+  pageType: PageDocument['pageType']
+): void {
+  recordConflict({
+    pageId,
+    editorId: 'main',
+    actionKind: 'content',
+    offeredVersion,
+    serverVersion: null,
+    localContent: null,
+    pageType,
+    localRevision: 0,
+    serverMissing: true,
+    message: 'This page was deleted elsewhere. Your unsaved edits are still here.'
+  })
+}
+
+export function reconcileSelectedDocument(
+  prev: PageDocument | null,
+  incoming: PageDocument,
+  options: {
+    allowHydrateFromNull: boolean
+    isDirty: boolean
+    bypassDirtyProtection?: boolean
+    recordVersionConflict?: boolean
+  }
+): PageDocument | null {
+  if (!prev || prev.id !== incoming.id) {
+    return options.allowHydrateFromNull ? incoming : prev
+  }
+  if (incoming.version < prev.version) return prev
+  if (incoming.version > prev.version && !options.bypassDirtyProtection && options.isDirty) {
+    if (options.recordVersionConflict) {
+      recordMainEditorVersionConflict(incoming.id, prev.version, incoming.version, prev.pageType)
+    }
+    return prev
+  }
+  return incoming
+}

@@ -33,6 +33,7 @@ function page(id: string, title: string, parentId: string | null, position = 0):
     id,
     title,
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId,
     position,

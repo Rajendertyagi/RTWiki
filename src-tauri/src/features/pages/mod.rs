@@ -23,8 +23,9 @@ pub use models::{
   BacklinkRef, BatchCreatePagesInput, BatchDeletePagesInput, BatchMovePageInput,
   BatchMovePagesInput, BatchRestorePagesInput, ChildSnapshot, ConvertPageInput, CreatePageInput,
   ListPagesOptions, MovePageResult, NoteColor, NoteIcon, OperationKind, OperationRecord,
-  OperationStatus, Page, PageError, PageListResult, PageMoveInput, PageType, PruneResult,
-  RecoveryActor, RevisionCaptureKind, RevisionSnapshot, SiblingRef, UpdatePageInput,
+  OperationStatus, Page, PageDocument, PageError, PageListResult, PageMoveInput, PageSummary,
+  PageType, PruneResult, RecoveryActor, RevisionCaptureKind, RevisionSnapshot, SiblingRef,
+  UpdatePageInput,
 };
 pub use preview::{
   extract_page_plain_text, extract_page_preview_text, extract_page_preview_text_for_type_str,
@@ -40,8 +41,9 @@ pub use service::{
   create_page_core, create_pages_batch, duplicate_page, edit_diagram_source, get_page,
   get_page_or_throw, is_visual_page_type, latest_pre_delete_revision_id, list_backlinks,
   list_outgoing_links, list_page_revisions, list_pages, list_recovery_operations,
-  list_trashed_pages, log_operation_core, move_page, move_pages, page_exists_including_trashed,
-  permanently_delete_page, prune_recovery_data, reindex_pages_referencing_attachment, restore_page,
-  restore_pages, search_content_for_page_core, soft_delete_page, soft_delete_pages, BacklinkEntry,
-  ConversionInfo, ConvertPageResult, RestorePageInput, CONVERSION_LOSSY_WARNING,
+  list_trashed_pages, list_tree_pages, log_operation_core, move_page, move_pages,
+  page_exists_including_trashed, permanently_delete_page, prune_recovery_data,
+  reindex_pages_referencing_attachment, restore_page, restore_pages, search_content_for_page_core,
+  soft_delete_page, soft_delete_pages, BacklinkEntry, ConversionInfo, ConvertPageResult,
+  RestorePageInput, CONVERSION_LOSSY_WARNING,
 };

@@ -29,6 +29,7 @@ pub fn pages_router() -> Router<Arc<AppState>> {
       "/batch-restore",
       post(batch_restore).fallback(method_not_found),
     )
+    .route("/tree", get(list_tree).fallback(method_not_found))
     .route("/trash", get(list_trash).fallback(method_not_found))
     .route(
       "/{id}",

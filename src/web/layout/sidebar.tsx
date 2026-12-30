@@ -13,7 +13,7 @@ import {
 } from '@mantine/core'
 import { useFileDialog } from '@mantine/hooks'
 import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
-import type { BatchMovePageInput, Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import { IMPORT_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/import/policy'
 import {
   IconAlertCircle,
@@ -32,7 +32,7 @@ import type { TreeDensity, TreeSort } from '../features/workspace/layout-prefere
 import classes from './sidebar.module.css'
 
 interface SidebarProps {
-  pages: Page[]
+  pages: PageSummary[]
   loading: boolean
   error: string | null
   /** Local, client-only tree filter. Never sent to the server as `q`. */
@@ -42,12 +42,12 @@ interface SidebarProps {
   onSelect: (id: string | null) => void
   searchInputRef?: React.RefObject<HTMLInputElement | null>
   /** Hierarchy mutation hooks supplied by the page controller owner. */
-  onRename: (id: string, title: string) => Promise<boolean>
+  onRename: (id: string, title: string, expectedVersion?: number) => Promise<boolean>
   onDuplicate: (id: string) => void
   /** Toggles template marking from the tree context menu. */
-  onToggleTemplate?: (id: string, next: boolean) => void
+  onToggleTemplate?: (id: string, next: boolean, expectedVersion?: number) => void
   /** Toggles snippet marking from the tree context menu. */
-  onToggleSnippet?: (id: string, next: boolean) => void
+  onToggleSnippet?: (id: string, next: boolean, expectedVersion?: number) => void
   onDelete: (id: string) => void
   /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
   onDeleteMany?: (ids: string[]) => void

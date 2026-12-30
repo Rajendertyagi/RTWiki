@@ -14,7 +14,7 @@ import {
   Title,
   Tooltip
 } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   IconArrowBackUp,
   IconCode,
@@ -80,7 +80,7 @@ interface TrashedAttachment {
 type TrashTab = 'pages' | 'attachments'
 
 export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
-  const [trashedPages, setTrashedPages] = useState<Page[]>([])
+  const [trashedPages, setTrashedPages] = useState<PageSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
@@ -257,7 +257,7 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     }
   }
 
-  const renderTypeIcon = (type: Page['pageType']): JSX.Element => {
+  const renderTypeIcon = (type: PageSummary['pageType']): JSX.Element => {
     const Icon = TRASH_TYPE_ICONS[PAGE_TYPE_REGISTRY[type].iconKey]
     return <Icon size={16} />
   }

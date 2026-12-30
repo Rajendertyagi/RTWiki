@@ -11,7 +11,8 @@
 use rtwiki_lib::features::pages::models::{
   BatchCreatePagesInput, BatchDeletePagesInput, BatchMovePageInput, BatchMovePagesInput,
   BatchRestorePagesInput, ConvertPageInput, CreatePageInput, MovePageResult, NoteColor, NoteIcon,
-  Page, PageListResult, PageMoveInput, PageType, SiblingRef, UpdatePageInput, MAX_SAFE_JS_INT,
+  PageDocument, PageListResult, PageMoveInput, PageSummary, PageType, SiblingRef, UpdatePageInput,
+  MAX_SAFE_JS_INT,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -33,9 +34,10 @@ const EXPORTED_TYPES: &[&str] = &[
   "MovePageResult",
   "NoteColor",
   "NoteIcon",
-  "Page",
+  "PageDocument",
   "PageListResult",
   "PageMoveInput",
+  "PageSummary",
   "PageType",
   "SiblingRef",
   "UpdatePageInput",
@@ -65,10 +67,11 @@ fn build_pages_wire_parity_fixture() -> String {
   let template_id = "33333333-3333-4333-8333-333333333333".to_string();
   let ts = "2026-12-30T10:00:00.000Z".to_string();
 
-  let page_minimal = Page {
+  let page_minimal = PageDocument {
     id: page_id.clone(),
     title: "Architecture Notes".to_string(),
     content: "# Hello".to_string(),
+    preview: "Hello".to_string(),
     page_type: PageType::Markdown,
     parent_id: None,
     position: 0,
@@ -84,7 +87,7 @@ fn build_pages_wire_parity_fixture() -> String {
     backlink_count: None,
   };
 
-  let page_full = Page {
+  let page_full = PageDocument {
     parent_id: Some(parent_id.clone()),
     icon: Some(NoteIcon::Book),
     color: Some(NoteColor::Blue),
@@ -93,25 +96,29 @@ fn build_pages_wire_parity_fixture() -> String {
     ..page_minimal.clone()
   };
 
-  let page_max_safe = Page {
+  let page_max_safe = PageDocument {
     position: MAX_SAFE_JS_INT,
     version: MAX_SAFE_JS_INT,
     backlink_count: Some(MAX_SAFE_JS_INT),
     ..page_minimal.clone()
   };
 
-  let page_unsafe_version_above = Page {
+  let page_unsafe_version_above = PageDocument {
     version: MAX_SAFE_JS_INT + 1,
     ..page_minimal.clone()
   };
 
-  let page_unsafe_version_zero = Page {
+  let page_unsafe_version_zero = PageDocument {
     version: 0,
     ..page_minimal.clone()
   };
 
+  let page_summary_minimal = page_minimal.to_summary();
+  let page_summary_full = page_full.to_summary();
+  let page_summary_max_safe = page_max_safe.to_summary();
+
   let page_list_result = PageListResult {
-    pages: vec![page_minimal.clone(), page_full.clone()],
+    pages: vec![page_summary_minimal.clone(), page_summary_full.clone()],
     total: MAX_SAFE_JS_INT,
   };
 
@@ -204,6 +211,9 @@ fn build_pages_wire_parity_fixture() -> String {
     "pageMaxSafe": page_max_safe,
     "pageUnsafeVersionAbove": page_unsafe_version_above,
     "pageUnsafeVersionZero": page_unsafe_version_zero,
+    "pageSummaryMinimal": page_summary_minimal,
+    "pageSummaryFull": page_summary_full,
+    "pageSummaryMaxSafe": page_summary_max_safe,
     "pageListResult": page_list_result,
     "movePageResult": move_page_result,
     "createPageMinimal": create_page_minimal,
@@ -237,7 +247,8 @@ fn export_all_to(out_dir: &Path) {
   PageType::export_all(&cfg).expect("export PageType");
   NoteIcon::export_all(&cfg).expect("export NoteIcon");
   NoteColor::export_all(&cfg).expect("export NoteColor");
-  Page::export_all(&cfg).expect("export Page");
+  PageDocument::export_all(&cfg).expect("export PageDocument");
+  PageSummary::export_all(&cfg).expect("export PageSummary");
   SiblingRef::export_all(&cfg).expect("export SiblingRef");
   MovePageResult::export_all(&cfg).expect("export MovePageResult");
   PageListResult::export_all(&cfg).expect("export PageListResult");
@@ -377,20 +388,50 @@ fn exported_ts_preserves_serde_and_esm_invariants() {
     );
   }
 
-  let page_ts = committed.get("Page.ts").expect("Page.ts");
+  let page_doc_ts = committed.get("PageDocument.ts").expect("PageDocument.ts");
   assert!(
-    !page_ts.contains("structureVersion"),
-    "Page.ts must not export #[serde(skip)] field structureVersion"
+    !page_doc_ts.contains("structureVersion"),
+    "PageDocument.ts must not export #[serde(skip)] field structureVersion"
   );
   assert!(
-    page_ts.contains("backlinkCount?: number"),
-    "Page.ts must emit optional backlinkCount?: number, got:\n{page_ts}"
+    page_doc_ts.contains("content: string") && page_doc_ts.contains("preview: string"),
+    "PageDocument.ts must emit content: string and preview: string, got:\n{page_doc_ts}"
   );
   assert!(
-    page_ts.contains("./PageType.js")
-      && page_ts.contains("./NoteIcon.js")
-      && page_ts.contains("./NoteColor.js"),
-    "Page.ts must use ESM .js relative imports, got:\n{page_ts}"
+    page_doc_ts.contains("backlinkCount?: number"),
+    "PageDocument.ts must emit optional backlinkCount?: number, got:\n{page_doc_ts}"
+  );
+  assert!(
+    page_doc_ts.contains("./PageType.js")
+      && page_doc_ts.contains("./NoteIcon.js")
+      && page_doc_ts.contains("./NoteColor.js"),
+    "PageDocument.ts must use ESM .js relative imports, got:\n{page_doc_ts}"
+  );
+
+  let page_summary_ts = committed.get("PageSummary.ts").expect("PageSummary.ts");
+  assert!(
+    !page_summary_ts.contains("structureVersion"),
+    "PageSummary.ts must not export #[serde(skip)] field structureVersion"
+  );
+  assert!(
+    !page_summary_ts.contains("content:"),
+    "PageSummary.ts must strictly omit content, got:\n{page_summary_ts}"
+  );
+  assert!(
+    page_summary_ts.contains("preview: string"),
+    "PageSummary.ts must emit preview: string, got:\n{page_summary_ts}"
+  );
+  assert!(
+    page_summary_ts.contains("backlinkCount?: number"),
+    "PageSummary.ts must emit optional backlinkCount?: number, got:\n{page_summary_ts}"
+  );
+
+  let list_ts = committed
+    .get("PageListResult.ts")
+    .expect("PageListResult.ts");
+  assert!(
+    list_ts.contains("Array<PageSummary>"),
+    "PageListResult.ts must reference Array<PageSummary>, got:\n{list_ts}"
   );
 
   let update_ts = committed

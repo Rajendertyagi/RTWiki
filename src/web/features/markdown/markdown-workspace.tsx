@@ -66,6 +66,7 @@ import { renderMermaidSvg } from '../rich-editor/blocks/mermaid-render.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import { listTextSnippets } from '../snippets/snippet-sources.js'
+import { useSnippetDocuments } from '../snippets/use-snippet-documents.js'
 import { createCapabilityNotifier, type EditorCapabilities } from '../workspace/capabilities.js'
 import {
   createMarkdownCapabilities,
@@ -93,7 +94,7 @@ import {
 } from './markdown-mermaid.js'
 import { attachMermaidDiagrams } from './markdown-mermaid-hydrate.js'
 import { extractMarkdownOutline, MARKDOWN_HEADING_SELECTOR } from './markdown-outline.js'
-import { createMarkdownOptions, renderMarkdownWithBuiltOptions } from './markdown-render.js'
+import { renderMarkdownWithBuiltOptions } from './markdown-render.js'
 import { snippetCompletionFactory } from './markdown-snippet-completion.js'
 import {
   anchorageRatio,
@@ -104,6 +105,7 @@ import {
 } from './markdown-sync-scroll.js'
 import { wikiLinkCompletionFactory } from './markdown-wiki-link-completion.js'
 import classes from './markdown-workspace.module.css'
+import { useMarkdownIncludeDocuments } from './use-markdown-include-documents.js'
 import './markdown-content.css'
 /**
  * The `:::columns` stylesheet, imported for its side effect.
@@ -439,6 +441,12 @@ export default function MarkdownPageWorkspace({
     linkablePagesRef.current = linkablePages
   }, [linkablePages])
 
+  const snippetPages = useSnippetDocuments(linkablePages, 'markdown')
+  const snippetPagesRef = useRef(snippetPages)
+  useEffect(() => {
+    snippetPagesRef.current = snippetPages
+  }, [snippetPages])
+
   /*
    * Fence-language and note-link completion for the Markdown source editor.
    *
@@ -475,7 +483,7 @@ export default function MarkdownPageWorkspace({
       }),
       markdownLanguage.data.of({
         autocomplete: snippetCompletionFactory(() =>
-          listTextSnippets(linkablePagesRef.current, 'markdown')
+          listTextSnippets(snippetPagesRef.current, 'markdown')
         )
       }),
       markdownImagePasteExtension,
@@ -642,36 +650,22 @@ export default function MarkdownPageWorkspace({
    * (the workspace is keyed by page id), so including it in the memo deps
    * costs nothing.
    */
-  const resolvePageTitle = useCallback(
-    (id: string): string | undefined => {
-      const page = linkablePages.find((candidate) => candidate.id === id)
-      return page && !page.deletedAt ? page.title : undefined
-    },
-    [linkablePages]
-  )
-  const resolvePageContent = useCallback(
-    (id: string): string | undefined => {
-      const page = linkablePages.find((candidate) => candidate.id === id)
-      if (!page || page.deletedAt || page.pageType !== 'markdown') return undefined
-      if (page.content === undefined) return undefined
-      const parsed = parseMarkdownPageContent(page.content)
-      return parsed.ok ? parsed.value.markdown : undefined
-    },
-    [linkablePages]
-  )
-  const markdownOptions = useMemo(
-    () => createMarkdownOptions({ resolvePageTitle, resolvePageContent, hostPageId: pageId }),
-    [resolvePageTitle, resolvePageContent, pageId]
-  )
+  const { markdownOptions, resolvePageTitle, resetRenderTracking, syncReferencedIncludes } =
+    useMarkdownIncludeDocuments(linkablePages, pageId)
 
   // Defer preview HTML and outline derivation so typing in CodeMirror stays responsive;
   // autosave (`updateMarkdown` -> `notifyEdit`) always reads live `draft` synchronously.
   const deferredDraft = useDeferredValue(draft)
 
-  const html = useMemo(
-    () => renderMarkdownWithBuiltOptions(deferredDraft, markdownOptions),
-    [deferredDraft, markdownOptions]
-  )
+  const html = useMemo(() => {
+    resetRenderTracking()
+    return renderMarkdownWithBuiltOptions(deferredDraft, markdownOptions)
+  }, [deferredDraft, markdownOptions, resetRenderTracking])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `html` is the trigger — sync referenced include IDs collected during the latest render into state
+  useEffect(() => {
+    syncReferencedIncludes()
+  }, [html, syncReferencedIncludes])
 
   const outline = useMemo(() => extractMarkdownOutline(deferredDraft), [deferredDraft])
 

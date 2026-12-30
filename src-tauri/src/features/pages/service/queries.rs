@@ -85,6 +85,13 @@ pub async fn list_pages(
   .await
 }
 
+/// Complete living page tree snapshot in one `DbWorker` read transaction with
+/// deterministic `(parent_id, position, id)` ordering and snapshot-consistent
+/// `backlinkCount`. Strictly never selects `content`.
+pub async fn list_tree_pages(worker: &DbWorker) -> PageResult<PageListResult> {
+  repo::list_tree_pages(worker).await
+}
+
 /// All soft-deleted pages, newest-deleted first.
 pub async fn list_trashed_pages(worker: &DbWorker) -> PageResult<PageListResult> {
   repo::list_trashed_pages(worker).await

@@ -163,6 +163,23 @@ async fn seed_tier(db_path: &Path, spec: &TierSpec) {
             .execute(params![id, title, markdown])
             .expect("insert search");
         }
+        // Seed realistic page_links (~2 outgoing links per living page, plus links from trashed pages)
+        let mut ins_link = tx
+          .prepare("INSERT OR IGNORE INTO page_links (source_id, target_id) VALUES (?1, ?2)")
+          .expect("prep ins_link");
+        for i in 0..pages {
+          if i % 3 == 0 {
+            let src = format!("page-{i:05}");
+            let t1 = format!("page-{:05}", (i + 7) % pages);
+            let t2 = format!("page-{:05}", (i * 13 + 3) % pages);
+            if src != t1 {
+              ins_link.execute(params![src, t1]).expect("insert link 1");
+            }
+            if src != t2 {
+              ins_link.execute(params![src, t2]).expect("insert link 2");
+            }
+          }
+        }
       }
       {
         let mut ins_rev = tx
@@ -260,7 +277,7 @@ fn explain_hot_queries(conn: &Connection, tier_name: &str) {
   print_eqp(
     conn,
     "tree_list",
-    "SELECT id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version FROM pages WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?",
+    "SELECT id, title, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version FROM pages WHERE deleted_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?",
     &[&limit_5000, &offset_0],
   );
   // pages/repo/search.rs:87 (`list_pages_core`, count query, no search/flag filter)
@@ -288,7 +305,7 @@ fn explain_hot_queries(conn: &Connection, tier_name: &str) {
   print_eqp(
     conn,
     "content_search_like",
-    "SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version\n       FROM pages p INNER JOIN search_index si ON si.page_id = p.id\n       WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')\n       ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?",
+    "SELECT p.id, p.title, p.preview_text, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version\n       FROM pages p INNER JOIN search_index si ON si.page_id = p.id\n       WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\')\n       ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?",
     &[&like_term, &like_term, &limit_50, &offset_0],
   );
   // pages/repo/search.rs:63-64 (`list_pages_core`, search count query, no flag filter)
@@ -388,6 +405,146 @@ async fn wp3e_sqlite_verification() {
       })
       .await
       .expect("verify submit");
+    worker.close(Duration::from_secs(5)).await;
+  }
+}
+
+#[tokio::test]
+#[ignore = "WP-2-B3 backlink SQL benchmark for GET /api/pages/tree; run with -- --ignored --nocapture"]
+async fn wp2b3_tree_backlink_benchmark() {
+  use rtwiki_lib::features::pages::repo::count_backlinks_by_target_core;
+  use std::collections::HashMap;
+
+  const TREE_SUMMARY_SQL: &str =
+    "SELECT id, title, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version
+     FROM pages
+     WHERE deleted_at IS NULL
+     ORDER BY parent_id, position, id";
+
+  const STATIC_BACKLINKS_SQL: &str = "SELECT pl.target_id, COUNT(*) AS c
+     FROM page_links pl
+     INNER JOIN pages src ON src.id = pl.source_id
+     WHERE src.deleted_at IS NULL
+     GROUP BY pl.target_id";
+
+  const SINGLE_LEFT_JOIN_SQL: &str =
+    "WITH bl AS (
+       SELECT pl.target_id, COUNT(*) AS c
+       FROM page_links pl
+       INNER JOIN pages src ON src.id = pl.source_id
+       WHERE src.deleted_at IS NULL
+       GROUP BY pl.target_id
+     )
+     SELECT p.id, p.title, p.preview_text, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version, COALESCE(bl.c, 0) AS backlink_count
+     FROM pages p
+     LEFT JOIN bl ON bl.target_id = p.id
+     WHERE p.deleted_at IS NULL
+     ORDER BY p.parent_id, p.position, p.id";
+
+  fn run_strategy_a(conn: &mut Connection) -> (usize, i64) {
+    let mut ids = Vec::new();
+    {
+      let mut stmt = conn.prepare_cached(TREE_SUMMARY_SQL).unwrap();
+      let mut rows = stmt.query([]).unwrap();
+      while let Some(row) = rows.next().unwrap() {
+        ids.push(row.get::<_, String>(0).unwrap());
+      }
+    }
+    let counts = count_backlinks_by_target_core(conn, &ids).unwrap();
+    let sum: i64 = ids
+      .iter()
+      .map(|id| counts.get(id).copied().unwrap_or(0))
+      .sum();
+    (ids.len(), sum)
+  }
+
+  fn run_strategy_b(conn: &mut Connection) -> (usize, i64) {
+    let mut ids = Vec::new();
+    {
+      let mut stmt = conn.prepare_cached(TREE_SUMMARY_SQL).unwrap();
+      let mut rows = stmt.query([]).unwrap();
+      while let Some(row) = rows.next().unwrap() {
+        ids.push(row.get::<_, String>(0).unwrap());
+      }
+    }
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    {
+      let mut stmt = conn.prepare_cached(STATIC_BACKLINKS_SQL).unwrap();
+      let mut rows = stmt.query([]).unwrap();
+      while let Some(row) = rows.next().unwrap() {
+        counts.insert(
+          row.get::<_, String>(0).unwrap(),
+          row.get::<_, i64>(1).unwrap(),
+        );
+      }
+    }
+    let sum: i64 = ids
+      .iter()
+      .map(|id| counts.get(id).copied().unwrap_or(0))
+      .sum();
+    (ids.len(), sum)
+  }
+
+  fn run_strategy_c(conn: &mut Connection) -> (usize, i64) {
+    let mut stmt = conn.prepare_cached(SINGLE_LEFT_JOIN_SQL).unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    let mut count = 0usize;
+    let mut sum = 0i64;
+    while let Some(row) = rows.next().unwrap() {
+      let _id: String = row.get(0).unwrap();
+      let bl: i64 = row.get(15).unwrap();
+      count += 1;
+      sum += bl;
+    }
+    (count, sum)
+  }
+
+  let dir = TempDir::new();
+  for spec in TIERS {
+    let db_path = dir.join(format!("tree-bench-{}.sqlite", spec.name.to_lowercase()));
+    seed_tier(&db_path, spec).await;
+    let worker = DbWorker::start(db_path, test_logger())
+      .await
+      .expect("bench worker");
+    let tier_name = spec.name;
+    worker
+      .submit(move |conn| {
+        println!("\n=== WP-2-B3 TREE BACKLINK BENCH ({tier_name}) ===");
+        print_eqp(conn, "tree_summary", TREE_SUMMARY_SQL, &[]);
+        print_eqp(conn, "static_backlinks", STATIC_BACKLINKS_SQL, &[]);
+        print_eqp(conn, "single_left_join", SINGLE_LEFT_JOIN_SQL, &[]);
+
+        // Warmup & parity check
+        let a0 = run_strategy_a(conn);
+        let b0 = run_strategy_b(conn);
+        let c0 = run_strategy_c(conn);
+        assert_eq!(a0, b0, "Strategy A vs B parity mismatch");
+        assert_eq!(a0, c0, "Strategy A vs C parity mismatch");
+
+        let iters = 25;
+        let bench = |name: &str, f: fn(&mut Connection) -> (usize, i64), conn: &mut Connection| {
+          let mut times = Vec::with_capacity(iters);
+          for _ in 0..iters {
+            let t0 = Instant::now();
+            let _ = f(conn);
+            times.push(t0.elapsed().as_micros());
+          }
+          times.sort_unstable();
+          let med = times[iters / 2];
+          let p95 = times[(iters * 95) / 100];
+          println!(
+            "  {name:24} median={med:>7}us  p95={p95:>7}us  rows={} links_sum={}",
+            a0.0, a0.1
+          );
+        };
+
+        bench("A: chunked IN (500)", run_strategy_a, conn);
+        bench("B: static GROUP BY", run_strategy_b, conn);
+        bench("C: single LEFT JOIN CTE", run_strategy_c, conn);
+        Ok(())
+      })
+      .await
+      .expect("bench submit");
     worker.close(Duration::from_secs(5)).await;
   }
 }

@@ -1,4 +1,5 @@
 import './theme/layers.css'
+import { QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import '@mantine/core/styles.layer.css'
@@ -49,6 +50,7 @@ import { LazyViewFallback } from './app-lazy-views.js'
 import { AppErrorBoundary } from './diagnostics/app-error-boundary.js'
 import { configureDebugLoggingFromStorage } from './diagnostics/debug-log.js'
 import { installGlobalErrorReporting } from './diagnostics/error-reporter.js'
+import { appQueryClient } from './services/query-client.js'
 import { createDbColorSchemeManager } from './theme/color-scheme-manager.js'
 import { ThemeProvider } from './theme/theme-provider.js'
 // Centralized customization entry: loaded last so hierarchy/layout variables
@@ -110,16 +112,18 @@ window.addEventListener('vite:preloadError', (event) => {
 
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>
-      <AppErrorBoundary>
-        {isThemeShowcase ? (
-          <React.Suspense fallback={<LazyViewFallback />}>
-            <ThemeShowcase />
-          </React.Suspense>
-        ) : (
-          <App />
-        )}
-      </AppErrorBoundary>
-    </ThemeProvider>
+    <QueryClientProvider client={appQueryClient}>
+      <ThemeProvider colorSchemeManager={createDbColorSchemeManager()}>
+        <AppErrorBoundary>
+          {isThemeShowcase ? (
+            <React.Suspense fallback={<LazyViewFallback />}>
+              <ThemeShowcase />
+            </React.Suspense>
+          ) : (
+            <App />
+          )}
+        </AppErrorBoundary>
+      </ThemeProvider>
+    </QueryClientProvider>
   </React.StrictMode>
 )

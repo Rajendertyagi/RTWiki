@@ -170,31 +170,37 @@ Introduce `002_page_preview.sql` only after `WP-2-B1` passes:
 
 Implement the `PageSummary` / `PageDocument` separation as one coherent integration change:
 - **Exact affected areas:**
-  - Rust: `models/records.rs`, `repo/pages_crud.rs`, `repo/search.rs`, `repo/trash.rs`, `service/queries.rs`, `service/pages_crud.rs`, `routes/router.rs`, `routes/handlers_pages.rs`, `routes/handlers_recovery.rs`, OpenAPI/AI manifest, `tests/contract_export.rs`, `tests/pages_repo/`, `tests/pages_service/golden.rs`, `tests/pages_api/openapi.rs`, `tests/diagram_api/manifest.rs`, `tests/sqlite_tuning_bench.rs`.
-  - Shared/Web: `src/shared/contracts/generated/`, `src/shared/schemas/pages.ts`, `src/shared/contracts/pages.ts`, `src/web/services/pages-api.ts`, `src/web/hooks/use-pages-controller.ts`, plus consumers confirmed in `WP-2-0`.
+  - Rust: `models/records.rs`, `repo/pages_crud.rs`, `repo/search.rs`, `repo/trash.rs`, `repo/links.rs`, `service/queries.rs`, `service/pages_crud.rs`, `routes/router.rs`, `routes/handlers_pages.rs`, `routes/handlers_recovery.rs`, OpenAPI/AI manifest, `tests/contract_export.rs`, `tests/pages_repo/`, `tests/pages_service/golden.rs`, `tests/pages_api/openapi.rs`, `tests/diagram_api/manifest.rs`, `tests/sqlite_tuning_bench.rs`.
+  - Shared/Web: `src/shared/contracts/generated/`, `src/shared/schemas/pages.ts`, `src/shared/contracts/pages.ts`, `src/web/services/pages-api.ts`, `src/web/hooks/use-pages-controller.ts`, `src/web/features/workspace/quick-edit-dialog.tsx`, `src/web/features/dashboard/page-card.tsx`, `src/web/App.tsx`, `src/web/features/markdown/markdown-workspace.tsx`, `src/web/features/rich-editor/rich-editor.tsx`, `src/web/features/rich-editor/blocks/include-block.tsx`, `src/web/features/snippets/snippet-sources.ts`, `src/web/features/code/code-note-workspace.tsx`, `src/web/features/rich-editor/slash-menu.tsx`, plus consumers confirmed in `WP-2-0`.
 - **Backend & contract cutover:**
-  - `PageSummary` carries public metadata (`id`, `title`, `pageType`, `parentId`, `position`, `createdAt`, `updatedAt`, `deletedAt`, `version`, `icon`, `color`, `isTemplate`, `isSnippet`, optional `backlinkCount`, and `preview`) and **strictly omits `content`**; `PageDocument` adds required `content`.
+  - `PageSummary` carries public metadata (`id`, `title`, `pageType`, `parentId`, `position`, `createdAt`, `updatedAt`, `deletedAt`, `version`, `icon`, `color`, `isTemplate`, `isSnippet`, optional `backlinkCount`, and `preview` sourced from persisted `preview_text`) and **strictly omits `content`**; `PageDocument` adds required `content` and also carries `preview` (sourced from persisted `preview_text`) so `PageDocument -> PageSummary` projection is lossless without client-side recomputation.
   - SQL projections for `list_pages_core`, `list_trashed_pages_core`, and the tree snapshot **must never select `content`** (no load-and-discard).
   - Add internal `GET /api/pages/tree` in `pages_router()` before `/{id}`: returns complete living `PageSummary[]` + `total` in one `DbWorker` read transaction with deterministic `parent_id, position, id` ordering and snapshot-consistent `backlinkCount`. Keep it excluded from `/openapi.json` and `/api/ai/tools` (add `/api/pages/tree` to `absent` assertions in `tests/pages_api/openapi.rs`; `rust_paths.len()` stays `26`).
-  - Validate the tree SQL with `EXPLAIN QUERY PLAN` and repeatable benchmarks against the `WP-2-B0` baseline.
-  - Preserve ordering, backlink counts, filters, safe-integer bounds, and monotonic version semantics (never let background summary observations silently advance an editor's offered version).
-  - Keep full `PageDocument` on detail/create/update/duplicate/convert responses; confirm move/batch/restore individually.
+  - Benchmark backlink SQL alternatives (`EXPLAIN QUERY PLAN` + repeatable benchmarks against the `WP-2-B0` baseline) before selecting the final `GET /api/pages/tree` implementation.
+  - Preserve ordering, backlink counts, filters, safe-integer bounds, and monotonic version semantics:
+    - Never let background `PageSummary` / tree observations silently advance `observedVersions` or an editor's offered version.
+    - Preserve independent editor version ownership and dirty drafts across both the main editor and `QuickEditDialog`. Capture the expected version when editing begins (not immediately before saving), and ensure sidebar mutations never bypass dirty-editor protection in either surface.
+    - Reject stale/older query or mutation responses before `setQueryData` or summary list updates so older responses never overwrite newer cached documents or summaries.
+  - Preserve existing endpoint semantics: full `PageDocument` on detail/create/update/duplicate/convert/move/restore/batch-create/import-confirm responses, ID lists on batch-delete/batch-move/batch-restore, and `PageSummary[]` on list/tree/trash.
   - Regenerate Rust-owned TypeScript contracts (`src/shared/contracts/generated/`) and Rust-serialized wire parity fixtures (`src-tauri/tests/fixtures/pages-wire-parity.json`); update `tests/contract_export.rs`, Zod schemas, all affected consumers, and both AI manifest test consumers (`tests/pages_api/openapi.rs` and `tests/diagram_api/manifest.rs`).
-  - Retire `bun_page_responses.json`, `phase0_pages_openapi.json`, and `phase0_pages_ai_tools.json` atomically with reviewed Rust-owned replacement coverage (assert `content` absent on list/tree/trash and preserved on get/revision/operation).
+  - Retire `bun_page_responses.json`, `phase0_pages_openapi.json`, and `phase0_pages_ai_tools.json` atomically with independent Rust-owned behavioral assertions (assert `content` absent on list/tree/trash and preserved on get/revision/operation).
   - Remove `listAllPages` offset-pagination dedup loop (`pages-api.ts:133`) once `GET /api/pages/tree` is wired.
-- **TanStack Query document infrastructure & recursive includes:**
-  - Install `@tanstack/react-query@5.109.0` and establish one `QueryClient` and one document query-key factory.
-  - Use official `queryOptions`, `useQuery`, `useQueries`, `fetchQuery`, `invalidateQueries`, and cancellation APIs where appropriate (`requestJson` + `AbortSignal`, `retry: false`, lifecycle generation fencing).
+- **TanStack Query document infrastructure, lifecycle safety & recursive includes:**
+  - Install `@tanstack/react-query@5.109.0` and establish one `QueryClient` and one shared document query-key factory. Do not build a custom secondary cache or dependency database.
+  - Use official `queryOptions`, `useQuery`, `useQueries`, `fetchQuery`, `invalidateQueries`, `setQueryData` (guarded by monotonic version check), and cancellation APIs (`requestJson` + `AbortSignal`, `retry: false`).
+  - Do not bind editor drafts directly to query results; background refetches must never overwrite unsaved content in the main editor or `QuickEditDialog`.
+  - Wire `QuickEditDialog` to the shared document query infrastructure with an explicit loading state (only auto-closing on missing/404, not while loading) and independent dirty/conflict handling.
+  - **Lifecycle/restore safety:** Block new reads and writes before database restoration begins; fence both query and mutation responses by monotonic lifecycle generation; cancel in-flight queries and clear stale cache/version observations on restoration start and completion.
   - For recursive includes (Markdown `:::include` and Rich `IncludeBlock`):
-    - Preserve existing Markdown and Rich rendering semantics.
-    - Discover nested dependencies progressively and fetch independent targets in parallel.
-    - Deduplicate document requests by page ID.
+    - Preserve existing Markdown and Rich parser/rendering semantics (do not introduce a second Markdown parser).
+    - Discover nested dependencies progressively and fetch independent targets in parallel via shared TanStack Query infrastructure, deduplicated by page ID.
+    - Distinguish **loading**, **missing** (404 / deleted / unsupported), and **failed** (transport/server error) states explicitly.
     - Preserve `MAX_INCLUDE_DEPTH = 4`, ancestor-based cycle detection, Markdown fragments, and existing exclusion rules.
     - Keep synchronous renderers pure; resolve asynchronous documents outside rendering.
     - Subscribe to referenced document queries so updates, deletion, and restoration propagate to dependent previews.
     - Consume `AbortSignal` and prevent stale asynchronous results after navigation or database restoration.
     - Preserve existing dirty-editor state and version-conflict handling.
-  - Use the same document query infrastructure for `/snippet` loaders and `handleExportPage`. Do not build a custom document cache or dependency database.
+  - Use the same document query infrastructure for `/snippet` loaders and `handleExportPage`.
   - Treat the currently unwired HTML `listPages` bridge (`preview-document.ts:216`) as **outside this package**; do not implement new bridge functionality.
 
 ### 5.5 `WP-2-B4` — Integration and Acceptance

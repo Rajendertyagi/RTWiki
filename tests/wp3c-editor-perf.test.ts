@@ -62,6 +62,7 @@ const SAMPLE_PAGE: Page = {
   parentId: null,
   position: 0,
   content: '[]',
+  preview: '',
   icon: null,
   color: null,
   isTemplate: false,

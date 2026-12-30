@@ -22,8 +22,8 @@ use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
 use rtwiki_lib::features::pages::models::{
   ChildSnapshot, CreatePageInput, ListPagesOptions, NoteColor, NoteIcon, OperationKind,
-  OperationRecord, OperationStatus, Page, PageError, PageType, RecoveryActor, RevisionCaptureKind,
-  RevisionSnapshot,
+  OperationRecord, OperationStatus, Page, PageError, PageSummary, PageType, RecoveryActor,
+  RevisionCaptureKind, RevisionSnapshot,
 };
 use rtwiki_lib::features::pages::repo::{
   self, CreatePageCoreArgs, RestoreLivingPageCoreOptions, RestorePageCoreOptions,
@@ -143,7 +143,7 @@ async fn count_sql(worker: &DbWorker, sql: &str) -> i64 {
     .expect("count query")
 }
 
-fn titles(pages: &[Page]) -> Vec<&str> {
+fn titles(pages: &[PageSummary]) -> Vec<&str> {
   pages.iter().map(|p| p.title.as_str()).collect()
 }
 

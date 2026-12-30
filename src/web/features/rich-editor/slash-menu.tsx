@@ -9,6 +9,7 @@ import type { JSX } from 'react'
 import { useMemo } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { listRichSnippets, type SnippetBlocksOption } from '../snippets/snippet-sources.js'
+import { useSnippetDocuments } from '../snippets/use-snippet-documents.js'
 import { getInsertEntries, runInsertEntry } from './insert-blocks.js'
 import type { AnyRichEditor } from './schema.js'
 import { filterLinkablePages, insertWikiLink, type LinkablePage } from './wiki-link.js'
@@ -123,11 +124,24 @@ export function RTWikiSnippetMenu({
   editor: AnyRichEditor
   pages: LinkablePage[]
 }): JSX.Element | null {
-  const hasSnippets = useMemo(() => listRichSnippets(pages).length > 0, [pages])
+  const hydratedPages = useSnippetDocuments(pages, 'rich')
+  const richSnippets = useMemo(() => listRichSnippets(hydratedPages), [hydratedPages])
+  const hasPendingRichSnippet = useMemo(
+    () =>
+      hydratedPages.some(
+        (page) =>
+          page.isSnippet &&
+          page.pageType === 'rich' &&
+          !page.deletedAt &&
+          page.content === undefined
+      ),
+    [hydratedPages]
+  )
+  const hasSnippets = richSnippets.length > 0 || hasPendingRichSnippet
   const getItems = useMemo(() => {
     return async (query: string) => {
       const q = query.trim().toLowerCase()
-      return listRichSnippets(pages)
+      return richSnippets
         .filter((snippet) => q === '' || snippet.title.toLowerCase().includes(q))
         .slice(0, 8)
         .map(
@@ -138,7 +152,7 @@ export function RTWikiSnippetMenu({
           })
         )
     }
-  }, [editor, pages])
+  }, [editor, richSnippets])
   if (!hasSnippets) return null
   return <SuggestionMenuController triggerCharacter="/snippet" getItems={getItems} />
 }

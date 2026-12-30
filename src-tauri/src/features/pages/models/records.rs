@@ -12,10 +12,12 @@ use super::*;
 /// it). Timestamps are ISO-8601 UTC strings exactly as Bun stores them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct Page {
+pub struct PageDocument {
   pub id: String,
   pub title: String,
   pub content: String,
+  /// Precomputed plain-text preview sourced from `pages.preview_text`.
+  pub preview: String,
   pub page_type: PageType,
   /// Parent page id; `None` for root pages.
   pub parent_id: Option<String>,
@@ -28,7 +30,7 @@ pub struct Page {
   /// Optimistic-lock version; starts at 1 on create.
   pub version: i64,
   /// Structural counter: increments only when `parent_id` or `position`
-  /// changes, never on content edits. Not part of Bun's JSON DTO.
+  /// changes, never on content edits. Not part of the JSON DTO.
   #[serde(skip)]
   pub structure_version: i64,
   /// Per-page identity icon; `None` means "use the page-type default".
@@ -39,11 +41,76 @@ pub struct Page {
   pub is_template: bool,
   /// True when this page is a reusable snippet fragment.
   pub is_snippet: bool,
-  /// Living pages linking to this page; populated only by the service
-  /// list merge (Round B). Absent on single-page DTOs; treat as 0.
+  /// Living pages linking to this page; populated only on summary/list DTOs.
+  /// Absent on single-page DTOs; treat as 0.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   #[ts(optional)]
   pub backlink_count: Option<i64>,
+}
+
+/// Internal Rust alias so existing full-document call sites stay readable
+/// while `ts-rs` exports the canonical `PageDocument` wire contract.
+pub type Page = PageDocument;
+
+/// Lightweight page metadata returned by list, tree, and trash endpoints.
+/// Strictly omits `content` and carries persisted `preview` (`pages.preview_text`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSummary {
+  pub id: String,
+  pub title: String,
+  /// Precomputed plain-text preview sourced from `pages.preview_text`.
+  pub preview: String,
+  pub page_type: PageType,
+  /// Parent page id; `None` for root pages.
+  pub parent_id: Option<String>,
+  /// Zero-based position among living siblings.
+  pub position: i64,
+  pub created_at: String,
+  pub updated_at: String,
+  /// Soft-delete timestamp; `None` while living.
+  pub deleted_at: Option<String>,
+  /// Optimistic-lock version; starts at 1 on create.
+  pub version: i64,
+  /// Structural counter: internal only, omitted from JSON.
+  #[serde(skip)]
+  pub structure_version: i64,
+  /// Per-page identity icon; `None` means "use the page-type default".
+  pub icon: Option<NoteIcon>,
+  /// Per-page identity colour (a Mantine token); `None` likewise.
+  pub color: Option<NoteColor>,
+  /// True when this page is a user-defined template.
+  pub is_template: bool,
+  /// True when this page is a reusable snippet fragment.
+  pub is_snippet: bool,
+  /// Living pages linking to this page; populated on living list/tree DTOs.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[ts(optional)]
+  pub backlink_count: Option<i64>,
+}
+
+impl PageDocument {
+  /// Losslessly projects a full `PageDocument` to a `PageSummary`.
+  pub fn to_summary(&self) -> PageSummary {
+    PageSummary {
+      id: self.id.clone(),
+      title: self.title.clone(),
+      preview: self.preview.clone(),
+      page_type: self.page_type,
+      parent_id: self.parent_id.clone(),
+      position: self.position,
+      created_at: self.created_at.clone(),
+      updated_at: self.updated_at.clone(),
+      deleted_at: self.deleted_at.clone(),
+      version: self.version,
+      structure_version: self.structure_version,
+      icon: self.icon,
+      color: self.color,
+      is_template: self.is_template,
+      is_snippet: self.is_snippet,
+      backlink_count: self.backlink_count,
+    }
+  }
 }
 
 /// One direct child as recorded in a deletion snapshot. Serialises with
@@ -138,7 +205,7 @@ pub struct BacklinkRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PageListResult {
-  pub pages: Vec<Page>,
+  pub pages: Vec<PageSummary>,
   pub total: i64,
 }
 

@@ -613,7 +613,7 @@ function RichEditorInner(props: InnerProps): JSX.Element {
         id: page.id,
         title: page.title,
         pageType: page.pageType ?? 'rich',
-        content: page.content ?? '',
+        content: page.content,
         deletedAt: page.deletedAt ?? null
       })),
       hostPageId: pageId,

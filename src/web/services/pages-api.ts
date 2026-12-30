@@ -29,6 +29,8 @@ import {
 } from './pages-conflict-registry.js'
 
 const API_BASE = '/api'
+/** Default server page window for `GET /api/pages` (also used by window-boundary tests). */
+export const PAGE_LIST_BATCH_LIMIT = 50
 
 export type { ConvertPageResult, MoveReconciliation, PagesResult }
 export { getConflictedVersion, isPageConflicted }
@@ -96,10 +98,15 @@ export function clearPageConflict(id: string, confirmedPage?: Page): void {
   clearTransportConflict(id)
 }
 
-/** @internal Test helper to reset module version/conflict state between test cases. */
-export function __resetPageVersionsForTests(): void {
+/** Clears module-level observed page versions and transport conflict latches (e.g. on DB restore). */
+export function resetObservedPageVersions(): void {
   observedVersions.clear()
   __resetConflictRegistryForTests()
+}
+
+/** @internal Test helper to reset module version/conflict state between test cases. */
+export function __resetPageVersionsForTests(): void {
+  resetObservedPageVersions()
 }
 
 /** Fetches the latest authoritative page snapshot from the server. */
@@ -123,45 +130,13 @@ function errorMessage(err: ApiError, requestFallback: string, conflictFallback: 
   return err.message && err.message !== synthetic ? err.message : conflictFallback
 }
 
-/**
- * Batch size for complete-collection retrieval. Matches the API's default
- * page window so each request is a normal, cacheable list call.
- */
-export const PAGE_LIST_BATCH_LIMIT = 50
-
-/** Retrieves the complete living-page collection across paginated batches. */
-export async function listAllPages(signal?: AbortSignal): Promise<PagesResult> {
-  const collected: Page[] = []
-  const seenIds = new Set<string>()
-  let offset = 0
-  // Covers collections up to one full batch before the first response sizes
-  // the bound from the authoritative total.
-  let remainingBatches = 2
-
-  while (remainingBatches > 0) {
-    remainingBatches -= 1
-    const result = await listPages(signal, { limit: PAGE_LIST_BATCH_LIMIT, offset })
-
-    for (const page of result.pages) {
-      if (!seenIds.has(page.id)) {
-        seenIds.add(page.id)
-        collected.push(page)
-      }
-    }
-
-    // A short batch is the definitive end-of-collection signal; the reported
-    // total ending the loop early is the equivalent optimization.
-    if (result.pages.length < PAGE_LIST_BATCH_LIMIT || collected.length >= result.total) {
-      return { pages: collected, total: collected.length }
-    }
-
-    offset += result.pages.length
-    // One extra batch of slack absorbs rows inserted mid-pagination.
-    const outstanding = Math.max(0, result.total - collected.length)
-    remainingBatches = Math.ceil(outstanding / PAGE_LIST_BATCH_LIMIT) + 1
-  }
-
-  throw new Error('Failed to load the complete page list')
+/** Retrieves the complete living-page tree as lightweight `PageSummary` rows in one call. */
+export async function listTreePages(signal?: AbortSignal): Promise<PagesResult> {
+  return requestJson<PagesResult>(`${API_BASE}/pages/tree`, {
+    signal,
+    schema: PagesResultSchema,
+    fallbackError: 'Failed to list pages'
+  })
 }
 
 export async function listPages(
@@ -176,15 +151,11 @@ export async function listPages(
   if (params?.snippet) query.set('snippet', 'true')
   const qs = query.toString()
   const url = `${API_BASE}/pages${qs ? `?${qs}` : ''}`
-  const result = await requestJson<PagesResult>(url, {
+  return requestJson<PagesResult>(url, {
     signal,
     schema: PagesResultSchema,
     fallbackError: 'Failed to list pages'
   })
-  for (const page of result.pages) {
-    observePage(page)
-  }
-  return result
 }
 
 export async function createPage(request: CreatePageRequest, signal?: AbortSignal): Promise<Page> {

@@ -43,8 +43,8 @@
 use super::models::{
   checked_next_version, ensure_safe_js_int, js_trim, BacklinkRef, ChildSnapshot, ListPagesOptions,
   MovePageResult, NoteColor, NoteIcon, OperationKind, OperationRecord, OperationStatus, Page,
-  PageError, PageListResult, PageResult, PageType, PruneResult, RecoveryActor, RevisionCaptureKind,
-  RevisionSnapshot, SiblingRef, MAX_SAFE_JS_INT, RECOVERY_RETENTION_DAYS,
+  PageError, PageListResult, PageResult, PageSummary, PageType, PruneResult, RecoveryActor,
+  RevisionCaptureKind, RevisionSnapshot, SiblingRef, MAX_SAFE_JS_INT, RECOVERY_RETENTION_DAYS,
 };
 use crate::core::db::DbWorker;
 use crate::core::error::CoreError;
@@ -87,7 +87,7 @@ pub use revisions::{
   get_revision_core, insert_operation_core, insert_revision_core, list_operations,
   list_operations_core, list_revisions, list_revisions_core,
 };
-pub use search::{list_pages, list_pages_core};
+pub use search::{list_pages, list_pages_core, list_tree_pages, list_tree_pages_core};
 pub use structure::{
   get_structure_version, get_structure_version_core, prune_recovery_data, prune_recovery_data_core,
 };
@@ -99,8 +99,9 @@ pub(crate) use common::{now_iso, run, with_immediate_tx};
 pub(crate) use pages_crud::get_page_including_trashed;
 
 use common::{
-  operation_columns, operation_row_to_record, page_columns, revision_columns,
-  revision_row_to_snapshot, row_to_page, PAGE_COLUMNS,
+  operation_columns, operation_row_to_record, page_columns, page_summary_columns,
+  page_summary_columns_aliased, revision_columns, revision_row_to_snapshot, row_to_page,
+  row_to_page_summary, PAGE_SUMMARY_COLUMNS, PAGE_SUMMARY_COLUMNS_ALIASED,
 };
 use hierarchy::{write_sibling_order, RestoreOverride};
 

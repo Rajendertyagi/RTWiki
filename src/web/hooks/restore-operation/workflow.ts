@@ -7,6 +7,11 @@ import {
   type StartupResolution,
   type StoredRestoreOperation
 } from '../../services/backup-api.js'
+import {
+  beginRestoreFence,
+  completeRestoreFence,
+  isRestoreBlocked
+} from '../../services/lifecycle-fence.js'
 import { readDesktopStartupRecovery, readDesktopStatus } from './desktop.js'
 import {
   makeOutcomeUnknown,
@@ -77,10 +82,18 @@ export function adoptAuthoritative(
   })
   if (terminal) {
     clearPollTimer()
-  } else if (!opts?.stopPolling && isActive(op)) {
-    schedulePoll(POLL_INTERVAL_MS, (g) => {
-      void poll(g)
-    })
+    if (op.state === 'succeeded' || op.state === 'failed') {
+      completeRestoreFence()
+    }
+  } else if (isActive(op)) {
+    if (!isRestoreBlocked()) {
+      beginRestoreFence()
+    }
+    if (!opts?.stopPolling) {
+      schedulePoll(POLL_INTERVAL_MS, (g) => {
+        void poll(g)
+      })
+    }
   }
 }
 
@@ -161,18 +174,33 @@ export function applyResolution(
   })
 
   if (resolution.shouldReconcileById && resolution.operation) {
+    if (!isRestoreBlocked()) {
+      beginRestoreFence()
+    }
     void reconcileById(resolution.operation.operationId, gen)
   } else if (
     resolution.startupOutcome === 'ready' &&
     resolution.operation &&
     isActive(resolution.operation)
   ) {
+    if (!isRestoreBlocked()) {
+      beginRestoreFence()
+    }
     // B3: only schedule active polling when startup resolution is ready, never on blocked rehydrated storage.
     schedulePoll(POLL_INTERVAL_MS, (g) => {
       void poll(g)
     })
   } else {
     clearPollTimer()
+    if (
+      isRestoreBlocked() &&
+      resolution.startupOutcome === 'ready' &&
+      (resolution.operation === null ||
+        resolution.operation.state === 'succeeded' ||
+        resolution.operation.state === 'failed')
+    ) {
+      completeRestoreFence()
+    }
   }
 }
 

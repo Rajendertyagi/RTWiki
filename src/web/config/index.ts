@@ -420,6 +420,8 @@ export const UI_TEXT = {
   includePickLabel: 'Choose a page to include',
   includeReadOnlyBadge: 'Read-only',
   includeMissingLabel: 'Included page not found',
+  includeLoadingLabel: 'Loading included page…',
+  includeErrorLabel: 'Failed to load included page',
   includeCycleLabel: 'Circular include — not shown',
   includeTooDeepLabel: 'Include nesting is too deep — not shown',
   includeExcludedLabel: 'Render Notes cannot be included',
@@ -427,6 +429,8 @@ export const UI_TEXT = {
   // Include labels above because these render inside Markdown preview HTML,
   // where the placeholder also carries the target id or title as text.
   includeMissing: 'Included page not found',
+  includeLoading: 'Loading included page…',
+  includeError: 'Failed to load included page',
   includeCycle: 'Circular include — not shown',
   includeTooDeep: 'Include nesting is too deep — not shown',
   includeUnsupported: 'Included page is not a Markdown page',

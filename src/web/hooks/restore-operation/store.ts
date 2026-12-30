@@ -3,6 +3,7 @@ import type {
   StartupRecoveryPayload,
   TimerAdapter
 } from '../../services/backup-api.js'
+import { __resetLifecycleFenceForTests } from '../../services/lifecycle-fence.js'
 import { isNativeMode } from '../../services/native-bridge.js'
 
 export const STORAGE_KEY = 'rtwiki.restore.operation.v1'
@@ -250,4 +251,5 @@ export function resetStoreState(): void {
   timerAdapter = defaultTimerAdapter
   now = nowMs
   desktopAdapter = defaultDesktopAdapter
+  __resetLifecycleFenceForTests()
 }

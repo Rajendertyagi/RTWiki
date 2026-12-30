@@ -11,8 +11,9 @@ import type {
   MovePageResult as GeneratedMovePageResult,
   NoteColor as GeneratedNoteColor,
   NoteIcon as GeneratedNoteIcon,
-  Page as GeneratedPage,
+  PageDocument as GeneratedPageDocument,
   PageListResult as GeneratedPageListResult,
+  PageSummary as GeneratedPageSummary,
   PageType as GeneratedPageType,
   UpdatePageInput as GeneratedUpdatePageInput
 } from '../src/shared/contracts/generated/index.js'
@@ -24,7 +25,8 @@ import {
   ConvertPageSchema,
   CreatePageSchema,
   MoveReconciliationSchema,
-  PageSchema,
+  PageDocumentSchema,
+  PageSummarySchema,
   PagesResultSchema,
   type PageType,
   UpdateDiagramSourceSchema,
@@ -37,7 +39,14 @@ type AssertBidirectional<A, B> = [A] extends [B] ? ([B] extends [A] ? true : fal
 type _CheckPageType = AssertBidirectional<PageType, GeneratedPageType>
 type _CheckNoteIcon = AssertBidirectional<NoteIcon, GeneratedNoteIcon>
 type _CheckNoteColor = AssertBidirectional<NoteColor, GeneratedNoteColor>
-type _CheckPage = AssertBidirectional<z.infer<typeof PageSchema>, GeneratedPage>
+type _CheckPageDocument = AssertBidirectional<
+  z.infer<typeof PageDocumentSchema>,
+  GeneratedPageDocument
+>
+type _CheckPageSummary = AssertBidirectional<
+  z.infer<typeof PageSummarySchema>,
+  GeneratedPageSummary
+>
 type _CheckPageList = AssertBidirectional<
   z.infer<typeof PagesResultSchema>,
   GeneratedPageListResult
@@ -75,7 +84,8 @@ const _typeChecks: [
   _CheckPageType,
   _CheckNoteIcon,
   _CheckNoteColor,
-  _CheckPage,
+  _CheckPageDocument,
+  _CheckPageSummary,
   _CheckPageList,
   _CheckMoveResult,
   _CheckCreateInput,
@@ -84,7 +94,7 @@ const _typeChecks: [
   _CheckBatchCreateInput,
   _CheckBatchDeleteInput,
   _CheckBatchRestoreInput
-] = [true, true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true]
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER // 9007199254740991 (2^53 - 1)
 const UNSAFE_ABOVE = MAX_SAFE + 1 // 9007199254740992 (2^53)
@@ -95,6 +105,9 @@ interface PagesWireParityFixture {
   pageMaxSafe: Record<string, unknown>
   pageUnsafeVersionAbove: Record<string, unknown>
   pageUnsafeVersionZero: Record<string, unknown>
+  pageSummaryMinimal: Record<string, unknown>
+  pageSummaryFull: Record<string, unknown>
+  pageSummaryMaxSafe: Record<string, unknown>
   pageListResult: Record<string, unknown>
   movePageResult: Record<string, unknown>
   createPageMinimal: Record<string, unknown>
@@ -114,25 +127,54 @@ const wireFixturePath = resolve(
 )
 const wireFixture = JSON.parse(readFileSync(wireFixturePath, 'utf8')) as PagesWireParityFixture
 
-describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A)', () => {
+describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A / WP-2-B3)', () => {
   test('compile-time bidirectional assignability checks are inhabited', () => {
-    expect(_typeChecks.length).toBe(12)
+    expect(_typeChecks.length).toBe(13)
   })
 
-  test('Zod accepts actual Rust-serialized Page, PageListResult, and MovePageResult JSON', () => {
+  test('Zod accepts actual Rust-serialized PageDocument, PageSummary, PageListResult, and MovePageResult JSON', () => {
     // Rust #[serde(skip)] and skip_serializing_if must omit internal/absent keys on the wire.
     expect('structureVersion' in wireFixture.pageMinimal).toBe(false)
     expect('backlinkCount' in wireFixture.pageMinimal).toBe(false)
+    expect('preview' in wireFixture.pageMinimal).toBe(true)
+    expect('content' in wireFixture.pageMinimal).toBe(true)
 
-    expect(PageSchema.parse(wireFixture.pageMinimal)).toEqual(
-      wireFixture.pageMinimal as unknown as GeneratedPage
+    expect('content' in wireFixture.pageSummaryMinimal).toBe(false)
+    expect('preview' in wireFixture.pageSummaryMinimal).toBe(true)
+    expect('structureVersion' in wireFixture.pageSummaryMinimal).toBe(false)
+    expect('backlinkCount' in wireFixture.pageSummaryMinimal).toBe(false)
+
+    expect(PageDocumentSchema.parse(wireFixture.pageMinimal)).toEqual(
+      wireFixture.pageMinimal as unknown as GeneratedPageDocument
     )
-    expect(PageSchema.parse(wireFixture.pageFull)).toEqual(
-      wireFixture.pageFull as unknown as GeneratedPage
+    expect(PageDocumentSchema.parse(wireFixture.pageFull)).toEqual(
+      wireFixture.pageFull as unknown as GeneratedPageDocument
     )
-    expect(PageSchema.parse(wireFixture.pageMaxSafe)).toEqual(
-      wireFixture.pageMaxSafe as unknown as GeneratedPage
+    expect(PageDocumentSchema.parse(wireFixture.pageMaxSafe)).toEqual(
+      wireFixture.pageMaxSafe as unknown as GeneratedPageDocument
     )
+
+    expect(PageSummarySchema.parse(wireFixture.pageSummaryMinimal)).toEqual(
+      wireFixture.pageSummaryMinimal as unknown as GeneratedPageSummary
+    )
+    expect(PageSummarySchema.parse(wireFixture.pageSummaryFull)).toEqual(
+      wireFixture.pageSummaryFull as unknown as GeneratedPageSummary
+    )
+    expect(PageSummarySchema.parse(wireFixture.pageSummaryMaxSafe)).toEqual(
+      wireFixture.pageSummaryMaxSafe as unknown as GeneratedPageSummary
+    )
+
+    // PageSummarySchema must strictly reject `content` so summary endpoints can never leak full bodies.
+    expect(
+      PageSummarySchema.safeParse({ ...wireFixture.pageSummaryMinimal, content: '# Leaked' })
+        .success
+    ).toBe(false)
+
+    // Both PageDocumentSchema and PageSummarySchema must require `preview`.
+    const { preview: _docPreview, ...docWithoutPreview } = wireFixture.pageMinimal
+    expect(PageDocumentSchema.safeParse(docWithoutPreview).success).toBe(false)
+    const { preview: _summaryPreview, ...summaryWithoutPreview } = wireFixture.pageSummaryMinimal
+    expect(PageSummarySchema.safeParse(summaryWithoutPreview).success).toBe(false)
 
     expect(PagesResultSchema.parse(wireFixture.pageListResult)).toEqual(
       wireFixture.pageListResult as unknown as GeneratedPageListResult
@@ -177,15 +219,22 @@ describe('Rust-owned wire contracts & Zod runtime parity (WP-2-A)', () => {
   })
 
   test('enforces JavaScript safe-integer bounds against Rust-serialized and boundary payloads', () => {
-    expect(PageSchema.safeParse(wireFixture.pageUnsafeVersionAbove).success).toBe(false)
-    expect(PageSchema.safeParse(wireFixture.pageUnsafeVersionZero).success).toBe(false)
+    expect(PageDocumentSchema.safeParse(wireFixture.pageUnsafeVersionAbove).success).toBe(false)
+    expect(PageDocumentSchema.safeParse(wireFixture.pageUnsafeVersionZero).success).toBe(false)
 
     expect(
-      PageSchema.safeParse({ ...wireFixture.pageMinimal, position: UNSAFE_ABOVE }).success
+      PageDocumentSchema.safeParse({ ...wireFixture.pageMinimal, position: UNSAFE_ABOVE }).success
     ).toBe(false)
-    expect(PageSchema.safeParse({ ...wireFixture.pageMinimal, position: -1 }).success).toBe(false)
+    expect(PageDocumentSchema.safeParse({ ...wireFixture.pageMinimal, position: -1 }).success).toBe(
+      false
+    )
     expect(
-      PageSchema.safeParse({ ...wireFixture.pageMinimal, backlinkCount: UNSAFE_ABOVE }).success
+      PageDocumentSchema.safeParse({ ...wireFixture.pageMinimal, backlinkCount: UNSAFE_ABOVE })
+        .success
+    ).toBe(false)
+    expect(
+      PageSummarySchema.safeParse({ ...wireFixture.pageSummaryMinimal, version: UNSAFE_ABOVE })
+        .success
     ).toBe(false)
 
     expect(

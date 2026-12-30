@@ -135,6 +135,7 @@ function controllerPage(id: string, icon: NoteIcon | null, color: NoteColor | nu
     id,
     title: 'Identity page',
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId: null,
     position: 0,
@@ -192,11 +193,18 @@ async function mountController(page: Page, conflict: boolean): Promise<Controlle
   const { MantineProvider } = await import('@mantine/core')
   const { createRoot } = await import('react-dom/client')
 
+  const { pageDocumentToSummary } = await import('../src/shared/schemas/pages.js')
+  const { appQueryClient } = await import('../src/web/services/query-client.js')
+  appQueryClient.clear()
+
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : String(input)
     const method = init?.method ?? 'GET'
-    if (method === 'GET' && url.startsWith('/api/pages')) {
-      return jsonResponse({ pages: [page], total: 1 })
+    if (method === 'GET' && url === `/api/pages/${page.id}`) {
+      return jsonResponse({ page })
+    }
+    if (method === 'GET' && (url === '/api/pages/tree' || url.startsWith('/api/pages?'))) {
+      return jsonResponse({ pages: [pageDocumentToSummary(page)], total: 1 })
     }
     if (method === 'PATCH' && url.includes('/api/pages/')) {
       if (conflict) return jsonResponse({ error: 'Page was changed elsewhere.' }, 409)
@@ -223,6 +231,9 @@ async function mountController(page: Page, conflict: boolean): Promise<Controlle
   })
   await act(async () => {
     capturedController?.selectPage(page.id)
+  })
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   })
 
   const byTestId = (id: string): HTMLElement => {

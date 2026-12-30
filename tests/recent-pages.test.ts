@@ -13,6 +13,7 @@ function makePage(id: string): Page {
     id,
     title: `Page ${id}`,
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId: null,
     position: 0,

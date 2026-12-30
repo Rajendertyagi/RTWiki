@@ -10,7 +10,7 @@ import {
   TextInput
 } from '@mantine/core'
 import { FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/attachments/document-formats.js'
-import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import type { BlankOfficeKind } from '@rtwiki/shared/office/blank-office-file.js'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { type ChangeEvent, useEffect, useRef, useState } from 'react'
@@ -72,7 +72,7 @@ export function NewPageDialog({
   const [title, setTitle] = useState('')
   const [pageType, setPageType] = useState<PageType>(initialType)
   const [template, setTemplate] = useState<RichTemplateKey>('blank')
-  const [userTemplates, setUserTemplates] = useState<Page[]>([])
+  const [userTemplates, setUserTemplates] = useState<PageSummary[]>([])
   const [userTemplateId, setUserTemplateId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)

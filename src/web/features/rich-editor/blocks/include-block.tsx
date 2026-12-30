@@ -1,12 +1,26 @@
 import { createReactBlockSpec } from '@blocknote/react'
-import { ActionIcon, Badge, Box, Button, Group, Select, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Badge, Box, Button, Group, Loader, Select, Text, Tooltip } from '@mantine/core'
+import type { PageDocument } from '@rtwiki/shared/contracts/pages'
 import { IconAlertTriangle, IconArrowUpRight, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { QueryClientContext, useQueries } from '@tanstack/react-query'
 import type { JSX } from 'react'
 import { createContext, useContext } from 'react'
 import { PageTypeIcon } from '../../../components/page-type-icon.js'
 import { LAYOUT, UI_TEXT } from '../../../config/index.js'
+import { ApiError } from '../../../services/http.js'
+import {
+  appQueryClient,
+  pageDocumentQueryOptions,
+  pageQueryKeys
+} from '../../../services/query-client.js'
 import classes from './include-block.module.css'
-import { type IncludePage, type IncludeResolution, resolveInclude } from './include-resolution.js'
+import {
+  extractNestedIncludeTargets,
+  type IncludePage,
+  type IncludeResolution,
+  MAX_INCLUDE_DEPTH,
+  resolveInclude
+} from './include-resolution.js'
 
 /**
  * The read-only Include block.
@@ -37,6 +51,10 @@ export function useIncludeContext(): IncludeContextValue | null {
 /** User-facing text for each non-ok resolution state. */
 function resolutionMessage(resolution: Exclude<IncludeResolution, { kind: 'ok' }>): string {
   switch (resolution.kind) {
+    case 'loading':
+      return UI_TEXT.includeLoadingLabel
+    case 'error':
+      return UI_TEXT.includeErrorLabel
     case 'missing':
       return UI_TEXT.includeMissingLabel
     case 'cycle':
@@ -66,7 +84,42 @@ export function IncludeBlockRender({
   contentRef
 }: IncludeBlockRenderProps): JSX.Element {
   const ctx = useIncludeContext()
+  const queryClient = useContext(QueryClientContext) ?? appQueryClient
   const targetId = (block.props.targetId as string) ?? ''
+  const basePages = ctx?.pages ?? []
+  const hostPageId = ctx?.hostPageId ?? ''
+
+  // Discover all living non-render include targets reachable from `targetId`
+  // up to MAX_INCLUDE_DEPTH using inline or already-cached content.
+  const idsToFetch: string[] = []
+  if (targetId) {
+    const byId = new Map(basePages.map((p) => [p.id, p]))
+    const seenMissing = new Set<string>()
+    const walk = (id: string, ancestors: readonly string[], depth: number): void => {
+      if (depth > MAX_INCLUDE_DEPTH || ancestors.includes(id)) return
+      const page = byId.get(id)
+      if (!page || (page.deletedAt ?? null) !== null || page.pageType === 'render') return
+      if (page.content === undefined && !seenMissing.has(id)) {
+        seenMissing.add(id)
+        idsToFetch.push(id)
+      }
+      const knownContent =
+        page.content ?? queryClient.getQueryData<PageDocument>(pageQueryKeys.document(id))?.content
+      if (page.pageType === 'rich' && knownContent !== undefined) {
+        for (const nestedId of extractNestedIncludeTargets(knownContent)) {
+          walk(nestedId, [...ancestors, id], depth + 1)
+        }
+      }
+    }
+    walk(targetId, hostPageId ? [hostPageId] : [], 1)
+  }
+
+  const queries = useQueries(
+    {
+      queries: idsToFetch.map((id) => pageDocumentQueryOptions(id, queryClient))
+    },
+    queryClient
+  )
 
   const removeSelf = (): void => {
     try {
@@ -109,8 +162,29 @@ export function IncludeBlockRender({
     )
   }
 
-  const resolution = resolveInclude(targetId, ctx?.pages ?? [], {
-    ancestorIds: ctx?.hostPageId ? [ctx.hostPageId] : [],
+  const hydratedPages: IncludePage[] =
+    idsToFetch.length === 0
+      ? basePages
+      : basePages
+          .map((page): IncludePage | null => {
+            const idx = idsToFetch.indexOf(page.id)
+            if (idx === -1) return page
+            const query = queries[idx]
+            if (!query || query.isPending) {
+              return { ...page, loadState: 'loading' }
+            }
+            if (query.isError) {
+              if (query.error instanceof ApiError && query.error.status === 404) {
+                return null
+              }
+              return { ...page, loadState: 'error' }
+            }
+            return { ...page, content: query.data.content, loadState: 'ready' }
+          })
+          .filter((page): page is IncludePage => page !== null)
+
+  const resolution = resolveInclude(targetId, hydratedPages, {
+    ancestorIds: hostPageId ? [hostPageId] : [],
     depth: 1
   })
 
@@ -140,6 +214,23 @@ export function IncludeBlockRender({
       </Tooltip>
     </Group>
   )
+
+  if (resolution.kind === 'loading') {
+    return (
+      <div className={classes.card} data-testid="include-loading" role="status">
+        {hiddenHost}
+        <Box className={classes.cardIcon}>
+          <Loader size={16} />
+        </Box>
+        <Box className={classes.cardBody}>
+          <Text size="sm" c="dimmed">
+            {resolutionMessage(resolution)}
+          </Text>
+        </Box>
+        {changeRemoveActions}
+      </div>
+    )
+  }
 
   if (resolution.kind !== 'ok') {
     return (

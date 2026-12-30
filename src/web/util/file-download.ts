@@ -6,6 +6,8 @@
  */
 
 import { markdownNoteTitle } from '@rtwiki/shared/import/policy'
+import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-content'
+import { appQueryClient, pageDocumentQueryOptions } from '../services/query-client.js'
 
 /**
  * Predictable, filesystem-safe filename from an arbitrary page title. Strips the
@@ -49,4 +51,17 @@ export function downloadTextFile(filename: string, text: string, mime = 'text/pl
   } catch {
     // Download is best-effort; do not surface as an editor error.
   }
+}
+
+/** Fetches the full Markdown document via the shared query cache and downloads it as `.md`. */
+export async function exportMarkdownPageById(
+  pageId: string,
+  untitledFallback: string
+): Promise<void> {
+  const page = await appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId, appQueryClient))
+  if (page.pageType !== 'markdown') return
+  const parsed = parseMarkdownPageContent(page.content)
+  const markdown = parsed.ok ? parsed.value.markdown : ''
+  const title = markdownNoteTitle(page.title) || untitledFallback
+  downloadTextFile(`${sanitizeFileName(title)}.md`, markdown, 'text/markdown')
 }

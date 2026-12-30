@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import type { Page } from '../src/shared/contracts/pages.js'
+import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
 import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
 import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
+import { appQueryClient } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -32,6 +34,7 @@ function page(id: string, title: string, parentId: string | null): Page {
     id,
     title,
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId,
     position: 0,
@@ -113,6 +116,7 @@ async function mount(): Promise<Mounted> {
   }
   const { createRoot } = await import('react-dom/client')
 
+  appQueryClient.clear()
   const container = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(container)
   const root = createRoot(container)
@@ -184,7 +188,7 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
         return Promise.resolve(jsonResponse({ page: CREATED }))
       }
       if (url.startsWith('/api/pages')) {
-        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(PARENT)], total: 1 }))
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
@@ -211,7 +215,7 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
         return Promise.resolve(jsonResponse({ page: CREATED }))
       }
       if (url.startsWith('/api/pages')) {
-        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(PARENT)], total: 1 }))
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
@@ -237,7 +241,7 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
         return Promise.resolve(jsonResponse({ page: CREATED }))
       }
       if (url.startsWith('/api/pages')) {
-        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(PARENT)], total: 1 }))
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
@@ -263,7 +267,7 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
         return Promise.resolve(jsonResponse({ page: CREATED }))
       }
       if (url.startsWith('/api/pages')) {
-        return Promise.resolve(jsonResponse({ pages: [PARENT], total: 1 }))
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(PARENT)], total: 1 }))
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
@@ -308,9 +312,20 @@ describe('deletePages returns the server-trashed ids', () => {
         }
         return Promise.resolve(jsonResponse({ trashedIds, total: trashedIds.length }))
       }
+      if (url === '/api/pages/parent') {
+        return Promise.resolve(jsonResponse({ page: PARENT }))
+      }
+      if (url === '/api/pages/other') {
+        return Promise.resolve(jsonResponse({ page: OTHER }))
+      }
       if (url.startsWith('/api/pages')) {
         counters.listGets += 1
-        return Promise.resolve(jsonResponse({ pages: [PARENT, OTHER], total: 2 }))
+        return Promise.resolve(
+          jsonResponse({
+            pages: [pageDocumentToSummary(PARENT), pageDocumentToSummary(OTHER)],
+            total: 2
+          })
+        )
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`))
     }) as typeof fetch
@@ -324,6 +339,7 @@ describe('deletePages returns the server-trashed ids', () => {
     await call(async () => {
       mounted.controller().selectPage('parent')
     })
+    await settle()
     expect(mounted.selected()).toBe('parent')
   }
 

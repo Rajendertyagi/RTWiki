@@ -8,7 +8,7 @@
  * root rows instead of disappearing or looping forever.
  */
 
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { UI_TEXT } from '../../config/index.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
@@ -17,13 +17,13 @@ import type { TreeSort } from '../workspace/layout-preferences.js'
 export interface RtwNodeData {
   key: string
   title: string
-  type: Page['pageType']
+  type: PageSummary['pageType']
   expanded: boolean
   /** RTWiki identity payload; reaches event handlers via node.data. */
   data: {
     kind: 'page'
     pageId: string
-    pageType: Page['pageType']
+    pageType: PageSummary['pageType']
     field: null
     /** Per-page identity, carried to the render hook for the row icon. */
     icon: NoteIcon | null
@@ -38,12 +38,12 @@ export interface RtwNodeData {
 }
 
 export interface ForestNode {
-  page: Page
+  page: PageSummary
   children: ForestNode[]
 }
 
 /** Stable sibling order: position, then title, then id (deterministic). */
-export function comparePages(a: Page, b: Page): number {
+export function comparePages(a: PageSummary, b: PageSummary): number {
   if (a.position !== b.position) return a.position - b.position
   const byTitle = a.title.localeCompare(b.title)
   return byTitle !== 0 ? byTitle : a.id.localeCompare(b.id)
@@ -72,7 +72,7 @@ export const TREE_SORT_LABELS: Record<TreeSort, string> = {
   created: UI_TEXT.treeSortCreated
 }
 
-function byId(a: Page, b: Page): number {
+function byId(a: PageSummary, b: PageSummary): number {
   return a.id.localeCompare(b.id)
 }
 
@@ -84,7 +84,7 @@ function byId(a: Page, b: Page): number {
  * lexicographically, which is chronological for the server's uniform
  * timestamp format.
  */
-export function comparePagesBySort(a: Page, b: Page, sort: TreeSort): number {
+export function comparePagesBySort(a: PageSummary, b: PageSummary, sort: TreeSort): number {
   switch (sort) {
     case 'manual':
       return comparePages(a, b)
@@ -117,8 +117,8 @@ export function effectiveTreeSort(
  * Builds a forest from a flat living-page list. Nodes whose ancestors are
  * missing or cyclic are promoted to root rows so no page ever disappears.
  */
-export function buildForest(pages: Page[]): ForestNode[] {
-  const childrenOf = new Map<string | null, Page[]>()
+export function buildForest(pages: PageSummary[]): ForestNode[] {
+  const childrenOf = new Map<string | null, PageSummary[]>()
   for (const page of pages) {
     const key = page.parentId ?? null
     const bucket = childrenOf.get(key)
@@ -130,7 +130,7 @@ export function buildForest(pages: Page[]): ForestNode[] {
   const placed = new Set<string>()
   const nodes: ForestNode[] = []
 
-  const assemble = (page: Page, guard: Set<string>): ForestNode => {
+  const assemble = (page: PageSummary, guard: Set<string>): ForestNode => {
     placed.add(page.id)
     const kids = childrenOf.get(page.id) ?? []
     const childNodes: ForestNode[] = []
@@ -196,7 +196,7 @@ export function forestToNodeData(
 }
 
 /** Parent-id lookup for ancestor walks over a flat page list. */
-export function parentMap(pages: Page[]): Map<string, string | null> {
+export function parentMap(pages: PageSummary[]): Map<string, string | null> {
   const map = new Map<string, string | null>()
   for (const page of pages) map.set(page.id, page.parentId ?? null)
   return map
@@ -209,7 +209,7 @@ export function parentMap(pages: Page[]): Map<string, string | null> {
  * replaced wholesale so checks always use fresh truth.
  */
 export function buildDescendantChecker(
-  pages: Page[]
+  pages: PageSummary[]
 ): (ancestorId: string, candidateId: string) => boolean {
   const parents = parentMap(pages)
   return (ancestorId, candidateId): boolean => {
@@ -241,7 +241,7 @@ export interface DropDecisionInput {
   /** Resolved target: real page id, or null for empty-space/root append. */
   targetPageId: string | null
   region: 'before' | 'after' | 'over'
-  pages: Page[]
+  pages: PageSummary[]
   isSelfOrDescendant: (ancestorId: string, candidateId: string) => boolean
 }
 
@@ -304,7 +304,7 @@ export interface MultiDropDecisionInput {
   /** Resolved target: real page id, or null for empty-space/root append. */
   targetPageId: string | null
   region: 'before' | 'after' | 'over'
-  pages: Page[]
+  pages: PageSummary[]
   isSelfOrDescendant: (ancestorId: string, candidateId: string) => boolean
 }
 
@@ -384,7 +384,7 @@ export function resolveMultiDropMoves(input: MultiDropDecisionInput): DropMove[]
   const base = region === 'before' ? index : index + 1
   // Simulate the server's sequential remove-then-insert splice (see the
   // doc comment): `working` mirrors the destination sibling list as each
-  // move lands. Page i must end up after `base + i` siblings that are not
+  // move lands. PageSummary i must end up after `base + i` siblings that are not
   // still-unmoved dragged pages, so its insert index counts those
   // remaining dragged siblings that currently sit before it — their later
   // removal then shifts it left into its final contiguous slot instead
@@ -418,13 +418,13 @@ export function resolveMultiDropMoves(input: MultiDropDecisionInput): DropMove[]
 }
 
 /**
- * Page ids in tree display order (depth-first pre-order over the forest,
+ * PageSummary ids in tree display order (depth-first pre-order over the forest,
  * siblings in manual `position` order). Keyboard hierarchy operations
  * process a multi-selection in this order — top-down for outdent,
  * bottom-up (reversed) for indent — so the order is defined once here
  * rather than re-derived at each call site.
  */
-export function flattenForestOrder(pages: Page[]): string[] {
+export function flattenForestOrder(pages: PageSummary[]): string[] {
   const order: string[] = []
   const walk = (nodes: ForestNode[]): void => {
     for (const node of nodes) {
@@ -453,7 +453,7 @@ export function flattenForestOrder(pages: Page[]): string[] {
  * sibling list governs, exactly as before.
  */
 export function resolveIndentMove(
-  pages: Page[],
+  pages: PageSummary[],
   pageId: string,
   visibleIds?: ReadonlySet<string>
 ): DropMove | null {
@@ -483,7 +483,7 @@ export function resolveIndentMove(
  * This is the single definition the host's badge refresh uses.
  */
 export function selectedDescendantCounts(
-  pages: Page[],
+  pages: PageSummary[],
   selectedIds: Iterable<string>
 ): Map<string, number> {
   const parents = parentMap(pages)
@@ -515,7 +515,7 @@ export function selectedDescendantCounts(
  * from earlier steps in the same operation are already accounted for.
  */
 export function resolveOutdentMove(
-  pages: Page[],
+  pages: PageSummary[],
   pageId: string,
   offsetAfterAnchor = 0
 ): DropMove | null {
@@ -546,7 +546,7 @@ export function resolveOutdentMove(
  * are kept here (callers filter stale ids against the live page list)
  * because an unknown id has no ancestor chain to dedupe against.
  */
-export function dedupeAncestorIds(pages: Page[], ids: readonly string[]): string[] {
+export function dedupeAncestorIds(pages: PageSummary[], ids: readonly string[]): string[] {
   const wanted = new Set(ids)
   const parents = parentMap(pages)
   return ids.filter((id) => {

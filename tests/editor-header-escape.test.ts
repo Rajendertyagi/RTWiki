@@ -32,6 +32,7 @@ function makePage(title: string): Page {
     id: 'header-page',
     title,
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId: null,
     position: 0,

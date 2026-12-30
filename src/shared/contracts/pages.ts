@@ -1,4 +1,4 @@
-import type { NoteColor, NoteIcon, PageType } from './generated/index.js'
+import type { NoteColor, NoteIcon, PageDocument, PageType } from './generated/index.js'
 
 export type {
   BatchCreatePagesInput,
@@ -11,13 +11,17 @@ export type {
   MovePageResult,
   NoteColor,
   NoteIcon,
-  Page,
+  PageDocument,
   PageListResult,
   PageMoveInput,
+  PageSummary,
   PageType,
   SiblingRef,
   UpdatePageInput
 } from './generated/index.js'
+
+/** Backwards-compatible alias for full page document DTOs. */
+export type Page = PageDocument
 
 /**
  * Client-side convenience wrapper for `POST /api/pages`. Wire DTOs live in

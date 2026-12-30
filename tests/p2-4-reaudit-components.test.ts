@@ -1,11 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import type { Page } from '@rtwiki/shared/contracts/pages'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
 import {
   QuickEditDialog,
   type QuickEditHandle
 } from '../src/web/features/workspace/quick-edit-dialog.js'
 import { __resetPageVersionsForTests } from '../src/web/services/pages-api.js'
+import { __resetConflictsForTests, getConflictRecord } from '../src/web/services/pages-conflict.js'
 import { __resetConflictRegistryForTests } from '../src/web/services/pages-conflict-registry.js'
+import { appQueryClient } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 let dom: ReturnType<typeof sharedDom>
@@ -38,7 +42,8 @@ function makeCodePage(overrides: Partial<Page> = {}): Page {
     deletedAt: null,
     createdAt: '2026-12-20T10:00:00.000Z',
     updatedAt: '2026-12-20T10:00:00.000Z',
-    ...overrides
+    ...overrides,
+    preview: overrides.preview ?? ''
   }
 }
 
@@ -68,6 +73,7 @@ beforeAll(() => {
 beforeEach(() => {
   __resetPageVersionsForTests()
   __resetConflictRegistryForTests()
+  appQueryClient.clear()
 })
 
 afterAll(() => {
@@ -131,36 +137,50 @@ describe('P2-4 re-audit component regressions', () => {
 
     let registeredHandle: QuickEditHandle | null = null
     let resolveSave: ((page: Page) => void) | null = null
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : String(input)
+      if (url === `/api/pages/${pageV1.id}`) {
+        return new Response(JSON.stringify({ page: pageV1 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })
+    }) as typeof fetch
 
     const renderWithPages = async (pages: Page[]): Promise<void> => {
       await act(async () => {
         root.render(
           React.createElement(
-            MantineProvider,
-            null,
-            React.createElement(QuickEditDialog, {
-              initialStack: [pageV1.id],
-              pages,
-              linkablePages: [],
-              onClose: () => {
-                onCloseCalled += 1
-              },
-              onSaveContent: (_id, _content, _expectedVersion) =>
-                new Promise<Page>((resolve) => {
-                  resolveSave = resolve
-                }),
-              onPageReplaced: () => {},
-              onRenamePage: async () => null,
-              onSaveIdentity: async () => null,
-              onRegisterHandle: (handle) => {
-                registeredHandle = handle
-              },
-              onDeleteRequest: () => {},
-              onDuplicate: () => {},
-              refreshPages: () => {},
-              mainPageId: null,
-              onOpenInTab: async () => true
-            })
+            QueryClientProvider,
+            { client: appQueryClient },
+            React.createElement(
+              MantineProvider,
+              null,
+              React.createElement(QuickEditDialog, {
+                initialStack: [pageV1.id],
+                pages: pages.map(pageDocumentToSummary),
+                linkablePages: [],
+                onClose: () => {
+                  onCloseCalled += 1
+                },
+                onSaveContent: (_id, _content, _expectedVersion) =>
+                  new Promise<Page>((resolve) => {
+                    resolveSave = resolve
+                  }),
+                onPageReplaced: () => {},
+                onRenamePage: async () => null,
+                onSaveIdentity: async () => null,
+                onRegisterHandle: (handle) => {
+                  registeredHandle = handle
+                },
+                onDeleteRequest: () => {},
+                onDuplicate: () => {},
+                refreshPages: () => {},
+                mainPageId: null,
+                onOpenInTab: async () => true
+              })
+            )
           )
         )
       })
@@ -200,11 +220,18 @@ describe('P2-4 re-audit component regressions', () => {
       })
       await flushTimers(40)
 
-      // External v2 update arrives while dirty -> snapshot must stay on v1.
+      // External v2 update arrives while dirty -> snapshot must stay on v1 and record a conflict.
       expect((registeredHandle as QuickEditHandle | null)?.isDirty()).toBe(true)
       await renderWithPages([pageV2])
       expect(dom.window.document.body.textContent).toContain('Draft Title v1')
       expect(dom.window.document.body.textContent).not.toContain('External Title v2')
+      expect(getConflictRecord(pageV1.id, 'quick-edit')?.serverVersion).toBe(2)
+
+      // Clear the external conflict to exercise filtered-empty flush adoption below.
+      await act(async () => {
+        __resetConflictsForTests()
+      })
+      await flushTimers(20)
 
       // Filtered search hides the page -> dirty dialog must stay mounted with v1 snapshot.
       await renderWithPages([])

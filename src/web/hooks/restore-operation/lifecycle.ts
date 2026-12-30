@@ -6,6 +6,7 @@ import {
   type StartupRecoveryPayload,
   startRestore
 } from '../../services/backup-api.js'
+import { beginRestoreFence, releaseRestoreBlock } from '../../services/lifecycle-fence.js'
 import {
   ensureBackendStopListener,
   readDesktopStartupRecovery,
@@ -346,6 +347,10 @@ export async function startRestoreFlow(filename: string, token: string): Promise
     error: null
   })
 
+  // Engage the lifecycle fence synchronously BEFORE sending the restore POST so
+  // no new reads or writes can start and any in-flight responses are fenced.
+  beginRestoreFence()
+
   const result = await startRestore(filename, token, operationId, { timer: timerAdapter })
   if (isStale(gen)) return 'superseded'
 
@@ -379,6 +384,7 @@ export async function startRestoreFlow(filename: string, token: string): Promise
   }
 
   if (result.ok === false && 'definite' in result && result.definite) {
+    releaseRestoreBlock()
     safeClearStoredOp()
     const refreshGen = nextGeneration()
     // F5: hold restoreReady false until the read-only refresh confirms readiness.

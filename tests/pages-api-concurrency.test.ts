@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import type { Page } from '../src/shared/contracts/pages.js'
+import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
 import {
   FileNoteAmbiguousUploadError,
   reconcileAmbiguousFileNoteRevision
@@ -55,15 +56,26 @@ function makePage(id: string, overrides: Partial<Page> = {}): Page {
     icon: null,
     color: null,
     ...overrides,
+    preview: overrides.preview ?? '',
     isTemplate: overrides.isTemplate ?? false,
     isSnippet: overrides.isSnippet ?? false
   }
 }
 
-/** The list endpoint the client must call to learn a page's version. */
+/** The list endpoint returning PageSummary (strictly without content). */
 function listResponder(page: Page) {
   return (call: FetchCall): Response => {
-    if (call.method === 'GET') return jsonResponse(200, { pages: [page], total: 1 })
+    if (call.method === 'GET') {
+      return jsonResponse(200, { pages: [pageDocumentToSummary(page)], total: 1 })
+    }
+    throw new Error(`unexpected ${call.method} ${call.url}`)
+  }
+}
+
+/** The single-page document endpoint that seeds observedVersions. */
+function getResponder(page: Page) {
+  return (call: FetchCall): Response => {
+    if (call.method === 'GET') return jsonResponse(200, { page })
     throw new Error(`unexpected ${call.method} ${call.url}`)
   }
 }
@@ -89,8 +101,8 @@ afterEach(() => {
 describe('pages-api write concurrency', () => {
   it('sends the version the client last observed for the page', async () => {
     const id = '10000000-0000-0000-0000-000000000001'
-    responder = listResponder(makePage(id, { version: 3 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 3 }))
+    await api.getPage(id)
 
     responder = (call) => {
       if (call.method !== 'PATCH') throw new Error(`unexpected ${call.method}`)
@@ -108,8 +120,8 @@ describe('pages-api write concurrency', () => {
 
   it('advances its baseline after a successful write so sequential saves keep working', async () => {
     const id = '10000000-0000-0000-0000-000000000002'
-    responder = listResponder(makePage(id, { version: 1 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 1 }))
+    await api.getPage(id)
 
     let serverVersion = 1
     responder = (call) => {
@@ -126,8 +138,8 @@ describe('pages-api write concurrency', () => {
 
   it('an explicit version in the request wins over the cached baseline', async () => {
     const id = '10000000-0000-0000-0000-000000000003'
-    responder = listResponder(makePage(id, { version: 1 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 1 }))
+    await api.getPage(id)
 
     responder = () => jsonResponse(200, { page: makePage(id, { version: 8 }) })
     await api.updatePage(id, { content: 'x', version: 7 })
@@ -138,8 +150,8 @@ describe('pages-api write concurrency', () => {
 
   it('throws a distinguishable conflict error and never silently overwrites', async () => {
     const id = '10000000-0000-0000-0000-000000000004'
-    responder = listResponder(makePage(id, { version: 2 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 2 }))
+    await api.getPage(id)
 
     responder = () =>
       jsonResponse(409, {
@@ -163,8 +175,8 @@ describe('pages-api write concurrency', () => {
 
   it('does not retry a conflicted page, even after a background list refresh', async () => {
     const id = '10000000-0000-0000-0000-000000000005'
-    responder = listResponder(makePage(id, { version: 2 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 2 }))
+    await api.getPage(id)
 
     responder = () => jsonResponse(409, { error: 'changed elsewhere' })
     await expect(api.updatePage(id, { content: 'mine' })).rejects.toThrow()
@@ -183,8 +195,8 @@ describe('pages-api write concurrency', () => {
 
   it('keeps the autosave pending content and does not loop on a conflict', async () => {
     const id = '10000000-0000-0000-0000-000000000006'
-    responder = listResponder(makePage(id, { version: 2 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 2 }))
+    await api.getPage(id)
 
     let patched = 0
     responder = (call) => {
@@ -249,11 +261,17 @@ describe('pages-api write concurrency', () => {
   it('keeps the conflict scoped to the page that conflicted', async () => {
     const first = makePage('10000000-0000-0000-0000-000000000007', { version: 1 })
     const second = makePage('10000000-0000-0000-0000-000000000008', { version: 5 })
-    responder = (call) =>
-      call.method === 'GET'
-        ? jsonResponse(200, { pages: [first, second], total: 2 })
-        : jsonResponse(200, { page: first })
-    await api.listPages(undefined)
+    responder = (call) => {
+      if (call.method === 'GET' && call.url.endsWith(first.id)) {
+        return jsonResponse(200, { page: first })
+      }
+      if (call.method === 'GET' && call.url.endsWith(second.id)) {
+        return jsonResponse(200, { page: second })
+      }
+      return jsonResponse(200, { page: first })
+    }
+    await api.getPage(first.id)
+    await api.getPage(second.id)
 
     responder = (call) =>
       call.url.includes(first.id)
@@ -306,11 +324,11 @@ describe('pages-api write concurrency', () => {
 
   it('observePage is strictly monotonic and never regresses a higher version', async () => {
     const id = '10000000-0000-0000-0000-00000000000b'
-    responder = listResponder(makePage(id, { version: 5 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 5 }))
+    await api.getPage(id)
 
-    responder = listResponder(makePage(id, { version: 3 }))
-    await api.listPages(undefined)
+    responder = getResponder(makePage(id, { version: 3 }))
+    await api.getPage(id)
 
     let sentVersion: number | undefined
     responder = (call) => {

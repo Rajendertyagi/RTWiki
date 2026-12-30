@@ -19,6 +19,7 @@ function makePage(overrides: Partial<Page> = {}): Page {
     icon: null,
     color: null,
     ...overrides,
+    preview: overrides.preview ?? '',
     isTemplate: overrides.isTemplate ?? false,
     isSnippet: overrides.isSnippet ?? false
   }

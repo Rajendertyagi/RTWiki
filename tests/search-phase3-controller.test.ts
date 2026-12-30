@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import type { Page } from '../src/shared/contracts/pages.js'
+import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
 import { SearchInput } from '../src/web/components/search-input.js'
 import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
 import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
 import { __resetConflictsForTests, getConflictRecord } from '../src/web/services/pages-conflict.js'
+import { appQueryClient } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -32,6 +34,7 @@ function page(id: string, title: string, parentId: string | null, position = 0):
     id,
     title,
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId,
     position,
@@ -53,6 +56,7 @@ const TREE: Page[] = [
   page('sibling', 'Sibling', 'root', 1),
   page('other', 'Other Branch', null, 1)
 ]
+const TREE_SUMMARIES = TREE.map(pageDocumentToSummary)
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -142,6 +146,7 @@ async function mount(): Promise<Mounted> {
   const { MantineProvider } = await import('@mantine/core')
   const { createRoot } = await import('react-dom/client')
 
+  appQueryClient.clear()
   const container = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(container)
   const root = createRoot(container)
@@ -221,7 +226,7 @@ describe('sidebar filter is local and independent of global search', () => {
     globalThis.fetch = ((input: RequestInfo | URL) => {
       const url = String(input)
       urls.push(url)
-      return Promise.resolve(jsonResponse({ pages: TREE, total: TREE.length }))
+      return Promise.resolve(jsonResponse({ pages: TREE_SUMMARIES, total: TREE_SUMMARIES.length }))
     }) as typeof fetch
 
     const mounted = await mount()
@@ -289,12 +294,19 @@ describe('sequence tokens protect a newly created page', () => {
       expect(mounted.text('all-titles')).toContain('New Page')
 
       // The OLDER list resolves with a snapshot that lacks the new page.
-      listDeferreds[0]?.resolve(jsonResponse({ pages: TREE, total: TREE.length }))
+      listDeferreds[0]?.resolve(
+        jsonResponse({ pages: TREE_SUMMARIES, total: TREE_SUMMARIES.length })
+      )
       await settle()
       expect(mounted.text('all-titles')).toContain('New Page')
 
       // The NEWEST list resolves with the authoritative snapshot including it.
-      listDeferreds[1]?.resolve(jsonResponse({ pages: [newPage, ...TREE], total: TREE.length + 1 }))
+      listDeferreds[1]?.resolve(
+        jsonResponse({
+          pages: [pageDocumentToSummary(newPage), ...TREE_SUMMARIES],
+          total: TREE_SUMMARIES.length + 1
+        })
+      )
       await settle()
       expect(mounted.text('all-titles')).toContain('New Page')
     } finally {
@@ -308,10 +320,14 @@ describe('dirty-safe reconciliation and deletion confirmation', () => {
     harnessDirty = false
     globalThis.fetch = ((input: RequestInfo | URL) => {
       const url = String(input)
-      if (url.includes('q=other')) {
-        return Promise.resolve(jsonResponse({ pages: [TREE[4]], total: 1 }))
+      const matched = TREE.find((p) => url === `/api/pages/${p.id}`)
+      if (matched) {
+        return Promise.resolve(jsonResponse({ page: matched }))
       }
-      return Promise.resolve(jsonResponse({ pages: TREE, total: TREE.length }))
+      if (url.includes('q=other')) {
+        return Promise.resolve(jsonResponse({ pages: [TREE_SUMMARIES[4]], total: 1 }))
+      }
+      return Promise.resolve(jsonResponse({ pages: TREE_SUMMARIES, total: TREE_SUMMARIES.length }))
     }) as typeof fetch
 
     const mounted = await mount()
@@ -323,6 +339,7 @@ describe('dirty-safe reconciliation and deletion confirmation', () => {
       await act(async () => {
         mounted.controller().selectPage('root')
       })
+      await settle()
       expect(mounted.controller().selectedPage?.id).toBe('root')
 
       await act(async () => {
@@ -341,8 +358,14 @@ describe('dirty-safe reconciliation and deletion confirmation', () => {
   it('keeps dirty selectedPage mounted and records a conflict when a newer server version arrives', async () => {
     __resetConflictsForTests()
     harnessDirty = true
-    globalThis.fetch = (() =>
-      Promise.resolve(jsonResponse({ pages: TREE, total: TREE.length }))) as unknown as typeof fetch
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = String(input)
+      const matched = TREE.find((p) => url === `/api/pages/${p.id}`)
+      if (matched) {
+        return Promise.resolve(jsonResponse({ page: matched }))
+      }
+      return Promise.resolve(jsonResponse({ pages: TREE_SUMMARIES, total: TREE_SUMMARIES.length }))
+    }) as typeof fetch
 
     const mounted = await mount()
     try {
@@ -353,6 +376,7 @@ describe('dirty-safe reconciliation and deletion confirmation', () => {
       await act(async () => {
         mounted.controller().selectPage('root')
       })
+      await settle()
       expect(mounted.controller().selectedPage?.version).toBe(1)
 
       await act(async () => {

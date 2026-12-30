@@ -46,7 +46,7 @@ pub fn list_pages_core(
   if let Some(term) = search_term {
     let like_term = format!("%{}%", escape_like_term(term));
     let sql = format!(
-      "SELECT p.id, p.title, p.content, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version
+      "SELECT {PAGE_SUMMARY_COLUMNS_ALIASED}
        FROM pages p INNER JOIN search_index si ON si.page_id = p.id
        WHERE p.deleted_at IS NULL AND (si.title LIKE ? ESCAPE '\\' OR si.content LIKE ? ESCAPE '\\'){flag_suffix}
        ORDER BY p.updated_at DESC, p.rowid DESC LIMIT ? OFFSET ?"
@@ -56,7 +56,7 @@ pub fn list_pages_core(
       let mut stmt = conn.prepare_cached(&sql)?;
       let mut rows = stmt.query(params![like_term, like_term, options.limit, options.offset])?;
       while let Some(row) = rows.next()? {
-        pages.push(row_to_page(row)?);
+        pages.push(row_to_page_summary(row, None)?);
       }
     }
     let count_sql = format!(
@@ -74,14 +74,14 @@ pub fn list_pages_core(
   }
 
   let sql = format!(
-    "SELECT {PAGE_COLUMNS} FROM pages WHERE deleted_at IS NULL{flag_suffix} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?"
+    "SELECT {PAGE_SUMMARY_COLUMNS} FROM pages WHERE deleted_at IS NULL{flag_suffix} ORDER BY updated_at DESC, rowid DESC LIMIT ? OFFSET ?"
   );
   let mut pages = Vec::new();
   {
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![options.limit, options.offset])?;
     while let Some(row) = rows.next()? {
-      pages.push(row_to_page(row)?);
+      pages.push(row_to_page_summary(row, None)?);
     }
   }
   let count_sql =
@@ -92,6 +92,45 @@ pub fn list_pages_core(
   };
   let total = ensure_safe_js_int(total, 0, "total")?;
   Ok(PageListResult { pages, total })
+}
+
+/// Complete living page tree snapshot with snapshot-consistent `backlinkCount`
+/// in one single SQL statement (selected by WP-2-B3 benchmark over chunked `IN`
+/// and two-query approaches). Strictly never selects `content`.
+const LIST_TREE_PAGES_SQL: &str = concat!(
+  "WITH bl AS (
+     SELECT pl.target_id, COUNT(*) AS c
+     FROM page_links pl
+     INNER JOIN pages src ON src.id = pl.source_id
+     WHERE src.deleted_at IS NULL
+     GROUP BY pl.target_id
+   )
+   SELECT ",
+  page_summary_columns_aliased!(),
+  ", COALESCE(bl.c, 0) AS backlink_count
+   FROM pages p
+   LEFT JOIN bl ON bl.target_id = p.id
+   WHERE p.deleted_at IS NULL
+   ORDER BY p.parent_id, p.position, p.id"
+);
+
+/// Returns all living pages as `PageSummary` ordered deterministically by
+/// `(parent_id, position, id)` with snapshot-consistent `backlink_count`.
+pub fn list_tree_pages_core(conn: &mut Connection) -> PageResult<PageListResult> {
+  let mut stmt = conn.prepare_cached(LIST_TREE_PAGES_SQL)?;
+  let mut rows = stmt.query([])?;
+  let mut pages = Vec::new();
+  while let Some(row) = rows.next()? {
+    let backlink_count: i64 = row.get(15)?;
+    pages.push(row_to_page_summary(row, Some(backlink_count))?);
+  }
+  let total = ensure_safe_js_int(pages.len() as i64, 0, "total")?;
+  Ok(PageListResult { pages, total })
+}
+
+/// Returns the complete living tree snapshot in one `DbWorker` read closure.
+pub async fn list_tree_pages(worker: &DbWorker) -> PageResult<PageListResult> {
+  run(worker, list_tree_pages_core).await
 }
 
 /// Lists living pages (see core). Backlink counts are merged by the

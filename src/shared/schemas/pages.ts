@@ -35,15 +35,14 @@ export function isPageType(value: unknown): value is PageType {
 }
 
 /**
- * Canonical runtime schema for a returned `Page` record. Coerces additive
- * identity/flag fields so older payloads never crash the workspace, preserves
- * optional list-endpoint `backlinkCount`, and validates `version` as a
- * positive integer.
+ * Canonical runtime schema for lightweight `PageSummary` records returned by
+ * list, tree, and trash endpoints. Strictly omits `content` and carries
+ * persisted `preview` (`pages.preview_text`).
  */
-export const PageSchema = z.object({
+const PageSummaryBaseSchema = z.object({
   id: z.string().min(1),
   title: z.string(),
-  content: z.string(),
+  preview: z.string(),
   pageType: PageTypeSchema,
   parentId: z.string().nullable(),
   position: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -58,21 +57,43 @@ export const PageSchema = z.object({
   backlinkCount: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
 })
 
-export type Page = z.infer<typeof PageSchema>
+export const PageSummarySchema = PageSummaryBaseSchema.strict()
+
+export type PageSummary = z.infer<typeof PageSummarySchema>
+
+/**
+ * Canonical runtime schema for a full `PageDocument` record returned by
+ * single-page reads and mutations. Extends `PageSummary` with `content`.
+ */
+export const PageDocumentSchema = PageSummaryBaseSchema.extend({
+  content: z.string()
+})
+
+/** Backwards-compatible alias for `PageDocumentSchema`. */
+export const PageSchema = PageDocumentSchema
+
+export type PageDocument = z.infer<typeof PageDocumentSchema>
+export type Page = PageDocument
+
+/** Converts a full `PageDocument` into a `PageSummary` (strictly omitting `content`). */
+export function pageDocumentToSummary(doc: PageDocument): PageSummary {
+  const { content: _content, ...summary } = doc
+  return summary
+}
 
 export const PageEnvelopeSchema = z.object({
-  page: PageSchema
+  page: PageDocumentSchema
 })
 
 export const PagesResultSchema = z.object({
-  pages: z.array(PageSchema),
+  pages: z.array(PageSummarySchema),
   total: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 })
 
 export type PagesResult = z.infer<typeof PagesResultSchema>
 
 export const MoveReconciliationSchema = z.object({
-  page: PageSchema,
+  page: PageDocumentSchema,
   originParentId: z.string().nullable(),
   originSiblings: z.array(
     z.object({ id: z.string(), position: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) })

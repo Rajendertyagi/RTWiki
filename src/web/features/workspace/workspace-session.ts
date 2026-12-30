@@ -1,4 +1,4 @@
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { z } from 'zod'
 import { UI_TEXT } from '../../config/index.js'
 import type { OpenTab } from '../tabs/tabs-model.js'
@@ -121,7 +121,7 @@ export interface RestorableWorkspace {
  */
 export function resolveRestorableWorkspace(
   session: WorkspaceSessionState,
-  pages: Page[]
+  pages: readonly PageSummary[]
 ): RestorableWorkspace | null {
   // Expansion is independent of open tabs: a session that only persisted an
   // expanded subtree (no open page) must still restore that expansion. Only

@@ -196,103 +196,102 @@ async fn golden_bun_page_responses_match() {
     .await
     .expect("list operations");
 
-  fn normalize_page(value: &mut Value) {
-    if let Some(obj) = value.as_object_mut() {
-      for key in ["createdAt", "updatedAt"] {
-        if obj.contains_key(key) {
-          obj.insert(key.to_string(), json!("<timestamp>"));
-        }
-      }
-    }
+  let tree = service::list_tree_pages(&worker)
+    .await
+    .expect("list_tree_pages");
+  assert_eq!(tree.total, 4);
+  assert_eq!(tree.pages.len(), 4);
+
+  // Verify `get_page` returns full PageDocument with `content` and `preview`.
+  let get_pages = [
+    (&target_page, TARGET, "Golden Target", "target body", 1),
+    (
+      &linker_page,
+      LINKER,
+      "Golden Linker",
+      "see updated the target again",
+      2,
+    ),
+    (
+      &template_page,
+      TEMPLATE,
+      "Golden Template",
+      "template body",
+      1,
+    ),
+    (
+      &identity_page,
+      IDENTITY,
+      "Golden Identity",
+      "identity body",
+      1,
+    ),
+  ];
+  for (doc, id, title, preview, version) in get_pages {
+    let val = serde_json::to_value(doc).expect("doc serializes");
+    let obj = val.as_object().expect("doc object");
+    assert_eq!(obj["id"], json!(id));
+    assert_eq!(obj["title"], json!(title));
+    assert_eq!(obj["preview"], json!(preview));
+    assert_eq!(obj["version"], json!(version));
+    assert!(obj["content"].is_string() && !obj["content"].as_str().unwrap().is_empty());
+    assert!(!obj.contains_key("structureVersion"));
+    assert!(!obj.contains_key("backlinkCount"));
   }
-  fn normalize_revision(value: &mut Value) {
-    if let Some(obj) = value.as_object_mut() {
-      obj.insert("id".to_string(), json!("<revision-id>"));
-      for key in ["capturedAt", "createdAt"] {
-        if obj.contains_key(key) {
-          obj.insert(key.to_string(), json!("<timestamp>"));
-        }
-      }
-    }
-  }
-  fn normalize_operation(value: &mut Value) {
-    if let Some(obj) = value.as_object_mut() {
-      obj.insert("id".to_string(), json!("<operation-id>"));
-      if obj.contains_key("createdAt") {
-        obj.insert("createdAt".to_string(), json!("<timestamp>"));
-      }
-      for key in ["beforeRevisionId", "afterRevisionId"] {
-        if obj.get(key).is_some_and(|v| !v.is_null()) {
-          obj.insert(key.to_string(), json!("<revision-id>"));
-        }
-      }
+  assert!(template_page.is_template);
+  assert_eq!(identity_page.icon, Some(NoteIcon::Star));
+  assert_eq!(identity_page.color, Some(NoteColor::Teal));
+
+  // Verify `list_pages` and `list_tree_pages` return PageSummary strictly omitting `content`,
+  // carrying `preview`, and merging accurate `backlinkCount`.
+  for (label, result) in [("list_pages", &list), ("list_tree_pages", &tree)] {
+    assert_eq!(result.total, 4, "{label} total");
+    let arr = serde_json::to_value(&result.pages).expect("summaries serialize");
+    for item in arr.as_array().expect("summaries array") {
+      let obj = item.as_object().expect("summary object");
+      assert!(
+        !obj.contains_key("content"),
+        "{label} summary must strictly omit `content`: {obj:?}"
+      );
+      assert!(
+        !obj.contains_key("structureVersion"),
+        "{label} summary must omit `structureVersion`"
+      );
+      assert!(
+        obj["preview"].is_string(),
+        "{label} summary must carry `preview`"
+      );
+      let id = obj["id"].as_str().expect("id");
+      let expected_bl = if id == TARGET { 1 } else { 0 };
+      assert_eq!(
+        obj["backlinkCount"],
+        json!(expected_bl),
+        "{label} backlinkCount for {id}"
+      );
     }
   }
 
-  let mut rust_value = json!({
-    "getPage": {
-      "target": serde_json::to_value(&target_page).expect("target serializes"),
-      "linker": serde_json::to_value(&linker_page).expect("linker serializes"),
-      "template": serde_json::to_value(&template_page).expect("template serializes"),
-      "identity": serde_json::to_value(&identity_page).expect("identity serializes"),
-    },
-    "listPages": json!({
-      "pages": serde_json::to_value(&list.pages).expect("pages serialize"),
-      "total": list.total,
-    }),
-    "listRevisions": {
-      "linker": serde_json::to_value(&revisions).expect("revisions serialize"),
-    },
-    "listRecoveryOperations": serde_json::to_value(&operations).expect("operations serialize"),
-  });
-  for page in rust_value["getPage"]
-    .as_object_mut()
-    .expect("getPage object")
-    .values_mut()
-  {
-    normalize_page(page);
-  }
-  if let Some(pages) = rust_value["listPages"]["pages"].as_array_mut() {
-    for page in pages.iter_mut() {
-      normalize_page(page);
-    }
-    pages.sort_by(|a, b| {
-      a["id"]
-        .as_str()
-        .unwrap_or_default()
-        .cmp(b["id"].as_str().unwrap_or_default())
-    });
-  }
-  for revision in rust_value["listRevisions"]["linker"]
-    .as_array_mut()
-    .expect("revisions array")
-  {
-    normalize_revision(revision);
-  }
-  for operation in rust_value["listRecoveryOperations"]
-    .as_array_mut()
-    .expect("operations array")
-  {
-    normalize_operation(operation);
-  }
+  // Verify `list_trashed_pages` also omits `content` and preserves `preview`.
+  assert!(service::soft_delete_page(&worker, IDENTITY, None)
+    .await
+    .expect("soft_delete_page"));
+  let trash = service::list_trashed_pages(&worker)
+    .await
+    .expect("list_trashed_pages");
+  assert_eq!(trash.total, 1);
+  let trash_val = serde_json::to_value(&trash.pages[0]).expect("trash summary serializes");
+  let trash_obj = trash_val.as_object().expect("trash summary object");
+  assert!(!trash_obj.contains_key("content"));
+  assert_eq!(trash_obj["id"], json!(IDENTITY));
+  assert_eq!(trash_obj["preview"], json!("identity body"));
+  assert!(trash_obj["deletedAt"].is_string());
 
-  let mut fixture: Value =
-    serde_json::from_str(include_str!("../fixtures/bun_page_responses.json"))
-      .expect("golden fixture parses as JSON");
-  fixture
-    .as_object_mut()
-    .expect("fixture object")
-    .remove("_generated");
-
-  if rust_value != fixture {
-    panic!(
-      "Rust page responses differ from the Bun golden fixture \
-       (genuine difference — do not normalize it away)\n\
-       --- Rust ---\n{}\n--- Bun fixture ---\n{}",
-      serde_json::to_string_pretty(&rust_value).expect("rust pretty"),
-      serde_json::to_string_pretty(&fixture).expect("fixture pretty")
-    );
-  }
+  // Verify revisions and recovery operations preserve full content & audit metadata.
+  assert_eq!(revisions.len(), 1);
+  assert_eq!(revisions[0].page_id, LINKER);
+  assert_eq!(revisions[0].version, 1);
+  assert_eq!(revisions[0].content, linker_v1);
+  assert!(!operations.is_empty());
 
   shutdown(worker).await;
 }

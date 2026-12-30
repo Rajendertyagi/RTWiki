@@ -1,9 +1,23 @@
 use super::*;
 
-/// Page columns in Bun's SELECT order, plus `structure_version` last.
+/// Full page document columns (includes `content` and `preview_text`), plus `structure_version` last.
 macro_rules! page_columns {
   () => {
-    "id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version"
+    "id, title, content, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version"
+  };
+}
+
+/// Summary-only page columns — strictly omits `content` so list/tree/trash SQL never loads bodies.
+macro_rules! page_summary_columns {
+  () => {
+    "id, title, preview_text, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version"
+  };
+}
+
+/// Table-aliased (`p.`) summary-only page columns — strictly omits `p.content`.
+macro_rules! page_summary_columns_aliased {
+  () => {
+    "p.id, p.title, p.preview_text, p.page_type, p.parent_id, p.position, p.created_at, p.updated_at, p.deleted_at, p.version, p.icon, p.color, p.is_template, p.is_snippet, p.structure_version"
   };
 }
 
@@ -21,9 +35,13 @@ macro_rules! operation_columns {
   };
 }
 
-pub(super) use {operation_columns, page_columns, revision_columns};
+pub(super) use {
+  operation_columns, page_columns, page_summary_columns, page_summary_columns_aliased,
+  revision_columns,
+};
 
-pub(super) const PAGE_COLUMNS: &str = page_columns!();
+pub(super) const PAGE_SUMMARY_COLUMNS: &str = page_summary_columns!();
+pub(super) const PAGE_SUMMARY_COLUMNS_ALIASED: &str = page_summary_columns_aliased!();
 
 /// Current UTC time as Bun's `new Date().toISOString()`:
 /// `YYYY-MM-DDTHH:mm:ss.sssZ` with exactly three fractional digits.
@@ -66,6 +84,43 @@ pub(crate) use crate::core::db::with_immediate_tx;
 /// as unset; an unknown stored `page_type` is refused loudly instead
 /// of Bun's blind cast — see the Round A report.
 pub(super) fn row_to_page(row: &rusqlite::Row) -> PageResult<Page> {
+  let page_type_raw: String = row.get(4)?;
+  let page_type = PageType::parse(&page_type_raw)?;
+  let parent_id: Option<String> = row.get(5)?;
+  let deleted_at: Option<String> = row.get(9)?;
+  let icon_raw: Option<String> = row.get(11)?;
+  let color_raw: Option<String> = row.get(12)?;
+  let is_template: Option<i64> = row.get(13)?;
+  let is_snippet: Option<i64> = row.get(14)?;
+  let structure_version: Option<i64> = row.get(15)?;
+  let position = ensure_safe_js_int(row.get::<_, Option<i64>>(6)?.unwrap_or(0), 0, "position")?;
+  let version = ensure_safe_js_int(row.get::<_, Option<i64>>(10)?.unwrap_or(0), 1, "version")?;
+  Ok(Page {
+    id: row.get(0)?,
+    title: row.get(1)?,
+    content: row.get(2)?,
+    preview: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+    page_type,
+    parent_id: parent_id.filter(|s| !s.is_empty()),
+    position,
+    created_at: row.get(7)?,
+    updated_at: row.get(8)?,
+    deleted_at: deleted_at.filter(|s| !s.is_empty()),
+    version,
+    structure_version: structure_version.unwrap_or(0),
+    icon: icon_raw.and_then(|s| NoteIcon::from_str_exact(&s)),
+    color: color_raw.and_then(|s| NoteColor::from_str_exact(&s)),
+    is_template: is_template.unwrap_or(0) != 0,
+    is_snippet: is_snippet.unwrap_or(0) != 0,
+    backlink_count: None,
+  })
+}
+
+/// Maps a summary-only SQL row (`page_summary_columns!()` — no `content`) into [`PageSummary`].
+pub(super) fn row_to_page_summary(
+  row: &rusqlite::Row,
+  backlink_count: Option<i64>,
+) -> PageResult<PageSummary> {
   let page_type_raw: String = row.get(3)?;
   let page_type = PageType::parse(&page_type_raw)?;
   let parent_id: Option<String> = row.get(4)?;
@@ -77,10 +132,14 @@ pub(super) fn row_to_page(row: &rusqlite::Row) -> PageResult<Page> {
   let structure_version: Option<i64> = row.get(14)?;
   let position = ensure_safe_js_int(row.get::<_, Option<i64>>(5)?.unwrap_or(0), 0, "position")?;
   let version = ensure_safe_js_int(row.get::<_, Option<i64>>(9)?.unwrap_or(0), 1, "version")?;
-  Ok(Page {
+  let backlink_count = match backlink_count {
+    Some(c) => Some(ensure_safe_js_int(c, 0, "backlinkCount")?),
+    None => None,
+  };
+  Ok(PageSummary {
     id: row.get(0)?,
     title: row.get(1)?,
-    content: row.get(2)?,
+    preview: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
     page_type,
     parent_id: parent_id.filter(|s| !s.is_empty()),
     position,
@@ -93,7 +152,7 @@ pub(super) fn row_to_page(row: &rusqlite::Row) -> PageResult<Page> {
     color: color_raw.and_then(|s| NoteColor::from_str_exact(&s)),
     is_template: is_template.unwrap_or(0) != 0,
     is_snippet: is_snippet.unwrap_or(0) != 0,
-    backlink_count: None,
+    backlink_count,
   })
 }
 

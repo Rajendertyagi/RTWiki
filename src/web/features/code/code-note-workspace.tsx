@@ -31,6 +31,7 @@ import type { AutosaveConflictHandle } from '../pages/use-workspace-conflict.js'
 import { useAutosave } from '../rich-editor/use-autosave.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import { listTextSnippets } from '../snippets/snippet-sources.js'
+import { useSnippetDocuments } from '../snippets/use-snippet-documents.js'
 import { createCapabilityNotifier, type EditorCapabilities } from '../workspace/capabilities.js'
 import { setWordWrap, useEditorPreferences } from '../workspace/editor-preferences.js'
 import {
@@ -161,22 +162,21 @@ export default function CodeNoteWorkspace({
    * first render's list; reading through this ref keeps the extension
    * identity stable while the source always offers the current snippets.
    */
-  const linkablePagesRef = useRef(linkablePages)
+  const snippetPages = useSnippetDocuments(linkablePages, 'code')
+  const snippetPagesRef = useRef(snippetPages)
   useEffect(() => {
-    linkablePagesRef.current = linkablePages
-  }, [linkablePages])
+    snippetPagesRef.current = snippetPages
+  }, [snippetPages])
 
   /*
    * `/snippet` completion for Code snippet pages (plan F2 / T3), registered
    * through `CodeEditor`'s existing `extraExtensions` seam — the same seam
    * the Markdown workspace uses. Memoized with `[]` for the identity
-   * contract above; the factory reads the snippet list from the ref on
-   * every invocation.
+   * contract above; the factory reads the hydrated snippet list from the ref
+   * on every invocation.
    */
   const extraExtensions = useMemo(
-    () => [
-      codeSnippetCompletionExtension(() => listTextSnippets(linkablePagesRef.current, 'code'))
-    ],
+    () => [codeSnippetCompletionExtension(() => listTextSnippets(snippetPagesRef.current, 'code'))],
     []
   )
 

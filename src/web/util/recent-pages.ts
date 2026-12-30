@@ -1,4 +1,4 @@
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { z } from 'zod'
 
 /**
@@ -62,9 +62,12 @@ function saveEntries(entries: RecentPageEntry[]): void {
  * Resolves stored IDs against the current living pages, discarding deleted
  * or missing entries, preserving newest-first order.
  */
-export function resolveRecentPages(entries: RecentPageEntry[], pages: Page[]): Page[] {
+export function resolveRecentPages<T extends PageSummary>(
+  entries: RecentPageEntry[],
+  pages: T[]
+): T[] {
   const byId = new Map(pages.map((p) => [p.id, p]))
-  const out: Page[] = []
+  const out: T[] = []
   const seen = new Set<string>()
   for (const entry of entries) {
     const page = byId.get(entry.id)

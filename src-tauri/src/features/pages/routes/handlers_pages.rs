@@ -70,6 +70,16 @@ pub(crate) async fn list_pages(State(state): State<Arc<AppState>>, req: Request<
   }
 }
 
+/// Internal `GET /api/pages/tree`: complete living `PageSummary[]` + `total`
+/// in one snapshot-consistent read. Deliberately omitted from `/openapi.json`
+/// and `/api/ai/tools`.
+pub(crate) async fn list_tree(State(state): State<Arc<AppState>>) -> Response {
+  match service::list_tree_pages(&state.db).await {
+    Ok(result) => Json(json!({"pages": result.pages, "total": result.total})).into_response(),
+    Err(err) => page_error_response_with_logger(&err, &state.logger),
+  }
+}
+
 /// `POST /api/pages` (`pages.ts:151-190`).
 #[utoipa::path(
   post,

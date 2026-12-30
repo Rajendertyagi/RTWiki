@@ -1,5 +1,5 @@
 import { UnstyledButton } from '@mantine/core'
-import type { BatchMovePageInput, Page, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
@@ -27,12 +27,12 @@ export interface MoveTarget {
 }
 
 export interface PageTreeControllerHooks {
-  onRename: (id: string, title: string) => Promise<boolean>
+  onRename: (id: string, title: string, expectedVersion?: number) => Promise<boolean>
   onDuplicate: (id: string) => void
   /** Toggles template marking (context menu check-state item). */
-  onToggleTemplate?: (id: string, next: boolean) => void
+  onToggleTemplate?: (id: string, next: boolean, expectedVersion?: number) => void
   /** Toggles snippet marking (context menu check-state item). */
-  onToggleSnippet?: (id: string, next: boolean) => void
+  onToggleSnippet?: (id: string, next: boolean, expectedVersion?: number) => void
   onDelete: (id: string) => void
   /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
   onDeleteMany?: (ids: string[]) => void
@@ -68,7 +68,7 @@ export interface PageTreeControllerHooks {
 }
 
 interface PageTreeProps {
-  pages: Page[]
+  pages: PageSummary[]
   activePageId: string | null
   onOpen: (id: string) => void
   hooks: PageTreeControllerHooks
@@ -360,8 +360,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         debugLog('ui', 'ui_context_menu_action', { pageId, code: 'quickEdit' })
         callbacksRef.current.hooks.onQuickEdit?.(pageId)
       },
-      onRenameCommit: (pageId, title) => {
-        callbacksRef.current.hooks.onRename(pageId, title)
+      onRenameCommit: (pageId, title, expectedVersion) => {
+        void callbacksRef.current.hooks.onRename(pageId, title, expectedVersion)
       },
       onExpandedChange: (ids) => callbacksRef.current.onExpandedChange?.(ids),
       onSelectionChange: (ids) => {
@@ -578,7 +578,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
    * and the destination branch must be in manual order, because the
    * position math assumes it. Refusal is silent (Q15).
    */
-  const isManualMove = (move: DropMove, working: Page[]): boolean => {
+  const isManualMove = (move: DropMove, working: PageSummary[]): boolean => {
     const source = working.find((p) => p.id === move.pageId)
     if (!source) return false
     const global = treeSort ?? 'manual'
@@ -814,10 +814,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       hooks.onDuplicate(id)
     } else if (action === 'toggleTemplate') {
       const page = pages.find((p) => p.id === id)
-      if (page) hooks.onToggleTemplate?.(id, !page.isTemplate)
+      if (page) hooks.onToggleTemplate?.(id, !page.isTemplate, page.version)
     } else if (action === 'toggleSnippet') {
       const page = pages.find((p) => p.id === id)
-      if (page) hooks.onToggleSnippet?.(id, !page.isSnippet)
+      if (page) hooks.onToggleSnippet?.(id, !page.isSnippet, page.version)
     } else if (action === 'delete') {
       // Bulk when the menu opened on a selected row with a multi-selection;
       // the single path otherwise (and as the fallback when no bulk hook is
@@ -1149,7 +1149,7 @@ function typeFromAction(action: string): PageType | null {
   return null
 }
 
-function buildMoveTargets(pages: Page[]): MoveTarget[] {
+function buildMoveTargets(pages: PageSummary[]): MoveTarget[] {
   return [...pages]
     .sort((a, b) => a.position - b.position)
     .map((page) => ({

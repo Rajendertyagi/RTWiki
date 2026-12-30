@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import type { Page } from '../src/shared/contracts/pages.js'
+import type { Page, PageSummary } from '../src/shared/contracts/pages.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
@@ -23,6 +23,7 @@ function makePage(id: string, title: string): Page {
     id,
     title,
     content: '',
+    preview: '',
     pageType: 'markdown',
     parentId: null,
     position: 0,
@@ -38,7 +39,7 @@ function makePage(id: string, title: string): Page {
 }
 
 interface Harness {
-  getPages: () => Page[]
+  getPages: () => PageSummary[]
   getSelected: () => Page | null
   insertPages: (pages: Page[]) => void
   selectPage: (id: string | null) => void

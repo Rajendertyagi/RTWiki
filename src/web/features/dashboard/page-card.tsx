@@ -1,16 +1,15 @@
 import { ActionIcon, Card, Menu, UnstyledButton } from '@mantine/core'
-import type { Page } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { IconCopy, IconDotsVertical, IconTrash } from '@tabler/icons-react'
 import { PageIdentityBadge } from '../../components/page-identity-badge.js'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { formatDate } from '../../util/format-date.js'
-import { pagePreviewText } from '../../util/page-preview-text.js'
 import classes from './page-card.module.css'
 
 interface PageCardProps {
-  page: Page
+  page: PageSummary
   onOpen: (id: string) => void
   onDuplicate: (id: string) => void
   onDelete: (id: string) => void
@@ -33,7 +32,7 @@ interface PageCardProps {
  */
 export function PageCard({ page, onOpen, onDuplicate, onDelete }: PageCardProps): JSX.Element {
   const displayTitle = page.title || UI_TEXT.untitledPage
-  const preview = pagePreviewText(page)
+  const preview = page.preview
   const isVisual = page.pageType === 'diagram'
 
   return (

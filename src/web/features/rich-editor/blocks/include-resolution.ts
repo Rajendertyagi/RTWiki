@@ -27,7 +27,10 @@ export interface IncludePage {
   id: string
   title: string
   pageType: PageType
-  content: string
+  /** Canonical stored content, or `undefined` when only a PageSummary is loaded. */
+  content?: string
+  /** Async document hydration state when loaded via TanStack Query. */
+  loadState?: 'ready' | 'loading' | 'error'
   /** A trashed page is not includable; absent means living. */
   deletedAt?: string | null
 }
@@ -49,6 +52,8 @@ export interface IncludePreview {
 
 export type IncludeResolution =
   | { kind: 'ok'; page: IncludePage; preview: IncludePreview }
+  | { kind: 'loading' }
+  | { kind: 'error' }
   | { kind: 'missing' }
   | { kind: 'cycle' }
   | { kind: 'too-deep' }
@@ -91,6 +96,22 @@ function nestedIncludeTargets(blocks: unknown, out: string[], depth: number): vo
   }
 }
 
+/**
+ * Parses a canonical BlockNote JSON string and extracts nested `include` block
+ * target IDs (bounded by the block walker depth cap).
+ */
+export function extractNestedIncludeTargets(content: string): string[] {
+  let parsed: unknown = null
+  try {
+    parsed = JSON.parse(content)
+  } catch {
+    return []
+  }
+  const targets: string[] = []
+  nestedIncludeTargets(parsed, targets, 0)
+  return targets
+}
+
 /** Builds the safe preview for one resolved page, following nested includes. */
 function previewForPage(
   page: IncludePage,
@@ -98,17 +119,11 @@ function previewForPage(
   ancestorIds: readonly string[],
   depth: number
 ): IncludePreview {
+  const content = page.content ?? ''
   switch (page.pageType) {
     case 'rich': {
-      const base = richPlainText(page.content)
-      let parsed: unknown = null
-      try {
-        parsed = JSON.parse(page.content)
-      } catch {
-        parsed = null
-      }
-      const targets: string[] = []
-      nestedIncludeTargets(parsed, targets, 0)
+      const base = richPlainText(content)
+      const targets = extractNestedIncludeTargets(content)
       const extras: string[] = []
       for (const target of targets) {
         const nested = resolveInclude(target, pages, {
@@ -127,15 +142,15 @@ function previewForPage(
     case 'html':
       // htmlPlainText strips tags and scripts; the include never mounts the
       // sandboxed HTML preview, so no authored JS can run here.
-      return { text: htmlPlainText(page.content), kind: 'html' }
+      return { text: htmlPlainText(content), kind: 'html' }
     case 'markdown':
-      return { text: markdownPlainText(page.content), kind: 'markdown' }
+      return { text: markdownPlainText(content), kind: 'markdown' }
     case 'code':
-      return { text: codePlainText(page.content), kind: 'code' }
+      return { text: codePlainText(content), kind: 'code' }
     case 'file':
-      return { text: filePlainText(page.content), kind: 'file' }
+      return { text: filePlainText(content), kind: 'file' }
     case 'diagram':
-      return { text: emptyPlainText(page.content), kind: 'diagram' }
+      return { text: emptyPlainText(content), kind: 'diagram' }
     case 'render':
       // Active Render Notes are excluded before this point; kept exhaustive so
       // a future type cannot silently inherit another branch's renderer.
@@ -163,6 +178,8 @@ export function resolveInclude(
   if (page === undefined) return { kind: 'missing' }
   // Active Render Notes are deliberately excluded from inclusion for now.
   if (page.pageType === 'render') return { kind: 'excluded' }
+  if (page.loadState === 'error') return { kind: 'error' }
+  if (page.loadState === 'loading' || page.content === undefined) return { kind: 'loading' }
   return {
     kind: 'ok',
     page,

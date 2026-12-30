@@ -408,3 +408,126 @@ async fn update_cas_and_validation() {
 // ---------------------------------------------------------------------------
 // Duplicate, single delete
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn get_pages_tree_returns_ordered_summaries_without_content_and_with_backlinks() {
+  let fx = make_fixture();
+
+  let root_b = json_body(
+    &post_json(
+      &fx.router,
+      "/api/pages",
+      &json!({
+        "title": "Root B",
+        "pageType": "markdown",
+        "content": json!({"version": 1, "markdown": "# Root B body"}).to_string()
+      }),
+    )
+    .await,
+  )["page"]["id"]
+    .as_str()
+    .unwrap()
+    .to_string();
+
+  let root_a = json_body(
+    &post_json(
+      &fx.router,
+      "/api/pages",
+      &json!({
+        "title": "Root A",
+        "pageType": "rich",
+        "content": json!([{"type":"paragraph","content":[{"type":"link","href":format!("#/page/{root_b}"),"content":[{"type":"text","text":"to B"}]}]}]).to_string()
+      }),
+    )
+    .await,
+  )["page"]["id"]
+    .as_str()
+    .unwrap()
+    .to_string();
+
+  let child = json_body(
+    &post_json(
+      &fx.router,
+      "/api/pages",
+      &json!({
+        "title": "Child of A",
+        "pageType": "markdown",
+        "parentId": root_a,
+        "content": json!({"version": 1, "markdown": "child preview text"}).to_string()
+      }),
+    )
+    .await,
+  )["page"]["id"]
+    .as_str()
+    .unwrap()
+    .to_string();
+
+  // Trashed linker should NOT count toward Root B's backlinkCount or appear in tree.
+  let trashed_linker = json_body(
+    &post_json(
+      &fx.router,
+      "/api/pages",
+      &json!({
+        "title": "Trashed Linker",
+        "pageType": "rich",
+        "content": json!([{"type":"paragraph","content":[{"type":"link","href":format!("#/page/{root_b}"),"content":[{"type":"text","text":"trashed link"}]}]}]).to_string()
+      }),
+    )
+    .await,
+  )["page"]["id"]
+    .as_str()
+    .unwrap()
+    .to_string();
+  let del = delete(&fx.router, &format!("/api/pages/{trashed_linker}")).await;
+  assert_eq!(del.status, StatusCode::OK);
+
+  // GET /api/pages/tree returns all living pages in one summary call.
+  let res = get(&fx.router, "/api/pages/tree").await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  let body = json_body(&res);
+  assert_eq!(body["total"], 3);
+  let pages = body["pages"].as_array().unwrap();
+  assert_eq!(pages.len(), 3);
+
+  for item in pages {
+    let obj = item.as_object().unwrap();
+    assert!(
+      !obj.contains_key("content"),
+      "tree summary must strictly omit `content`: {obj:?}"
+    );
+    assert!(
+      obj["preview"].is_string(),
+      "tree summary must include `preview`"
+    );
+    assert!(
+      obj["backlinkCount"].is_number(),
+      "tree summary must include `backlinkCount`"
+    );
+  }
+
+  let by_id = |id: &str| {
+    pages
+      .iter()
+      .find(|p| p["id"].as_str() == Some(id))
+      .expect("page in tree")
+  };
+  assert_eq!(by_id(&root_b)["backlinkCount"], 1);
+  assert_eq!(by_id(&root_b)["preview"], "Root B body");
+  assert_eq!(by_id(&root_a)["backlinkCount"], 0);
+  assert_eq!(by_id(&child)["parentId"], root_a);
+  assert_eq!(by_id(&child)["preview"], "child preview text");
+
+  // GET /api/pages/{id} still returns full PageDocument with both `content` and `preview`.
+  let doc_res = get(&fx.router, &format!("/api/pages/{root_b}")).await;
+  assert_eq!(doc_res.status, StatusCode::OK);
+  let doc = &json_body(&doc_res)["page"];
+  assert_eq!(
+    doc["content"],
+    json!({"version": 1, "markdown": "# Root B body"}).to_string()
+  );
+  assert_eq!(doc["preview"], "Root B body");
+
+  // Wrong method on /api/pages/tree returns JSON 404 (matching router fallback contract).
+  let wrong = post_json(&fx.router, "/api/pages/tree", &json!({})).await;
+  assert_eq!(wrong.status, StatusCode::NOT_FOUND);
+}

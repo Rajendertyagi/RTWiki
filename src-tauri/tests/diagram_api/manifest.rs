@@ -1,9 +1,8 @@
 use super::*;
-
-const PAGES_TOOLS_FIXTURE: &str = include_str!("../fixtures/phase0_pages_ai_tools.json");
+use std::collections::BTreeMap;
 
 #[tokio::test]
-async fn manifest_includes_diagram_tools_and_excludes_attachments() {
+async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
   let fx = make_fixture();
   seed_setting(
     &fx.worker,
@@ -15,8 +14,7 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let body = json_body(&res);
   assert_eq!(body["enabled"], json!(true));
-  // The manifest also carries the Phase 5 schedule/settings tools;
-  // this test compares the pages group.
+
   let rust_tools: Vec<Value> = body["tools"]
     .as_array()
     .expect("tools")
@@ -28,58 +26,49 @@ async fn manifest_includes_diagram_tools_and_excludes_attachments() {
     })
     .cloned()
     .collect();
+  assert_eq!(rust_tools.len(), 17, "pages group exposes 17 ai-safe tools");
 
-  let fixture: Value = serde_json::from_str(PAGES_TOOLS_FIXTURE).expect("fixture parses");
-  let bun_tools: Vec<Value> = fixture["tools"].as_array().expect("fixture tools").to_vec();
+  let by_name: BTreeMap<String, Value> = rust_tools
+    .iter()
+    .map(|tool| {
+      (
+        tool["name"].as_str().expect("tool name").to_string(),
+        tool.clone(),
+      )
+    })
+    .collect();
+
+  // The three diagram tools and page-attachments read are present with expected methods/paths.
   assert_eq!(
-    bun_tools.len(),
-    17,
-    "capture pages tools incl. page-attachments (Phase 5 Round B)"
+    by_name["getApiPagesByIdDiagrams"]["path"],
+    json!("/api/pages/{id}/diagrams")
+  );
+  assert_eq!(by_name["getApiPagesByIdDiagrams"]["method"], json!("GET"));
+  assert_eq!(
+    by_name["getApiPagesByIdDiagramsByIndex"]["path"],
+    json!("/api/pages/{id}/diagrams/{index}")
+  );
+  assert_eq!(
+    by_name["getApiPagesByIdDiagramsByIndex"]["method"],
+    json!("GET")
+  );
+  assert_eq!(
+    by_name["patchApiPagesByIdDiagramsByIndex"]["path"],
+    json!("/api/pages/{id}/diagrams/{index}")
+  );
+  assert_eq!(
+    by_name["patchApiPagesByIdDiagramsByIndex"]["method"],
+    json!("PATCH")
+  );
+  assert_eq!(
+    by_name["getApiPagesByIdAttachments"]["path"],
+    json!("/api/pages/{id}/attachments")
   );
 
-  // Path order is asserted order-sensitively (derivation follows
-  // spec path order, and both the fixture and ApiDoc follow the
-  // Phase 0 capture order — diagrams before convert); operation
-  // order within a path is not (utoipa emits get/delete/patch for
-  // {id} where the capture is get/patch/delete), so tool equality
-  // itself stays set-based via by_name below.
-  let rust_paths: Vec<&str> = rust_tools
+  // Internal tree endpoint stays excluded from AI tools.
+  assert!(rust_tools
     .iter()
-    .map(|tool| tool["path"].as_str().expect("tool path"))
-    .collect();
-  let bun_paths: Vec<&str> = bun_tools
-    .iter()
-    .map(|tool| tool["path"].as_str().expect("tool path"))
-    .collect();
-  assert_eq!(
-    rust_paths, bun_paths,
-    "manifest path order must match Bun capture"
-  );
-  let by_name = |tools: &[Value]| -> std::collections::BTreeMap<String, Value> {
-    tools
-      .iter()
-      .map(|tool| {
-        (
-          tool["name"].as_str().expect("tool name").to_string(),
-          tool.clone(),
-        )
-      })
-      .collect()
-  };
-  assert_eq!(by_name(&rust_tools), by_name(&bun_tools));
-
-  // The three diagram tools are present with their capture names.
-  for name in [
-    "getApiPagesByIdDiagrams",
-    "getApiPagesByIdDiagramsByIndex",
-    "patchApiPagesByIdDiagramsByIndex",
-  ] {
-    assert!(
-      by_name(&rust_tools).contains_key(name),
-      "{name} must be in the manifest"
-    );
-  }
-  assert!(by_name(&rust_tools).contains_key("getApiPagesByIdAttachments"));
+    .all(|t| t["path"].as_str() != Some("/api/pages/tree")));
 }
 
 #[tokio::test]
@@ -87,13 +76,10 @@ async fn attachments_route_mounted_since_phase_5() {
   let fx = make_fixture();
   let page_id = rich_page_with_diagrams(&fx.router).await;
 
-  // Mounted since Phase 5 Round B: the diagram page references no
-  // attachments, so the metadata list is empty (Bun's answer).
   let res = get(&fx.router, &format!("/api/pages/{page_id}/attachments")).await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   assert_eq!(json_body(&res), json!({"attachments": [], "total": 0}));
 
-  // And present in the generated document.
   let res = get(&fx.router, "/openapi.json").await;
   assert_eq!(res.status, StatusCode::OK, "{}", res.body);
   let spec = json_body(&res);

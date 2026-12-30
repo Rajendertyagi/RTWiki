@@ -2,7 +2,7 @@ use super::*;
 
 const LIST_TRASHED_PAGES_SQL: &str = concat!(
   "SELECT ",
-  page_columns!(),
+  page_summary_columns!(),
   " FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
 );
 
@@ -127,7 +127,7 @@ pub fn list_trashed_pages_core(conn: &mut Connection) -> PageResult<PageListResu
   let mut rows = stmt.query([])?;
   let mut pages = Vec::new();
   while let Some(row) = rows.next()? {
-    pages.push(row_to_page(row)?);
+    pages.push(row_to_page_summary(row, None)?);
   }
   let total = ensure_safe_js_int(pages.len() as i64, 0, "total")?;
   Ok(PageListResult { pages, total })

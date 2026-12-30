@@ -96,8 +96,8 @@ pub use pages_crud::{
 };
 pub use queries::{
   latest_pre_delete_revision_id, list_backlinks, list_outgoing_links, list_page_revisions,
-  list_pages, list_recovery_operations, list_trashed_pages, permanently_delete_page,
-  prune_recovery_data, BacklinkEntry,
+  list_pages, list_recovery_operations, list_trashed_pages, list_tree_pages,
+  permanently_delete_page, prune_recovery_data, BacklinkEntry,
 };
 pub use restore::{
   restore_page, restore_page_from_latest_snapshot, restore_pages, RestorePageInput,

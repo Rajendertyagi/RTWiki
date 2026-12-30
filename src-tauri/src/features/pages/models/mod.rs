@@ -58,7 +58,7 @@ pub use links::{
 };
 pub use records::{
   BacklinkRef, ChildSnapshot, ListPagesOptions, MovePageResult, OperationRecord, Page,
-  PageListResult, PruneResult, RevisionSnapshot, SiblingRef,
+  PageDocument, PageListResult, PageSummary, PruneResult, RevisionSnapshot, SiblingRef,
 };
 pub use recovery::{OperationKind, OperationStatus, RecoveryActor, RevisionCaptureKind};
 pub use text::{is_schema_uuid, is_uuid, js_trim, truncate_utf16_boundary, utf16_len};

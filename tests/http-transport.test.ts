@@ -377,6 +377,7 @@ function samplePage(overrides: Record<string, unknown> = {}): Record<string, unk
     id: '11111111-1111-4111-8111-111111111111',
     title: 'Sample',
     content: '',
+    preview: '',
     pageType: 'rich',
     parentId: null,
     position: 0,
@@ -390,6 +391,11 @@ function samplePage(overrides: Record<string, unknown> = {}): Record<string, unk
     isSnippet: false,
     ...overrides
   }
+}
+
+function samplePageSummary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const { content: _content, ...summary } = samplePage(overrides)
+  return summary
 }
 
 describe('P2-3 audit regression coverage', () => {
@@ -407,7 +413,7 @@ describe('P2-3 audit regression coverage', () => {
     globalThis.fetch = (async () =>
       new Response(
         JSON.stringify({
-          pages: [samplePage({ backlinkCount: 4 })],
+          pages: [samplePageSummary({ backlinkCount: 4 })],
           total: 1
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
@@ -768,7 +774,7 @@ describe('P2-3 audit regression coverage', () => {
     const id = '44444444-4444-4444-8444-444444444444'
 
     globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ pages: [samplePage({ id, version: 0 })], total: 1 }), {
+      new Response(JSON.stringify({ pages: [samplePageSummary({ id, version: 0 })], total: 1 }), {
         status: 200,
         headers: { 'content-type': 'application/json' }
       })) as unknown as typeof fetch

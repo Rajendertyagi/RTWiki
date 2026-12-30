@@ -23,7 +23,7 @@ import {
   renderUnknownDirective,
   setColumnsDividerLabel
 } from './markdown-columns.js'
-import { createIncludeHandler } from './markdown-include.js'
+import { createIncludeHandler, type MarkdownIncludeLookupResult } from './markdown-include.js'
 import { mermaidHtml } from './markdown-mermaid.js'
 import { mathTextGithubRule } from './math-inline-github-rule.js'
 import { wikiLinkHtml, wikiLinkTextRule } from './wiki-link-inline-rule.js'
@@ -247,6 +247,8 @@ setColumnsDividerLabel(UI_TEXT.columnsResizeLabel)
 export interface MarkdownRenderOptions {
   resolvePageTitle?: (id: string) => string | undefined
   resolvePageContent?: (id: string) => string | undefined
+  resolveInclude?: (id: string) => MarkdownIncludeLookupResult
+  onTargetReferenced?: (id: string) => void
   hostPageId?: string
 }
 
@@ -280,14 +282,13 @@ export interface MarkdownRenderOptions {
  * re-sanitises the composed document.
  */
 function buildMarkdownOptions(
-  resolvers: {
-    resolvePageTitle: (id: string) => string | undefined
-    resolvePageContent: (id: string) => string | undefined
-  },
+  resolvers: MarkdownRenderOptions,
   ancestors: readonly string[],
   depth: number
 ): Options {
-  const { resolvePageTitle, resolvePageContent } = resolvers
+  const resolvePageTitle = resolvers.resolvePageTitle ?? ((): string | undefined => undefined)
+  const resolvePageContent = resolvers.resolvePageContent ?? ((): string | undefined => undefined)
+  const { resolveInclude, onTargetReferenced } = resolvers
   return {
     extensions: [
       // YAML (`---`) and TOML (`+++`) frontmatter, first and before GFM:
@@ -420,6 +421,8 @@ function buildMarkdownOptions(
         ...DIRECTIVE_HTML_OPTIONS,
         include: createIncludeHandler({
           resolvePageContent,
+          resolveInclude,
+          onTargetReferenced,
           resolvePageTitle,
           ancestors,
           depth,
@@ -485,13 +488,7 @@ export type MarkdownOptions = Options
  * builder's note).
  */
 export function createMarkdownOptions(options: MarkdownRenderOptions = {}): MarkdownOptions {
-  const resolvePageTitle = options.resolvePageTitle ?? ((): string | undefined => undefined)
-  const resolvePageContent = options.resolvePageContent ?? ((): string | undefined => undefined)
-  return buildMarkdownOptions(
-    { resolvePageTitle, resolvePageContent },
-    options.hostPageId ? [options.hostPageId] : [],
-    0
-  )
+  return buildMarkdownOptions(options, options.hostPageId ? [options.hostPageId] : [], 0)
 }
 
 /**

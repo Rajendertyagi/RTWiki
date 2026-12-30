@@ -3,6 +3,10 @@ import {
   IMPORT_PREVIEW_MAX_FILES_PER_PREVIEW
 } from '@rtwiki/shared/constants'
 import { isApiErrorCode } from '@rtwiki/shared/contracts/errors'
+import { ApiError } from './api-error.js'
+import { getLifecycleGeneration, isRestoreBlocked, isRestoreExemptUrl } from './lifecycle-fence.js'
+
+export { ApiError }
 
 export interface TimerAdapter {
   setTimeout: (fn: () => void, ms: number) => ReturnType<typeof globalThis.setTimeout>
@@ -28,29 +32,6 @@ export const GET_RETRY_ATTEMPTS = 2
 export const GET_RETRY_DEADLINE_MS = 12_000
 export const MAX_ERROR_BODY_BYTES = 16_384
 const RETRYABLE_STATUSES = new Set([502, 503, 504])
-
-/** Normalized HTTP/transport failure surfaced by `src/web/services/http.ts`. */
-export class ApiError extends Error {
-  readonly status?: number
-  readonly code: string
-  readonly retryable: boolean
-  readonly rawBody?: string
-
-  constructor(options: {
-    status?: number
-    code: string
-    message: string
-    retryable: boolean
-    rawBody?: string
-  }) {
-    super(options.message)
-    this.name = 'ApiError'
-    this.status = options.status
-    this.code = options.code
-    this.retryable = options.retryable
-    this.rawBody = options.rawBody
-  }
-}
 
 export interface SafeParseLike<T> {
   safeParse(input: unknown): { success: true; data: T } | { success: false }
@@ -430,6 +411,16 @@ export async function requestJson<T>(
   const deadline = nowMs() + retryDeadlineMs
   const perAttemptTimeout = timeoutMs ?? defaultTimeoutForMethod(method)
 
+  const exemptFromRestoreFence = isRestoreExemptUrl(input)
+  if (!exemptFromRestoreFence && isRestoreBlocked()) {
+    throw new ApiError({
+      code: 'restore_in_progress',
+      message: 'Database restoration is in progress.',
+      retryable: false
+    })
+  }
+  const startLifecycleGen = getLifecycleGeneration()
+
   let lastError: unknown
   for (let attempt = 1; attempt <= attemptCap; attempt += 1) {
     if (callerSignal?.aborted) {
@@ -455,6 +446,13 @@ export async function requestJson<T>(
         throw bodyError instanceof ApiError
           ? bodyError
           : invalidResponseError(response.status, 'unreadable response', fallbackError)
+      }
+      if (!exemptFromRestoreFence && getLifecycleGeneration() !== startLifecycleGen) {
+        throw new ApiError({
+          code: 'lifecycle_fenced',
+          message: 'Request superseded by database restoration.',
+          retryable: false
+        })
       }
       if (response.status === 204 || text.trim().length === 0) {
         return parseWithSchema<T>(undefined, schema, response.status, fallbackError)
