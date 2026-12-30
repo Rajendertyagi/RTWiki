@@ -10,17 +10,16 @@ use crate::core::error::{json_error, ApiErrorCode};
 use crate::core::logging::SharedLogger;
 use crate::core::state::AppState;
 use crate::features::attachments::models::{
-  accepted_document_format_for, content_disposition, has_extracted_text, AttachmentKind,
-  AttachmentVisibility, DOCUMENT_CONTENT_SECURITY_POLICY,
+  accepted_document_format_for, has_extracted_text, AttachmentVisibility,
+  DOCUMENT_CONTENT_SECURITY_POLICY,
 };
 use crate::features::attachments::repo;
 use crate::features::attachments::service::{self, AttachmentDownload};
 use crate::http::query::{is_integer, js_number, query_first};
-use crate::http::with_document_csp;
 use axum::{
   body::Body,
   extract::{Path, Request, State},
-  http::{header, HeaderValue, StatusCode},
+  http::{header, HeaderMap, HeaderValue, Method, StatusCode},
   response::{IntoResponse, Response},
   Json,
 };
@@ -131,59 +130,53 @@ fn blob_stream(
 /// Builds the byte-serving response shared by download and view
 /// (`attachment-routes.ts:384-414,460-481`): stored mime, nosniff,
 /// `private, no-cache`, quoted-id ETag, and a content length declared
-/// from the blob's actual length. The body is streamed slice by slice, not
-/// held whole. Documents additionally carry the disposition and the
-/// per-response document CSP (promoted by the outermost middleware, as
-/// Bun's `DOCUMENT_CSP_KEY` override is).
+/// from the blob's actual length. Evaluates RFC 9110 `If-None-Match` and
+/// `HEAD` before spawning `blob_stream` so `304 Not Modified` and `HEAD`
+/// perform zero BLOB chunk reads. Documents additionally carry the
+/// disposition and the per-response document CSP (promoted by the outermost
+/// middleware, as Bun's `DOCUMENT_CSP_KEY` override is).
 pub(super) fn serve_bytes(
   worker: Arc<DbWorker>,
   download: AttachmentDownload,
   disposition_kind: &str,
   csp: &str,
   logger: &SharedLogger,
+  method: &Method,
+  request_headers: &HeaderMap,
 ) -> Response {
   let record = &download.record;
   let blob_len = download.blob_len.expect("checked by caller");
-  let mut response = Response::new(Body::from_stream(blob_stream(
-    worker,
-    record.id.clone(),
-    blob_len,
-    logger.clone(),
-  )));
+
+  if super::etag::if_none_match_matches(request_headers, record.id.as_bytes()) {
+    // Use an unsized empty stream rather than `Body::empty()` so Axum's router
+    // does not synthesize `Content-Length: 0` on a `304 Not Modified` response
+    // (RFC 9110 §8.6 forbids a `Content-Length` that disagrees with the 200 payload).
+    let empty_stream = futures_util::stream::empty::<Result<Bytes, std::io::Error>>();
+    let mut response = Response::new(Body::from_stream(empty_stream));
+    *response.status_mut() = StatusCode::NOT_MODIFIED;
+    return super::etag::finalize_byte_response(response, record, disposition_kind, csp);
+  }
+
+  let body = if *method == Method::HEAD {
+    Body::empty()
+  } else {
+    Body::from_stream(blob_stream(
+      worker,
+      record.id.clone(),
+      blob_len,
+      logger.clone(),
+    ))
+  };
+  let mut response = Response::new(body);
   let headers = response.headers_mut();
   let mime = HeaderValue::from_str(&record.mime_type)
     .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
   headers.insert(header::CONTENT_TYPE, mime);
   headers.insert(
-    header::X_CONTENT_TYPE_OPTIONS,
-    HeaderValue::from_static("nosniff"),
-  );
-  headers.insert(
-    header::CACHE_CONTROL,
-    HeaderValue::from_static("private, no-cache"),
-  );
-  if let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", record.id)) {
-    headers.insert(header::ETAG, etag);
-  }
-  headers.insert(
     header::CONTENT_LENGTH,
     HeaderValue::from_str(&blob_len.max(0).to_string()).expect("digits are a valid header value"),
   );
-  if record.kind == AttachmentKind::Document {
-    let fallback_ext = accepted_document_format_for(Some(&record.mime_type))
-      .map(|format| format.ext)
-      .unwrap_or("bin");
-    let disposition = content_disposition(
-      disposition_kind,
-      record.original_name.as_deref(),
-      fallback_ext,
-    );
-    if let Ok(value) = HeaderValue::from_str(&disposition) {
-      headers.insert(header::CONTENT_DISPOSITION, value);
-    }
-    return with_document_csp(response, csp);
-  }
-  response
+  super::etag::finalize_byte_response(response, record, disposition_kind, csp)
 }
 
 /// `GET /api/attachments/{id}` (`attachment-routes.ts:362-416`): forced
@@ -206,6 +199,8 @@ pub(super) fn serve_bytes(
 pub(crate) async fn download_attachment(
   State(state): State<Arc<AppState>>,
   Path(id): Path<String>,
+  method: Method,
+  headers: HeaderMap,
 ) -> Response {
   match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => {
@@ -218,6 +213,8 @@ pub(crate) async fn download_attachment(
         "attachment",
         DOCUMENT_CONTENT_SECURITY_POLICY,
         &state.logger,
+        &method,
+        &headers,
       )
     }
     Ok(None) => not_found(),
@@ -344,6 +341,18 @@ mod tests {
       .map(|frame| frame.map(|frame| frame.into_data().expect("data frame")))
   }
 
+  fn serve_get(worker: Arc<DbWorker>, dl: AttachmentDownload, logger: &SharedLogger) -> Response {
+    serve_bytes(
+      worker,
+      dl,
+      "attachment",
+      DOCUMENT_CONTENT_SECURITY_POLICY,
+      logger,
+      &Method::GET,
+      &HeaderMap::new(),
+    )
+  }
+
   #[tokio::test]
   async fn streamed_body_equals_stored_bytes_across_chunks() {
     let env = TestWorker::start("stream").await;
@@ -377,11 +386,9 @@ mod tests {
       .expect("row");
     assert_eq!(download.blob_len, Some(len));
 
-    let response = serve_bytes(
+    let response = serve_get(
       env.worker.clone(),
       download,
-      "attachment",
-      DOCUMENT_CONTENT_SECURITY_POLICY,
       &CapturingLogger::default().shared(),
     );
     assert_eq!(
@@ -422,11 +429,9 @@ mod tests {
       .await
       .expect("download read")
       .expect("row");
-    let mut body = serve_bytes(
+    let mut body = serve_get(
       env.worker.clone(),
       download,
-      "attachment",
-      DOCUMENT_CONTENT_SECURITY_POLICY,
       &CapturingLogger::default().shared(),
     )
     .into_body();
@@ -490,14 +495,7 @@ mod tests {
       .expect("download read")
       .expect("row");
     let logger = CapturingLogger::default();
-    let mut body = serve_bytes(
-      env.worker.clone(),
-      download,
-      "attachment",
-      DOCUMENT_CONTENT_SECURITY_POLICY,
-      &logger.shared(),
-    )
-    .into_body();
+    let mut body = serve_get(env.worker.clone(), download, &logger.shared()).into_body();
 
     next_frame(&mut body)
       .await

@@ -1,5 +1,11 @@
 use super::*;
 
+const LIST_TRASHED_PAGES_SQL: &str = concat!(
+  "SELECT ",
+  page_columns!(),
+  " FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+);
+
 /// Soft-deletes a page and promotes its direct living children into
 /// the deleted page's parent at the deleted page's former position,
 /// preserving relative order. Everything (pre-delete revision, page
@@ -117,10 +123,7 @@ pub fn soft_delete_page<'a>(
 /// All soft-deleted pages ordered by `deleted_at` descending (Bun has
 /// no tie-break here; ties keep storage order). `total` is the count.
 pub fn list_trashed_pages_core(conn: &mut Connection) -> PageResult<PageListResult> {
-  let sql = format!(
-    "SELECT {PAGE_COLUMNS} FROM pages WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(LIST_TRASHED_PAGES_SQL)?;
   let mut rows = stmt.query([])?;
   let mut pages = Vec::new();
   while let Some(row) = rows.next()? {

@@ -13,7 +13,7 @@ use crate::http::query::query_first;
 use axum::{
   body::Body,
   extract::{Path, Request, State},
-  http::StatusCode,
+  http::{HeaderMap, Method, StatusCode},
   response::{IntoResponse, Response},
   Json,
 };
@@ -77,6 +77,8 @@ pub(crate) async fn list_trash(State(state): State<Arc<AppState>>) -> Response {
 pub(crate) async fn view_attachment(
   State(state): State<Arc<AppState>>,
   Path(id): Path<String>,
+  method: Method,
+  headers: HeaderMap,
 ) -> Response {
   match service::get_download(&state.db, &id).await {
     Ok(Some(download)) => {
@@ -99,6 +101,8 @@ pub(crate) async fn view_attachment(
         "inline",
         DOCUMENT_VIEW_CONTENT_SECURITY_POLICY,
         &state.logger,
+        &method,
+        &headers,
       )
     }
     Ok(None) => not_found(),

@@ -378,3 +378,240 @@ async fn text_endpoint_contract() {
   assert_eq!(body["format"], json!("doc"));
   assert_eq!(body["extracted"], json!(false));
 }
+
+// ---------------------------------------------------------------------------
+// ETag conditional requests (RFC 9110) and HEAD
+// ---------------------------------------------------------------------------
+
+async fn send_with_inm(
+  router: &axum::Router,
+  method: Method,
+  path: &str,
+  inm_headers: &[&[u8]],
+) -> Response {
+  use tower::ServiceExt;
+
+  let mut builder = axum::http::Request::builder()
+    .method(method)
+    .uri(format!("http://127.0.0.1:8080{path}"))
+    .header("host", "127.0.0.1:8080");
+  for raw in inm_headers {
+    builder = builder.header(
+      axum::http::header::IF_NONE_MATCH,
+      axum::http::HeaderValue::from_bytes(raw).expect("header bytes"),
+    );
+  }
+  let request = builder
+    .body(axum::body::Body::empty())
+    .expect("build request");
+  let response = router
+    .clone()
+    .oneshot(request)
+    .await
+    .expect("oneshot must succeed");
+  let status = response.status();
+  let headers = response.headers().clone();
+  let bytes = axum::body::to_bytes(response.into_body(), 512 * 1024 * 1024)
+    .await
+    .expect("collect body");
+  Response {
+    status,
+    headers,
+    body: bytes.to_vec(),
+  }
+}
+
+#[tokio::test]
+async fn conditional_get_and_head_on_download_and_view_honor_rfc9110() {
+  let fx = make_fixture();
+  let pdf: &[u8] = b"%PDF-1.4 conditional-bytes";
+  let png: &[u8] = b"\x89PNG\r\n\x1a\nconditional-png";
+  seed_attachment(
+    &fx.worker,
+    "doc-etag",
+    "application/pdf",
+    "document",
+    None,
+    Some("spec.pdf"),
+    Some(pdf),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+  seed_attachment(
+    &fx.worker,
+    "img-etag",
+    "image/png",
+    "image",
+    None,
+    Some("pic.png"),
+    Some(png),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+
+  // Strong, weak, wildcard, multiple headers, and non-UTF-8 obs-text list -> 304.
+  for headers in [
+    vec![&b"\"doc-etag\""[..]],
+    vec![&b"W/\"doc-etag\""[..]],
+    vec![&b"*"[..]],
+    vec![&b"\"other\", \"a,b\""[..], &b" , W/\"doc-etag\" , "[..]],
+    vec![&b"\"\xff\xfe\", \"doc-etag\""[..]],
+  ] {
+    let res = send_with_inm(
+      &fx.router,
+      Method::GET,
+      "/api/attachments/doc-etag",
+      &headers,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::NOT_MODIFIED);
+    assert!(res.body.is_empty());
+    assert_eq!(header_str(&res, "etag"), Some("\"doc-etag\""));
+    assert_eq!(header_str(&res, "cache-control"), Some("private, no-cache"));
+    assert_eq!(header_str(&res, "x-content-type-options"), Some("nosniff"));
+    assert_eq!(header_str(&res, "content-length"), None);
+    assert!(header_str(&res, "content-disposition")
+      .unwrap_or_default()
+      .starts_with("attachment;"));
+    assert_eq!(
+      header_str(&res, "content-security-policy"),
+      Some(DOCUMENT_CSP)
+    );
+
+    let view = send_with_inm(
+      &fx.router,
+      Method::GET,
+      "/api/attachments/doc-etag/view",
+      &headers,
+    )
+    .await;
+    assert_eq!(view.status, StatusCode::NOT_MODIFIED);
+    assert!(view.body.is_empty());
+    assert_eq!(header_str(&view, "etag"), Some("\"doc-etag\""));
+    assert!(header_str(&view, "content-disposition")
+      .unwrap_or_default()
+      .starts_with("inline;"));
+    assert_eq!(
+      header_str(&view, "content-security-policy"),
+      Some(DOCUMENT_CSP)
+    );
+  }
+
+  // HEAD without If-None-Match -> 200 with Content-Length & ETag and empty body.
+  let head_ok = send_with_inm(&fx.router, Method::HEAD, "/api/attachments/img-etag", &[]).await;
+  assert_eq!(head_ok.status, StatusCode::OK);
+  assert!(head_ok.body.is_empty());
+  assert_eq!(
+    header_str(&head_ok, "content-length"),
+    Some(png.len().to_string().as_str())
+  );
+  assert_eq!(header_str(&head_ok, "etag"), Some("\"img-etag\""));
+
+  // HEAD with matching If-None-Match -> 304 with empty body.
+  let head_304 = send_with_inm(
+    &fx.router,
+    Method::HEAD,
+    "/api/attachments/img-etag",
+    &[b"\"img-etag\""],
+  )
+  .await;
+  assert_eq!(head_304.status, StatusCode::NOT_MODIFIED);
+  assert!(head_304.body.is_empty());
+  assert_eq!(header_str(&head_304, "etag"), Some("\"img-etag\""));
+
+  // Mixed wildcard/tag and malformed headers fall through to 200 with full bytes.
+  for bad in [
+    vec![&b"*, \"doc-etag\""[..]],
+    vec![&b"\"doc-etag\", *"[..]],
+    vec![&b"w/\"doc-etag\""[..]],
+    vec![&b"\"doc-etag"[..]],
+  ] {
+    let res = send_with_inm(&fx.router, Method::GET, "/api/attachments/doc-etag", &bad).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, pdf);
+  }
+}
+
+#[tokio::test]
+async fn preconditions_reject_missing_trashed_non_document_and_null_blob_before_304() {
+  let fx = make_fixture();
+  seed_attachment(
+    &fx.worker,
+    "trashed-etag",
+    "application/pdf",
+    "document",
+    None,
+    Some("t.pdf"),
+    Some(b"%PDF"),
+    1,
+    Some("2026-02-01T00:00:00.000Z"),
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+  seed_attachment(
+    &fx.worker,
+    "null-blob-etag",
+    "application/pdf",
+    "document",
+    None,
+    Some("n.pdf"),
+    None,
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+  seed_attachment(
+    &fx.worker,
+    "img-view-etag",
+    "image/png",
+    "image",
+    None,
+    Some("p.png"),
+    Some(b"png"),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+  seed_attachment(
+    &fx.worker,
+    "txt-view-etag",
+    "text/plain",
+    "document",
+    None,
+    Some("n.txt"),
+    Some(b"txt"),
+    1,
+    None,
+    "2026-01-01T00:00:00.000Z",
+  )
+  .await;
+
+  // Even with `If-None-Match: *`, missing / trashed / NULL-BLOB / non-servable never return 304.
+  for path in [
+    "/api/attachments/missing-etag",
+    "/api/attachments/missing-etag/view",
+    "/api/attachments/trashed-etag",
+    "/api/attachments/trashed-etag/view",
+    "/api/attachments/null-blob-etag",
+    "/api/attachments/null-blob-etag/view",
+    "/api/attachments/txt-view-etag/view",
+  ] {
+    let res = send_with_inm(&fx.router, Method::GET, path, &[b"*"]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
+  }
+
+  let img_view = send_with_inm(
+    &fx.router,
+    Method::GET,
+    "/api/attachments/img-view-etag/view",
+    &[b"*"],
+  )
+  .await;
+  assert_eq!(img_view.status, StatusCode::BAD_REQUEST);
+}

@@ -26,15 +26,15 @@ pub const AUTO_VACUUM_INCREMENTAL: i64 = 2;
 pub const BUSY_TIMEOUT_MS: i64 = 5000;
 /// `synchronous = FULL` readback value.
 pub const SYNCHRONOUS_FULL: i64 = 2;
+/// Bounded per-connection SQLite page cache (-32768 KiB = 32 MiB, allocated lazily).
+/// Replaces bundled SQLite's compiled -2000 KiB (~2 MiB) default; verified by
+/// WP-3E Rust-native benchmarks with zero durability changes.
+pub const CACHE_SIZE_KIB: i64 = -32_768;
 
 /// Storage pragmas applied together, before anything else.
-const STORAGE_PRAGMAS: [(&str, &str, i64); 2] = [
-  ("page_size = 8192", "page_size", PAGE_SIZE),
-  (
-    "auto_vacuum = INCREMENTAL",
-    "auto_vacuum",
-    AUTO_VACUUM_INCREMENTAL,
-  ),
+const STORAGE_PRAGMAS: [(&str, i64); 2] = [
+  ("page_size", PAGE_SIZE),
+  ("auto_vacuum", AUTO_VACUUM_INCREMENTAL),
 ];
 
 /// Connection pragmas applied after WAL, with the value each must read
@@ -49,8 +49,9 @@ const CONNECTION_PRAGMAS: [(&str, i64); 3] = [
 /// Reads a single-value pragma. Returns `None` when there is no row or
 /// the value is not an integer (mirrors `readPragma`).
 pub fn read_pragma(conn: &Connection, name: &str) -> Option<i64> {
-  let sql = format!("PRAGMA {name}");
-  conn.query_row(&sql, [], |row| row.get::<_, i64>(0)).ok()
+  conn
+    .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+    .ok()
 }
 
 /// Applies the storage pragmas and confirms they took effect.
@@ -60,13 +61,13 @@ pub fn read_pragma(conn: &Connection, name: &str) -> Option<i64> {
 /// than quietly never reclaiming space. Returns the labels that did not
 /// take effect (empty when all applied).
 pub fn ensure_storage_pragmas(conn: &Connection) -> Result<Vec<String>> {
-  for (pragma, _, _) in STORAGE_PRAGMAS {
-    conn.execute_batch(&format!("PRAGMA {pragma}"))?;
+  for (name, value) in STORAGE_PRAGMAS {
+    conn.pragma_update(None, name, value)?;
   }
   let stale = STORAGE_PRAGMAS
     .iter()
-    .filter(|(_, label, expected)| read_pragma(conn, label) != Some(*expected))
-    .map(|(_, label, _)| label.to_string())
+    .filter(|(label, expected)| read_pragma(conn, label) != Some(*expected))
+    .map(|(label, _)| (*label).to_string())
     .collect();
   Ok(stale)
 }
@@ -89,7 +90,8 @@ pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
   // BEFORE journal_mode = WAL, and before any table.
   let storage_stale = ensure_storage_pragmas(conn)?;
 
-  let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+  let journal_mode: String =
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
   // WAL is a hard requirement in every build profile: without it the
   // database silently runs in another journal mode (the old
   // debug_assert_eq! was compiled out of release builds).
@@ -98,11 +100,13 @@ pub fn apply_pragmas(conn: &Connection) -> Result<PragmaReport> {
       "SQLite could not enable WAL journal mode (journal_mode is '{journal_mode}')"
     )));
   }
-  conn.execute_batch("PRAGMA foreign_keys = ON")?;
+  conn.pragma_update(None, "foreign_keys", "ON")?;
   // Typed setter instead of formatted SQL: the value is the same 5000 ms.
   conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
   // FULL, not NORMAL, and not left unset (see module docs).
-  conn.execute_batch("PRAGMA synchronous = FULL")?;
+  conn.pragma_update(None, "synchronous", "FULL")?;
+  // Bounded 32 MiB page cache for the main worker connection.
+  conn.pragma_update(None, "cache_size", CACHE_SIZE_KIB)?;
   Ok(PragmaReport {
     storage_stale,
     connection_mismatches: readback_mismatches(conn),
@@ -120,7 +124,8 @@ pub(crate) fn apply_and_verify_connection_pragmas(
     .busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))
     .map_err(|err| format!("{label} busy timeout failed: {err}"))?;
   conn
-    .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON")
+    .pragma_update(None, "synchronous", "FULL")
+    .and_then(|()| conn.pragma_update(None, "foreign_keys", "ON"))
     .map_err(|err| format!("{label} settings failed: {err}"))?;
   let mismatches = readback_mismatches(conn);
   if !mismatches.is_empty() {
@@ -286,3 +291,7 @@ mod tests {
     assert!(!integrity_rows_ok(rows));
   }
 }
+
+#[cfg(test)]
+#[path = "pragmas_tests.rs"]
+mod pragmas_tests;

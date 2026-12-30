@@ -1,5 +1,37 @@
 use super::*;
 
+const SELECT_REVISION_BY_ID_SQL: &str = concat!(
+  "SELECT ",
+  revision_columns!(),
+  " FROM page_revisions WHERE id = ? AND page_id = ?"
+);
+
+const LIST_REVISIONS_SQL: &str = concat!(
+  "SELECT ",
+  revision_columns!(),
+  " FROM page_revisions WHERE page_id = ? ORDER BY captured_at DESC, rowid DESC LIMIT ?"
+);
+
+const FIND_LATEST_PRE_DELETE_REVISION_SQL: &str = concat!(
+  "SELECT ",
+  revision_columns!(),
+  " FROM page_revisions\n\
+     WHERE page_id = ?\n\
+       AND capture_kind = 'before_soft_delete'\n\
+       AND captured_at >= ?\n\
+       AND search_content IS NOT NULL\n\
+       AND children_snapshot IS NOT NULL\n\
+       AND links_snapshot IS NOT NULL\n\
+     ORDER BY captured_at DESC, rowid DESC\n\
+     LIMIT 1"
+);
+
+const LIST_OPERATIONS_SQL: &str = concat!(
+  "SELECT ",
+  operation_columns!(),
+  " FROM operation_log ORDER BY created_at DESC, rowid DESC LIMIT ?"
+);
+
 /// Inserts one revision snapshot. Caller must hold the write lock.
 pub fn insert_revision_core(conn: &mut Connection, revision: &RevisionSnapshot) -> PageResult<()> {
   conn.execute(
@@ -61,8 +93,7 @@ pub fn get_revision_core(
   id: &str,
   page_id: &str,
 ) -> PageResult<Option<RevisionSnapshot>> {
-  let sql = format!("SELECT {REVISION_COLUMNS} FROM page_revisions WHERE id = ? AND page_id = ?");
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(SELECT_REVISION_BY_ID_SQL)?;
   let mut rows = stmt.query(params![id, page_id])?;
   let row = match rows.next()? {
     Some(row) => Some(revision_row_to_snapshot(row)?),
@@ -88,10 +119,7 @@ pub fn list_revisions_core(
   page_id: &str,
   limit: i64,
 ) -> PageResult<Vec<RevisionSnapshot>> {
-  let sql = format!(
-    "SELECT {REVISION_COLUMNS} FROM page_revisions WHERE page_id = ? ORDER BY captured_at DESC, rowid DESC LIMIT ?"
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(LIST_REVISIONS_SQL)?;
   let mut rows = stmt.query(params![page_id, limit])?;
   let mut out = Vec::new();
   while let Some(row) = rows.next()? {
@@ -126,18 +154,7 @@ pub fn find_latest_pre_delete_revision_core(
   let cutoff = (chrono::Utc::now() - chrono::Duration::days(RECOVERY_RETENTION_DAYS))
     .format("%Y-%m-%dT%H:%M:%S%.3fZ")
     .to_string();
-  let sql = format!(
-    "SELECT {REVISION_COLUMNS} FROM page_revisions
-     WHERE page_id = ?
-       AND capture_kind = 'before_soft_delete'
-       AND captured_at >= ?
-       AND search_content IS NOT NULL
-       AND children_snapshot IS NOT NULL
-       AND links_snapshot IS NOT NULL
-     ORDER BY captured_at DESC, rowid DESC
-     LIMIT 1"
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(FIND_LATEST_PRE_DELETE_REVISION_SQL)?;
   let mut rows = stmt.query(params![page_id, cutoff])?;
   let row = match rows.next()? {
     Some(row) => Some(revision_row_to_snapshot(row)?),
@@ -162,10 +179,7 @@ pub fn find_latest_pre_delete_revision<'a>(
 
 /// Newest-first, bounded recent operations.
 pub fn list_operations_core(conn: &mut Connection, limit: i64) -> PageResult<Vec<OperationRecord>> {
-  let sql = format!(
-    "SELECT {OPERATION_COLUMNS} FROM operation_log ORDER BY created_at DESC, rowid DESC LIMIT ?"
-  );
-  let mut stmt = conn.prepare(&sql)?;
+  let mut stmt = conn.prepare_cached(LIST_OPERATIONS_SQL)?;
   let mut rows = stmt.query(params![limit])?;
   let mut out = Vec::new();
   while let Some(row) = rows.next()? {

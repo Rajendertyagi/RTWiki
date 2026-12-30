@@ -8,7 +8,8 @@ pub fn get_parent_id_core(
   conn: &mut Connection,
   page_id: &str,
 ) -> PageResult<Option<Option<String>>> {
-  let mut stmt = conn.prepare("SELECT parent_id FROM pages WHERE id = ? AND deleted_at IS NULL")?;
+  let mut stmt =
+    conn.prepare_cached("SELECT parent_id FROM pages WHERE id = ? AND deleted_at IS NULL")?;
   let row = stmt
     .query_row(params![page_id], |row| row.get::<_, Option<String>>(0))
     .optional()?;
@@ -36,7 +37,7 @@ pub fn list_child_refs_core(
   let mut out = Vec::new();
   match parent_id {
     None => {
-      let mut stmt = conn.prepare(
+      let mut stmt = conn.prepare_cached(
         "SELECT id, position FROM pages WHERE parent_id IS NULL AND deleted_at IS NULL ORDER BY position, rowid",
       )?;
       let mapped = stmt.query_map([], |row| {
@@ -50,7 +51,7 @@ pub fn list_child_refs_core(
       }
     }
     Some(parent) => {
-      let mut stmt = conn.prepare(
+      let mut stmt = conn.prepare_cached(
         "SELECT id, position FROM pages WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position, rowid",
       )?;
       let mapped = stmt.query_map(params![parent], |row| {

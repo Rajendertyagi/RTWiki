@@ -61,11 +61,11 @@ impl MaintenanceConnection {
     // Keep busy_timeout before journal_mode = WAL so WAL negotiation tolerates
     // transient lock contention; the shared helper verifies all three afterwards.
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS as u64))?;
-    let current_mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    let current_mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     let journal_mode = if current_mode.eq_ignore_ascii_case("wal") {
       current_mode
     } else {
-      conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?
+      conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?
     };
     if !journal_mode.eq_ignore_ascii_case("wal") {
       return Err(MaintenanceError::NotVerified(format!(

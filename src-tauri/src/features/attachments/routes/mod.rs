@@ -33,6 +33,7 @@
 //! request bodies (Phase 0 capture). The undocumented operations stay
 //! unannotated, exactly as Bun's `generateSpecs` skip leaves them out.
 
+mod etag;
 mod helpers;
 mod markdown;
 mod read;

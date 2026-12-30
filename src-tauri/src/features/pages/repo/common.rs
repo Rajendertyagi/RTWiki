@@ -1,13 +1,29 @@
 use super::*;
 
 /// Page columns in Bun's SELECT order, plus `structure_version` last.
-pub(super) const PAGE_COLUMNS: &str = "id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version";
+macro_rules! page_columns {
+  () => {
+    "id, title, content, page_type, parent_id, position, created_at, updated_at, deleted_at, version, icon, color, is_template, is_snippet, structure_version"
+  };
+}
 
 /// `page_revisions` columns in table order (migrations 015+016+017).
-pub(super) const REVISION_COLUMNS: &str = "id, page_id, version, title, content, page_type, parent_id, position, search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at, icon, color, is_template, is_snippet";
+macro_rules! revision_columns {
+  () => {
+    "id, page_id, version, title, content, page_type, parent_id, position, search_content, children_snapshot, links_snapshot, capture_kind, actor, captured_at, created_at, icon, color, is_template, is_snippet"
+  };
+}
 
 /// `operation_log` columns in table order (migration 015).
-pub(super) const OPERATION_COLUMNS: &str = "id, operation_kind, target_page_id, target_attachment_id, before_revision_id, after_revision_id, actor, status, created_at";
+macro_rules! operation_columns {
+  () => {
+    "id, operation_kind, target_page_id, target_attachment_id, before_revision_id, after_revision_id, actor, status, created_at"
+  };
+}
+
+pub(super) use {operation_columns, page_columns, revision_columns};
+
+pub(super) const PAGE_COLUMNS: &str = page_columns!();
 
 /// Current UTC time as Bun's `new Date().toISOString()`:
 /// `YYYY-MM-DDTHH:mm:ss.sssZ` with exactly three fractional digits.

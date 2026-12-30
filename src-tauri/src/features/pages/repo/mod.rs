@@ -99,8 +99,8 @@ pub(crate) use common::{now_iso, run, with_immediate_tx};
 pub(crate) use pages_crud::get_page_including_trashed;
 
 use common::{
-  operation_row_to_record, revision_row_to_snapshot, row_to_page, OPERATION_COLUMNS, PAGE_COLUMNS,
-  REVISION_COLUMNS,
+  operation_columns, operation_row_to_record, page_columns, revision_columns,
+  revision_row_to_snapshot, row_to_page, PAGE_COLUMNS,
 };
 use hierarchy::{write_sibling_order, RestoreOverride};
 

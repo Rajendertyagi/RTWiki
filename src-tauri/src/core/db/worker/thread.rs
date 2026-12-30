@@ -190,7 +190,7 @@ pub(super) fn spawn_thread(
     // logged and the checkpoint still runs with its own shutdown timeout.
     // The connection's configured timeout is read first and restored after.
     let configured_busy: i64 = conn
-      .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+      .pragma_query_value(None, "busy_timeout", |row| row.get(0))
       .unwrap_or(0);
     let _ = conn.busy_timeout(Duration::from_millis(250));
     if let Err(err) = conn.execute_batch("PRAGMA optimize") {

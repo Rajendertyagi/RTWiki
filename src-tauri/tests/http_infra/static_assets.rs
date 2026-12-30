@@ -324,10 +324,7 @@ async fn compiler_worker_csp() {
     header_str(&res, "content-security-policy"),
     Some("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'")
   );
-  assert_eq!(
-    header_str(&res, "cache-control"),
-    Some("public, max-age=31536000, immutable")
-  );
+  assert_eq!(header_str(&res, "cache-control"), Some("no-cache"));
 
   // Missing worker file: 404 still carries the narrow CSP (Bun's
   // setter middleware runs before static serving).
