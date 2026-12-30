@@ -5,6 +5,7 @@ import {
 import { useEffect, useState } from 'react'
 import { type TimerAdapter, withTimeout } from '../services/backup-api.js'
 import { isNativeMode } from '../services/native-bridge.js'
+import { subscribeWindowWake } from '../util/window-wake.js'
 
 export const BACKEND_LIFECYCLE_EVENT = 'backend:lifecycle'
 export const BACKEND_LIFECYCLE_IPC_TIMEOUT_MS = 5_000
@@ -186,31 +187,15 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
       void reconcile()
     }
 
-    const onVisibilityChange = (): void => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        recoverOnUserReturn()
-      }
-    }
-
     void reconcile()
     attachListener()
 
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('focus', recoverOnUserReturn)
-    }
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
+    const unsubscribeWake = subscribeWindowWake(recoverOnUserReturn)
 
     return () => {
       disposed = true
       clearRetryTimer()
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('focus', recoverOnUserReturn)
-      }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
+      unsubscribeWake()
       if (unlisten) {
         try {
           unlisten()

@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  ColorSwatch,
   Divider,
   Group,
   Popover,
@@ -110,16 +111,21 @@ export function PageIdentityPicker({
           </Text>
           <Group gap="xs" wrap="wrap">
             {NOTE_COLORS.map((candidate) => (
-              <ActionIcon
+              <ColorSwatch
                 key={candidate}
-                variant={candidate === color ? 'filled' : 'light'}
-                color={candidate}
+                component="button"
+                type="button"
+                color={`var(--mantine-color-${candidate}-filled)`}
+                size={26}
                 aria-label={NOTE_COLOR_LABELS[candidate]}
+                aria-pressed={candidate === color}
                 data-testid={`page-identity-color-${candidate}`}
                 onClick={() => void apply(icon, candidate)}
               >
-                {candidate === color ? <IconCheck size={12} /> : null}
-              </ActionIcon>
+                {candidate === color ? (
+                  <IconCheck size={12} color="var(--mantine-color-white)" />
+                ) : null}
+              </ColorSwatch>
             ))}
           </Group>
 

@@ -2,6 +2,7 @@ import { BUILD_UPDATE_CHECK_INTERVAL_MS } from '@rtwiki/shared/constants'
 import { useEffect, useState } from 'react'
 import { requestRaw } from '../../services/http.js'
 import { isNativeMode } from '../../services/native-bridge.js'
+import { subscribeWindowWake } from '../../util/window-wake.js'
 import { isNewerBuild, loadedIndexAsset } from './build-update.js'
 
 /**
@@ -45,16 +46,16 @@ export function useBuildUpdate(): boolean {
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') void check()
     }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', onVisible)
-    // A tab restored from the back/forward cache may not fire either event.
-    window.addEventListener('pageshow', onVisible)
+    const unsubscribeWake = subscribeWindowWake(
+      () => {
+        void check()
+      },
+      { includePageShow: true, requireVisible: true }
+    )
     const timer = window.setInterval(onVisible, BUILD_UPDATE_CHECK_INTERVAL_MS)
 
     return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', onVisible)
-      window.removeEventListener('pageshow', onVisible)
+      unsubscribeWake()
       activeController?.abort()
       activeController = null
       window.clearInterval(timer)

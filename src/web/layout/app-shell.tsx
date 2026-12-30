@@ -1,4 +1,5 @@
 import { AppShell, Box, Burger, UnstyledButton } from '@mantine/core'
+import { useMediaQuery } from '@mantine/hooks'
 import { type ReactElement, type ReactNode, useEffect, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../config/index.js'
 import type { CSSVars } from '../style-props.js'
@@ -136,14 +137,12 @@ export function AppShellLayout({
 
   // Shrinking below the desktop breakpoint closes peek: the drawer owns
   // navigation there, and a stale open peek must not reappear on regrow.
+  const isDesktop = useMediaQuery(PEEK_DESKTOP_QUERY, undefined, {
+    getInitialValueInEffect: false
+  })
   useEffect(() => {
-    const query = window.matchMedia(PEEK_DESKTOP_QUERY)
-    const onChange = (): void => {
-      if (!query.matches) setPeekOpen(false)
-    }
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
-  }, [])
+    if (!isDesktop) setPeekOpen(false)
+  }, [isDesktop])
 
   // Focus follows the layer: opening peek moves focus into the tree (the
   // tree container holds DOM focus; the search input is the fallback), and

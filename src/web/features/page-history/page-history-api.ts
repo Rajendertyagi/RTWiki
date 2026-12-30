@@ -1,6 +1,6 @@
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
-import { ApiError, requestJson, requestRaw } from '../../services/http.js'
+import { ApiError, requestJson } from '../../services/http.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 
 /**
@@ -41,20 +41,6 @@ export function knownPageType(value: string): PageType | null {
   return Object.hasOwn(PAGE_TYPE_REGISTRY, value) ? (value as PageType) : null
 }
 
-/**
- * Reads the machine-readable code beside the human message. A malformed or
- * non-JSON error body is not an excuse to guess: the caller still gets the
- * status and a null code, and falls back to the generic failure sentence.
- */
-function readErrorCodeFromText(text: string): string | null {
-  try {
-    const body = (text.trim() ? JSON.parse(text) : null) as { code?: unknown } | null
-    return body && typeof body.code === 'string' ? body.code : null
-  } catch {
-    return null
-  }
-}
-
 export async function fetchPageRevisions(pageId: string): Promise<FetchRevisionsResult> {
   try {
     const data = await requestJson<{ revisions: PageRevision[] }>(
@@ -74,15 +60,19 @@ export async function restorePageRevision(
   revisionId: string
 ): Promise<RestoreRevisionResult> {
   try {
-    const { response, text } = await requestRaw(
+    await requestJson<unknown>(
       `/api/pages/${encodeURIComponent(pageId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
       { method: 'POST' }
     )
-    if (!response.ok) {
-      return { ok: false, status: response.status, code: readErrorCodeFromText(text) }
-    }
     return { ok: true }
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && err.status !== undefined) {
+      return {
+        ok: false,
+        status: err.status,
+        code: err.code === 'request_failed' ? null : err.code
+      }
+    }
     return { ok: false, status: 0, code: null }
   }
 }

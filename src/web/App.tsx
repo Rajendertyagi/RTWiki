@@ -1,4 +1,5 @@
 import { Alert, Stack, Text } from '@mantine/core'
+import { useHotkeys } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
 import type { Page, PageType } from '@rtwiki/shared/contracts/pages'
 import { importedNoteTitle, markdownNoteTitle } from '@rtwiki/shared/import/policy'
@@ -788,29 +789,38 @@ export function App(): JSX.Element {
 
   // Global Ctrl+K page finder and ? Keyboard Shortcuts Modal listeners.
   const [finderOpen, setFinderOpen] = useState(false)
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (isCloseQuiesced()) return
-      if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setFinderOpen((open) => !open)
-      } else if (event.key === '?' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-        const target = event.target as HTMLElement | null
-        const isEditing =
-          target &&
-          (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.isContentEditable ||
-            target.closest('.bn-editor'))
-        if (!isEditing) {
-          event.preventDefault()
-          setShortcutsOpen((open) => !open)
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+  const toggleShortcuts = useCallback((event: KeyboardEvent): void => {
+    if (isCloseQuiesced()) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('.bn-editor')) return
+    event.preventDefault()
+    setShortcutsOpen((open) => !open)
   }, [])
+
+  useHotkeys(
+    [
+      [
+        'ctrl+K',
+        (event) => {
+          if (isCloseQuiesced()) return
+          event.preventDefault()
+          setFinderOpen((open) => !open)
+        },
+        { preventDefault: false }
+      ]
+    ],
+    [],
+    true
+  )
+
+  useHotkeys(
+    [
+      ['shift+?', toggleShortcuts, { preventDefault: false }],
+      ['?', toggleShortcuts, { preventDefault: false }]
+    ],
+    ['INPUT', 'TEXTAREA', 'SELECT'],
+    false
+  )
 
   // Mirrors for session persistence from render-free callbacks.
   const openTabsRef = useRef(openTabs)

@@ -30,44 +30,67 @@ export const CANCEL_GRACE_MS = 500
  * list is the one parameter; everything about creating, awaiting and cleaning
  * up the input lives here once.
  */
-export function pickFile(accept: string): Promise<File | null> {
+export interface PickFilesOptions {
+  multiple?: boolean
+}
+
+/**
+ * Opens the OS file picker for files matching `accept` and resolves with the
+ * chosen files, or an empty array when the dialog is dismissed.
+ *
+ * Uses the standard HTML `<input>` `cancel` event when supported and falls back
+ * to a deferred window `focus` check only on older runtimes without `oncancel`.
+ */
+export function pickFiles(accept: string, options: PickFilesOptions = {}): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = accept
+    input.multiple = Boolean(options.multiple)
     input.style.display = 'none'
 
-    // Fires only on an actual selection, so there is no settled-twice risk here;
-    // the cancel path below is the only other exit.
-    input.addEventListener(
-      'change',
-      () => {
-        const file = input.files?.[0] ?? null
-        cleanup()
-        resolve(file)
-      },
-      { once: true }
-    )
+    let settled = false
+    let focusTimer: number | null = null
 
-    // Not every browser reports a dismissal, so the window regaining focus is the
-    // backstop. It is deferred so it cannot win the race against `change`, which
-    // is dispatched before focus returns.
+    const finish = (files: File[]): void => {
+      if (settled) return
+      settled = true
+      if (focusTimer !== null) {
+        window.clearTimeout(focusTimer)
+        focusTimer = null
+      }
+      window.removeEventListener('focus', onFocusBack)
+      input.remove()
+      resolve(files)
+    }
+
     const onFocusBack = (): void => {
-      window.setTimeout(() => {
+      focusTimer = window.setTimeout(() => {
         if (input.files === null || input.files.length === 0) {
-          cleanup()
-          resolve(null)
+          finish([])
         }
       }, CANCEL_GRACE_MS)
     }
-    window.addEventListener('focus', onFocusBack, { once: true })
 
-    function cleanup(): void {
-      window.removeEventListener('focus', onFocusBack)
-      input.remove()
+    input.addEventListener(
+      'change',
+      () => {
+        finish(input.files ? Array.from(input.files) : [])
+      },
+      { once: true }
+    )
+    input.addEventListener('cancel', () => finish([]), { once: true })
+
+    if (!('oncancel' in input)) {
+      window.addEventListener('focus', onFocusBack, { once: true })
     }
 
     document.body.append(input)
     input.click()
   })
+}
+
+export async function pickFile(accept: string): Promise<File | null> {
+  const files = await pickFiles(accept, { multiple: false })
+  return files[0] ?? null
 }

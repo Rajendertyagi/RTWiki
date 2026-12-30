@@ -2,6 +2,7 @@ import { Notifications } from '@mantine/notifications'
 import { useEffect } from 'react'
 import { scheduleNotifier } from '../../services/schedule-notifier.js'
 import { FLOATING, NOTIFICATION } from '../../theme/registry.js'
+import { subscribeWindowWake } from '../../util/window-wake.js'
 import { loadSchedulerPreferences } from '../workspace/scheduler-preferences.js'
 
 /**
@@ -16,27 +17,20 @@ export function ScheduleNotifierHost(): JSX.Element {
     scheduleNotifier.applyPreferences(loadSchedulerPreferences())
     scheduleNotifier.start()
 
-    const onVisibility = (): void => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    const unsubscribeWake = subscribeWindowWake(
+      () => {
         scheduleNotifier.refresh()
-      }
-    }
-    const onWake = (): void => {
-      scheduleNotifier.refresh()
-    }
+      },
+      { includePageShow: true }
+    )
     const onPageHide = (): void => {
       scheduleNotifier.flushCheckpoint()
       scheduleNotifier.flushFired()
     }
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('focus', onWake)
-    window.addEventListener('pageshow', onWake)
     window.addEventListener('pagehide', onPageHide)
 
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('focus', onWake)
-      window.removeEventListener('pageshow', onWake)
+      unsubscribeWake()
       window.removeEventListener('pagehide', onPageHide)
       scheduleNotifier.stop()
     }

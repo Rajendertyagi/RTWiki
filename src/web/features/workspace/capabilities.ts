@@ -187,6 +187,14 @@ export interface EditorCapabilities {
    * CodeMirror has a `ViewUpdate` listener — without the toolbar knowing which.
    */
   readonly state: () => Readonly<Partial<Record<Capability, CapabilityState>>>
+
+  /**
+   * Optional subscription for surfaces whose caret/selection updates do not
+   * re-render the parent shell hosting `DocumentToolbar` (e.g. CodeMirror
+   * after WP-3C status-bar isolation). When provided, `DocumentToolbar`
+   * re-reads `state()` whenever the surface notifies.
+   */
+  readonly subscribe?: (listener: () => void) => () => void
 }
 
 /**

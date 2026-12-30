@@ -2,7 +2,7 @@ import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
 
 import { insertImagesFromFiles } from '../markdown/markdown-image-paste.js'
-import { CANCEL_GRACE_MS } from '../rich-editor/blocks/file-picker.js'
+import { pickFiles } from '../rich-editor/blocks/file-picker.js'
 import {
   AVAILABLE,
   type Availability,
@@ -279,36 +279,9 @@ export function createMarkdownCapabilities(getView: LiveView): EditorCapabilitie
   commands['insert.image'] = () => {
     const view = getView()
     if (!view) return
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = 'image/*'
-    input.multiple = true
-    input.style.display = 'none'
-
-    const onFocusBack = (): void => {
-      window.setTimeout(() => {
-        if (input.files === null || input.files.length === 0) cleanup()
-      }, CANCEL_GRACE_MS)
-    }
-
-    function cleanup(): void {
-      window.removeEventListener('focus', onFocusBack)
-      input.remove()
-    }
-
-    input.addEventListener(
-      'change',
-      () => {
-        const files = input.files ? Array.from(input.files) : []
-        cleanup()
-        if (files.length > 0) void insertImagesFromFiles(view, files)
-      },
-      { once: true }
-    )
-    window.addEventListener('focus', onFocusBack, { once: true })
-
-    document.body.append(input)
-    input.click()
+    void pickFiles('image/*', { multiple: true }).then((files) => {
+      if (files.length > 0) void insertImagesFromFiles(view, files)
+    })
   }
 
   commands['insert.quote'] = () => {

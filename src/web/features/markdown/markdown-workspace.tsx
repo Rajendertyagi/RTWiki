@@ -363,11 +363,17 @@ export default function MarkdownPageWorkspace({
    * new object — which is what made the first attempt's bar visibly re-lay-out
    * on every keystroke.
    */
+  const capabilityListenersRef = useRef<Set<() => void>>(new Set())
   const capabilities = useMemo(
-    // `getViewRef.current` is the accessor itself, so it is *called* here to reach
-    // the view. Calling it per read rather than storing its result is what makes a
-    // remounted editor safe: a stored view would be the detached one.
-    () => createMarkdownCapabilities(() => getViewRef.current?.() ?? null),
+    () => ({
+      ...createMarkdownCapabilities(() => getViewRef.current?.() ?? null),
+      subscribe: (listener: () => void) => {
+        capabilityListenersRef.current.add(listener)
+        return () => {
+          capabilityListenersRef.current.delete(listener)
+        }
+      }
+    }),
     []
   )
 
@@ -751,6 +757,7 @@ export default function MarkdownPageWorkspace({
   const handleEditorStats = useCallback(
     (next: EditorStats): void => {
       setStats((prev) => ({ ...prev, ...next }))
+      for (const listener of capabilityListenersRef.current) listener()
       scheduleSync()
     },
     [scheduleSync]

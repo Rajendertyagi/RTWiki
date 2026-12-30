@@ -9,6 +9,7 @@ import {
   Tooltip,
   useMantineTheme
 } from '@mantine/core'
+import { useElementSize } from '@mantine/hooks'
 import {
   Children,
   forwardRef,
@@ -19,7 +20,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState
 } from 'react'
 
@@ -235,21 +235,8 @@ export function DocumentToolbar({
    * honest when a surface swaps its trailing controls — the HTML page's JS
    * gate, for instance, exists only on the JavaScript subfile.
    */
-  const trailingRef = useRef<HTMLSpanElement | null>(null)
-  const [trailingWidth, setTrailingWidth] = useState(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `trailing` is a trigger, not a value read in the body — the effect must re-measure when a surface swaps its trailing controls (the HTML page's JS gate exists only on the JavaScript subfile).
-  useEffect(() => {
-    const node = trailingRef.current
-    if (!node) {
-      setTrailingWidth(0)
-      return
-    }
-    const update = (): void => setTrailingWidth(node.offsetWidth)
-    update()
-    const observer = new ResizeObserver(update)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [trailing])
+  const { ref: trailingRef, width: measuredTrailingWidth } = useElementSize<HTMLSpanElement>()
+  const trailingWidth = trailing ? measuredTrailingWidth : 0
 
   /**
    * Which control's own menu is open, by capability.
@@ -282,6 +269,8 @@ export function DocumentToolbar({
    * A surface that wanted to be lazier would push a new value down rather than
    * have the shell guess when to look.
    */
+  const [, bumpCapabilities] = useState(0)
+  useEffect(() => capabilities.subscribe?.(() => bumpCapabilities((n) => n + 1)), [capabilities])
   const state = capabilities.state()
 
   /**

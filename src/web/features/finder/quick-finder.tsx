@@ -1,4 +1,5 @@
 import { Combobox, Modal, ScrollArea, Text, TextInput, useCombobox } from '@mantine/core'
+import { useDebouncedValue } from '@mantine/hooks'
 import type { Page } from '@rtwiki/shared/contracts/pages'
 import { IconSearch } from '@tabler/icons-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -67,28 +68,28 @@ export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderP
   // Debounced content search against the existing endpoint; never blocks
   // title results (those render synchronously from `pages`). The cancelled
   // flag guards against a stale response overwriting a newer query.
+  const trimmedQuery = query.trim()
+  const [debouncedQuery] = useDebouncedValue(trimmedQuery, 250)
+
   useEffect(() => {
     if (!opened) return
-    const q = query.trim()
-    if (q === '') {
+    if (trimmedQuery === '') {
       setContentMatches([])
       return
     }
+    if (debouncedQuery !== trimmedQuery) return
     let cancelled = false
-    const timer = window.setTimeout(() => {
-      listPages(undefined, { q })
-        .then((result) => {
-          if (!cancelled) setContentMatches(result.pages.slice(0, MAX_PER_GROUP))
-        })
-        .catch(() => {
-          if (!cancelled) setContentMatches([])
-        })
-    }, 250)
+    listPages(undefined, { q: debouncedQuery })
+      .then((result) => {
+        if (!cancelled) setContentMatches(result.pages.slice(0, MAX_PER_GROUP))
+      })
+      .catch(() => {
+        if (!cancelled) setContentMatches([])
+      })
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
     }
-  }, [query, opened])
+  }, [debouncedQuery, trimmedQuery, opened])
 
   const rows = useMemo<FinderRow[]>(() => {
     const q = query.trim().toLowerCase()

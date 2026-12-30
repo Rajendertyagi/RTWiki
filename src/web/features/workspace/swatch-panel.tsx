@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRovingIndex } from '@mantine/hooks'
 
 import { UI_TEXT } from '../../config/index.js'
 import classes from './document-toolbar.module.css'
@@ -82,39 +82,14 @@ export function SwatchPanel({
    * forcing them together would mean the toolbar's index moved when a panel
    * opened.
    */
-  const [focused, setFocused] = useState(0)
-  // The list is a module constant, so its length cannot change while the panel is
-  // mounted. An effect clamping the index was written and then removed: it guarded
-  // a case that cannot occur, and it cost a render on every mount.
-  const items = COLOR_PRESETS
-
-  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']
-    if (!keys.includes(event.key)) return
-    event.preventDefault()
-    let next: number
-    if (event.key === 'Home') next = 0
-    else if (event.key === 'End') next = items.length - 1
-    else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = focused + 1
-    else next = focused - 1
-    // Stop at the ends rather than wrapping, so arrowing does not silently jump
-    // from the last swatch to the first.
-    if (next < 0 || next >= items.length) return
-    setFocused(next)
-    // The roving tabindex has to be followed by a real focus move, or the visual
-    // position and the focus position disagree.
-    const target = event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[next]
-    target?.focus()
-  }
+  const { getItemProps } = useRovingIndex({
+    total: COLOR_PRESETS.length,
+    orientation: 'both',
+    loop: false
+  })
 
   return (
-    <div
-      className={classes.swatchGrid}
-      role="menu"
-      aria-label={label}
-      data-testid={testId}
-      onKeyDown={onKeyDown}
-    >
+    <div className={classes.swatchGrid} role="menu" aria-label={label} data-testid={testId}>
       {COLOR_PRESETS.map((color, index) => (
         <button
           key={color}
@@ -122,8 +97,6 @@ export function SwatchPanel({
           role="menuitemradio"
           aria-checked={active === color}
           aria-label={`${label}: ${color}`}
-          // One tab stop inside the panel, the same roving rule the toolbar uses.
-          tabIndex={index === focused ? 0 : -1}
           className={
             active === color ? `${classes.swatch} ${classes.swatchActive}` : classes.swatch
           }
@@ -136,7 +109,7 @@ export function SwatchPanel({
                   : `var(--bn-colors-${highlight ? 'background-color' : 'text-color'}-${color}, var(--mantine-color-${color}-filled))`
             } as React.CSSProperties
           }
-          onClick={() => onPick(color)}
+          {...getItemProps({ index, onClick: () => onPick(color) })}
         >
           {color === 'default' ? <span aria-hidden>⌫</span> : null}
         </button>
