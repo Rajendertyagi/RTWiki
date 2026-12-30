@@ -59,6 +59,8 @@ export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<n
   const highlighter = await getHighlighter()
   await ensureAllCodeThemes()
 
+  const loadedRawAliases = new Set<string>()
+
   const adapter = new Proxy(highlighter, {
     get(target, prop, receiver) {
       if (prop === 'loadLanguage') {
@@ -66,6 +68,7 @@ export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<n
           for (const lang of langs) {
             if (typeof lang === 'string') {
               await loadCodeLanguage(lang)
+              loadedRawAliases.add(lang)
             } else {
               await target.loadLanguage(lang)
             }
@@ -80,6 +83,12 @@ export async function createBlockNoteHighlighter(): Promise<HighlighterGeneric<n
               for (const alias of entry.aliases) {
                 loaded.add(alias)
               }
+            }
+          }
+          for (const raw of loadedRawAliases) {
+            const canonical = resolveCodeLanguage(raw)
+            if (canonical && loaded.has(canonical)) {
+              loaded.add(raw)
             }
           }
           return [...loaded]

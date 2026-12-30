@@ -323,6 +323,24 @@ describe('WP-3C: Shared Shiki HighlighterCore singleton adapter', () => {
     expect(tsxTokens.tokens.length).toBeGreaterThan(0)
     expect(tsxTokens.tokens[0]?.some((t) => t.content.includes('const'))).toBe(true)
 
+    // Uppercase/padded language identifiers must also appear in getLoadedLanguages() after load
+    // so BlockNote's `getLoadedLanguages().includes(n)` check never re-triggers loadLanguage(n).
+    await (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('JS')
+    await (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)(' TSX ')
+    expect(bnHighlighter.getLoadedLanguages()).toContain('JS')
+    expect(bnHighlighter.getLoadedLanguages()).toContain(' TSX ')
+    const upperTokens = (
+      bnHighlighter.codeToTokens as unknown as (
+        code: string,
+        opts: { lang: string; themes: { light: string; dark: string }; defaultColor: false }
+      ) => { tokens: Array<Array<{ content: string }>> }
+    )('const y = 2', {
+      lang: 'JS',
+      themes: { light: 'github-light', dark: 'github-dark' },
+      defaultColor: false
+    })
+    expect(upperTokens.tokens.length).toBeGreaterThan(0)
+
     // Unknown languages reject cleanly so BlockNote marks them unsupported.
     await expect(
       (bnHighlighter.loadLanguage as unknown as (lang: string) => Promise<void>)('rust')
