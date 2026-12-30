@@ -20,9 +20,10 @@ use super::ledger::{
   LedgerStage,
 };
 use super::leftovers::has_any_restore_artifacts;
-use super::verify::prove_database;
+use super::verify::prove_database_with_policy;
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::logging::{LogContext, Logger};
+use crate::features::backup::validation::SchemaValidationPolicy;
 pub use decision::decide_startup;
 use decision::{decide_unfinished_recovery, decide_unreadable_ledger_with_evidence};
 use std::path::Path;
@@ -143,11 +144,45 @@ fn reconcile_startup_with(
       expected: &[&str],
       logger: &dyn Logger,
     ) -> Result<String, String> {
-      prove_database(database, expected, logger)
+      prove_database_with_policy(
+        database,
+        expected,
+        SchemaValidationPolicy::CurrentOrHistorical,
+        logger,
+      )
     }
   }
   let mut probe = FnProbe(Some(read_live));
   reconcile_startup_with_probes(data_dir, ledger, &mut probe)
+}
+
+#[cfg(test)]
+pub(crate) fn reconcile_startup_with_migrations(
+  data_dir: &Path,
+  migrations: &[crate::core::db::migrations::MigrationDef],
+) -> StartupDecision {
+  struct MigrationsProbe<'a>(&'a [crate::core::db::migrations::MigrationDef]);
+  impl StartupLiveProbe for MigrationsProbe<'_> {
+    fn read_generation(&mut self, database: &Path) -> GenerationState {
+      read_generation_file(database)
+    }
+    fn prove(
+      &mut self,
+      database: &Path,
+      expected: &[&str],
+      logger: &dyn Logger,
+    ) -> Result<String, String> {
+      super::verify::prove_database_with_migrations(
+        database,
+        expected,
+        self.0,
+        SchemaValidationPolicy::CurrentOrHistorical,
+        logger,
+      )
+    }
+  }
+  let mut probe = MigrationsProbe(migrations);
+  reconcile_startup_with_session(data_dir, &mut probe)
 }
 
 fn reconcile_startup_with_probes(

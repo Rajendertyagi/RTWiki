@@ -95,22 +95,27 @@ fn has_foreign_key_violations(conn: &Connection) -> rusqlite::Result<bool> {
   Ok(rows.next()?.is_some())
 }
 
+/// Explicit schema-version policy for the shared connection/file validator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaValidationPolicy {
+  /// Require the exact latest migration history and latest reference schema
+  /// (`AdmissionClassification::BaselineValid` only). Used for post-migration
+  /// startup, restore candidate verification, and live/restored activation proof.
+  LatestOnly,
+  /// Accept either the exact latest schema (`BaselineValid`) or a verified
+  /// non-empty strict historical prefix (`HistoricalValid`, validated against
+  /// its corresponding historical reference schema without mutating the DB).
+  /// Used for read-only backup inspection, pre-migration staged validation,
+  /// read-only startup reconciliation proof, and exceptional recovery proof.
+  CurrentOrHistorical,
+}
+
 /// Step 6: validate the backup's `_migrations` history and real schema through
-/// the shared [`classify_connection_with`] admission validator.
-///
-/// When `allow_historical` is `true` (backup inspection and staged backup
-/// validation prior to candidate migration), both exact current histories
-/// (`BaselineValid`) and verified non-empty strict prefixes (`HistoricalValid`,
-/// checked against their corresponding historical reference schema without
-/// mutating the backup) are accepted.
-///
-/// When `allow_historical` is `false` (post-migration restore candidate proof
-/// and live/preserved database proof), only `BaselineValid` (the latest
-/// schema) is accepted.
+/// the shared [`classify_connection_with`] admission validator under `policy`.
 fn schema_matches_migrations(
   conn: &Connection,
   migrations: &[MigrationDef],
-  allow_historical: bool,
+  policy: SchemaValidationPolicy,
   logger: &dyn Logger,
 ) -> rusqlite::Result<Option<BackupValidationReason>> {
   if migrations.is_empty() {
@@ -124,7 +129,11 @@ fn schema_matches_migrations(
   let expected_names: Vec<&str> = migrations.iter().map(|m| m.name).collect();
   match classify_connection_with(conn, migrations) {
     AdmissionClassification::BaselineValid => Ok(None),
-    AdmissionClassification::HistoricalValid { .. } if allow_historical => Ok(None),
+    AdmissionClassification::HistoricalValid { .. }
+      if policy == SchemaValidationPolicy::CurrentOrHistorical =>
+    {
+      Ok(None)
+    }
     AdmissionClassification::HistoricalValid { applied } => {
       logger.warn(
         "Database is at a historical schema where the latest schema is required",
@@ -206,7 +215,13 @@ pub fn validate_backup_file_with_migrations(
   migrations: &[MigrationDef],
   logger: &dyn Logger,
 ) -> ValidationOutcome {
-  match validate_file_inner(path, migrations, None, true, logger) {
+  match validate_file_inner(
+    path,
+    migrations,
+    None,
+    SchemaValidationPolicy::CurrentOrHistorical,
+    logger,
+  ) {
     Ok((candidate, _)) => ValidationOutcome::Ok(candidate),
     Err(StagedValidationError::Reason(reason)) => ValidationOutcome::Err(reason),
     Err(StagedValidationError::IdentityOrPageSize(detail)) => {
@@ -266,7 +281,7 @@ pub(crate) fn validate_staged_backup_file_with_migrations(
     path,
     migrations,
     Some((expected_size, expected_sha256)),
-    true,
+    SchemaValidationPolicy::CurrentOrHistorical,
     logger,
   ) {
     Ok((_, Some(page_size))) => Ok(page_size),
@@ -287,7 +302,7 @@ fn validate_file_inner(
   path: &Path,
   migrations: &[MigrationDef],
   expected_identity: Option<(u64, &str)>,
-  allow_historical: bool,
+  policy: SchemaValidationPolicy,
   logger: &dyn Logger,
 ) -> Result<(BackupCandidate, Option<i64>), StagedValidationError> {
   let refuse_err = |reason, detail: Option<&str>| {
@@ -359,8 +374,7 @@ fn validate_file_inner(
     None
   };
 
-  let verdict =
-    validate_connection_with_migrations(insp.conn(), migrations, allow_historical, logger);
+  let verdict = validate_connection_with_migrations(insp.conn(), migrations, policy, logger);
   drop(insp);
 
   match verdict {
@@ -390,11 +404,11 @@ fn validate_file_inner(
 }
 
 /// Runs integrity, foreign-key, and shared history/schema validation on an
-/// already opened read-only (or `query_only`) connection.
+/// already opened read-only (or `query_only`) connection under `policy`.
 pub(crate) fn validate_connection_with_migrations(
   conn: &Connection,
   migrations: &[MigrationDef],
-  allow_historical: bool,
+  policy: SchemaValidationPolicy,
   logger: &dyn Logger,
 ) -> rusqlite::Result<Option<BackupValidationReason>> {
   if !passes_integrity_check(conn, logger) {
@@ -403,7 +417,7 @@ pub(crate) fn validate_connection_with_migrations(
   if has_foreign_key_violations(conn)? {
     return Ok(Some(BackupValidationReason::ForeignKeyViolation));
   }
-  schema_matches_migrations(conn, migrations, allow_historical, logger)
+  schema_matches_migrations(conn, migrations, policy, logger)
 }
 
 /// `PRAGMA quick_check` on a finished backup file, through its own read-only

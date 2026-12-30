@@ -1,4 +1,4 @@
-﻿use super::super::*;
+use super::super::*;
 use super::helpers::{dir, operation, snapshot, TempDir};
 use crate::features::backup::restore_service::ledger::ManifestEntry;
 use crate::features::settings::repo::new_generation;
@@ -512,4 +512,214 @@ fn c4_missing_ledger_with_preserved_staged_or_quarantine_fails_closed() {
       "{label} without live DB must fail closed"
     );
   }
+}
+
+fn historical_test_mig_002(db: &mut rusqlite::Connection) -> crate::core::error::Result<()> {
+  db.execute_batch("ALTER TABLE pages ADD COLUMN test_preview TEXT NOT NULL DEFAULT '';")?;
+  Ok(())
+}
+
+fn two_migration_registry() -> Vec<crate::core::db::migrations::MigrationDef> {
+  use crate::core::db::migrations::{MigrationDef, MIGRATIONS};
+  vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_preview",
+      up: historical_test_mig_002,
+    },
+  ]
+}
+
+fn seed_historical_db(
+  database: &Path,
+  registry: &[crate::core::db::migrations::MigrationDef],
+  generation: &str,
+) {
+  let mut conn = rusqlite::Connection::open(database).expect("open historical db");
+  crate::core::db::migrations::run_migrations_up_to(&mut conn, registry, 1, &SilentLogger)
+    .expect("run prefix 1");
+  crate::features::settings::repo::write_generation_core(&conn, generation)
+    .expect("write generation");
+}
+
+#[test]
+fn historical_db_with_unresolved_successful_restore_reconciles_without_mutating_db() {
+  let dir = dir();
+  let registry = two_migration_registry();
+  let database = dir.path().join(DATABASE_FILENAME);
+  seed_historical_db(&database, &registry, "r-hist");
+  let before =
+    crate::features::backup::restore_service::file_size_and_sha256(&database).expect("hash before");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&operation(
+      "op-hist-ok",
+      LedgerStage::Verifying,
+      "o-hist",
+      "r-hist",
+    ))
+    .expect("record");
+
+  let decision = reconcile_startup_with_migrations(dir.path(), &registry);
+  assert_eq!(
+    decision,
+    StartupDecision::RecordSuccess {
+      operation_id: "op-hist-ok".to_string()
+    }
+  );
+  let after =
+    crate::features::backup::restore_service::file_size_and_sha256(&database).expect("hash after");
+  assert_eq!(
+    before, after,
+    "read-only startup reconciliation must not mutate historical DB"
+  );
+
+  // LatestOnly proof must still refuse the unmigrated historical database (restore activation / post-migration gate).
+  let latest_proof = crate::features::backup::restore_service::prove_database_with_migrations(
+    &database,
+    &["r-hist"],
+    &registry,
+    SchemaValidationPolicy::LatestOnly,
+    &SilentLogger,
+  );
+  assert!(
+    latest_proof.is_err(),
+    "LatestOnly proof must still reject unmigrated historical DB"
+  );
+}
+
+#[test]
+fn historical_db_with_unresolved_unsuccessful_restore_reconciles_as_unsuccessful() {
+  let dir = dir();
+  let registry = two_migration_registry();
+  let database = dir.path().join(DATABASE_FILENAME);
+  seed_historical_db(&database, &registry, "o-hist");
+  let before =
+    crate::features::backup::restore_service::file_size_and_sha256(&database).expect("hash before");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&operation(
+      "op-hist-fail",
+      LedgerStage::Restoring,
+      "o-hist",
+      "r-hist",
+    ))
+    .expect("record");
+
+  let decision = reconcile_startup_with_migrations(dir.path(), &registry);
+  assert_eq!(
+    decision,
+    StartupDecision::RecordUnsuccessful {
+      operation_id: "op-hist-fail".to_string()
+    }
+  );
+  let after =
+    crate::features::backup::restore_service::file_size_and_sha256(&database).expect("hash after");
+  assert_eq!(
+    before, after,
+    "read-only startup reconciliation must not mutate historical DB"
+  );
+}
+
+#[test]
+fn historical_db_with_wrong_generation_requires_recovery() {
+  let dir = dir();
+  let registry = two_migration_registry();
+  let database = dir.path().join(DATABASE_FILENAME);
+  seed_historical_db(&database, &registry, "unexpected-gen");
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&operation(
+      "op-hist-gen",
+      LedgerStage::Verifying,
+      "o-hist",
+      "r-hist",
+    ))
+    .expect("record");
+
+  let decision = reconcile_startup_with_migrations(dir.path(), &registry);
+  assert!(
+    matches!(
+      decision,
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(ref id),
+        ..
+      } if id == "op-hist-gen"
+    ),
+    "wrong generation on historical DB must require recovery, got {decision:?}"
+  );
+}
+
+#[test]
+fn historical_db_with_invalid_schema_or_fk_violation_requires_recovery() {
+  let registry = two_migration_registry();
+
+  // 1. Invalid historical schema (dropped index).
+  let dir_schema = dir();
+  let db_schema = dir_schema.path().join(DATABASE_FILENAME);
+  seed_historical_db(&db_schema, &registry, "r-bad-schema");
+  {
+    let conn = rusqlite::Connection::open(&db_schema).expect("open");
+    conn
+      .execute_batch("DROP INDEX idx_pages_parent_position;")
+      .expect("drop index");
+  }
+  let ledger_schema = ControlLedger::init_new(dir_schema.path()).expect("ledger");
+  ledger_schema
+    .record_accepted(&operation(
+      "op-hist-schema",
+      LedgerStage::Verifying,
+      "o-bad-schema",
+      "r-bad-schema",
+    ))
+    .expect("record");
+  let decision_schema = reconcile_startup_with_migrations(dir_schema.path(), &registry);
+  assert!(
+    matches!(
+      decision_schema,
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(ref id),
+        ref detail,
+      } if id == "op-hist-schema" && detail.contains("SchemaMissingMigration")
+    ),
+    "invalid historical schema must require recovery, got {decision_schema:?}"
+  );
+
+  // 2. Historical DB with foreign-key violation.
+  let dir_fk = dir();
+  let db_fk = dir_fk.path().join(DATABASE_FILENAME);
+  seed_historical_db(&db_fk, &registry, "r-bad-fk");
+  {
+    let conn = rusqlite::Connection::open(&db_fk).expect("open");
+    conn
+      .execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO pages (id, title, content, page_type, parent_id, position, created_at, updated_at, version)
+         VALUES ('orphan', 'Orphan', 'body', 'rich', 'missing-parent', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0);",
+      )
+      .expect("inject fk violation");
+  }
+  let ledger_fk = ControlLedger::init_new(dir_fk.path()).expect("ledger");
+  ledger_fk
+    .record_accepted(&operation(
+      "op-hist-fk",
+      LedgerStage::Verifying,
+      "o-bad-fk",
+      "r-bad-fk",
+    ))
+    .expect("record");
+  let decision_fk = reconcile_startup_with_migrations(dir_fk.path(), &registry);
+  assert!(
+    matches!(
+      decision_fk,
+      StartupDecision::RecoveryRequired {
+        operation_id: Some(ref id),
+        ref detail,
+      } if id == "op-hist-fk" && detail.contains("ForeignKeyViolation")
+    ),
+    "FK violation on historical DB must require recovery, got {decision_fk:?}"
+  );
 }

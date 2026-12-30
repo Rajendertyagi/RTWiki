@@ -209,11 +209,16 @@ fn historical_backup_validates_without_modifying_original_and_rejects_mismatched
   assert_eq!(size_before, size_after, "original backup size unchanged");
   assert_eq!(sha_before, sha_after, "original backup SHA-256 unchanged");
 
-  // Unmigrated historical connection must be refused when `allow_historical = false` (live/restore proof).
+  // Unmigrated historical connection must be refused under `SchemaValidationPolicy::LatestOnly` (live/restore proof).
   {
     let conn = Connection::open(&hist_path).expect("open historical");
-    let proof = validate_connection_with_migrations(&conn, &registry, false, logger().as_ref())
-      .expect("proof check");
+    let proof = validate_connection_with_migrations(
+      &conn,
+      &registry,
+      SchemaValidationPolicy::LatestOnly,
+      logger().as_ref(),
+    )
+    .expect("proof check");
     assert_eq!(
       proof,
       Some(BackupValidationReason::SchemaMissingMigration),
@@ -221,7 +226,7 @@ fn historical_backup_validates_without_modifying_original_and_rejects_mismatched
     );
   }
 
-  // Historical backup with a schema mismatch must be refused even with `allow_historical = true`.
+  // Historical backup with a schema mismatch must be refused even under `SchemaValidationPolicy::CurrentOrHistorical`.
   {
     let conn = Connection::open(&hist_path).expect("open historical");
     conn
@@ -289,8 +294,13 @@ fn prepare_staged_candidate_migrates_verifies_and_rolls_back_on_failure() {
   {
     let conn = Connection::open(&staged_ok).expect("open migrated candidate");
     assert_eq!(
-      validate_connection_with_migrations(&conn, &registry_ok, false, logger().as_ref())
-        .expect("verify latest"),
+      validate_connection_with_migrations(
+        &conn,
+        &registry_ok,
+        SchemaValidationPolicy::LatestOnly,
+        logger().as_ref()
+      )
+      .expect("verify latest"),
       None,
       "migrated candidate must pass strict latest-schema verification"
     );

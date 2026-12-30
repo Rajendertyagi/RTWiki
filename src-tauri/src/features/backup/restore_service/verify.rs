@@ -8,22 +8,48 @@
 //! identity.
 
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
-use crate::core::db::migrations::MIGRATIONS;
+use crate::core::db::migrations::{MigrationDef, MIGRATIONS};
 use crate::core::logging::Logger;
-use crate::features::backup::validation::validate_connection_with_migrations;
+use crate::features::backup::validation::{
+  validate_connection_with_migrations, SchemaValidationPolicy,
+};
 use rusqlite::Connection;
 use std::path::Path;
 
-/// Proves an already-open read-only inspection connection (`F08`: allows
-/// `reconcile_startup` to reuse `StartupInspectionSession` without opening or
-/// copying the database a second time). Requires the latest schema
-/// (`allow_historical = false`).
+/// Proves an already-open read-only inspection connection requires the latest
+/// schema ([`SchemaValidationPolicy::LatestOnly`]). Used for active restore
+/// activation, live/preserved snapshot verification, and post-migration proof.
 pub fn prove_database_connection(
   conn: &Connection,
   allowed: &[&str],
   logger: &dyn Logger,
 ) -> Result<String, String> {
-  match validate_connection_with_migrations(conn, MIGRATIONS, false, logger) {
+  prove_database_connection_with_policy(conn, allowed, SchemaValidationPolicy::LatestOnly, logger)
+}
+
+/// Proves an already-open read-only inspection connection under an explicit
+/// [`SchemaValidationPolicy`] (`F08`: allows `reconcile_startup` to reuse
+/// `StartupInspectionSession` without opening or copying the database a second
+/// time).
+pub fn prove_database_connection_with_policy(
+  conn: &Connection,
+  allowed: &[&str],
+  policy: SchemaValidationPolicy,
+  logger: &dyn Logger,
+) -> Result<String, String> {
+  prove_database_connection_with_migrations(conn, allowed, MIGRATIONS, policy, logger)
+}
+
+/// Testable core of [`prove_database_connection_with_policy`] accepting an
+/// explicit `migrations` registry.
+pub fn prove_database_connection_with_migrations(
+  conn: &Connection,
+  allowed: &[&str],
+  migrations: &[MigrationDef],
+  policy: SchemaValidationPolicy,
+  logger: &dyn Logger,
+) -> Result<String, String> {
+  match validate_connection_with_migrations(conn, migrations, policy, logger) {
     Ok(None) => {}
     Ok(Some(reason)) => return Err(format!("the database did not pass validation ({reason:?})")),
     Err(err) => {
@@ -50,16 +76,38 @@ pub fn prove_database_connection(
   Ok(generation)
 }
 
-/// Proves that `path` is an intact RTWiki database whose generation is one of
+/// Proves that `path` is an intact RTWiki database at the latest schema
+/// ([`SchemaValidationPolicy::LatestOnly`]) whose generation is one of
 /// `allowed`. Returns the matching generation, or a refusal explaining which
 /// proof failed.
-///
-/// Opens `path` via the unified offline non-mutating inspection opener so
-/// crashed WAL/rollback journals recover on a private copy without mutating
-/// original files.
 pub fn prove_database(
   path: &Path,
   allowed: &[&str],
+  logger: &dyn Logger,
+) -> Result<String, String> {
+  prove_database_with_policy(path, allowed, SchemaValidationPolicy::LatestOnly, logger)
+}
+
+/// Proves `path` under an explicit [`SchemaValidationPolicy`]. Opens `path`
+/// via the unified offline non-mutating inspection opener so crashed
+/// WAL/rollback journals recover on a private copy without mutating original
+/// files.
+pub fn prove_database_with_policy(
+  path: &Path,
+  allowed: &[&str],
+  policy: SchemaValidationPolicy,
+  logger: &dyn Logger,
+) -> Result<String, String> {
+  prove_database_with_migrations(path, allowed, MIGRATIONS, policy, logger)
+}
+
+/// Testable core of [`prove_database_with_policy`] accepting an explicit
+/// `migrations` registry.
+pub fn prove_database_with_migrations(
+  path: &Path,
+  allowed: &[&str],
+  migrations: &[MigrationDef],
+  policy: SchemaValidationPolicy,
   logger: &dyn Logger,
 ) -> Result<String, String> {
   let insp = match open_for_inspection(path) {
@@ -72,5 +120,5 @@ pub fn prove_database(
     }
     InspectOpen::Ready(insp) => insp,
   };
-  prove_database_connection(insp.conn(), allowed, logger)
+  prove_database_connection_with_migrations(insp.conn(), allowed, migrations, policy, logger)
 }

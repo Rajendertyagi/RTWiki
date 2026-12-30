@@ -5,10 +5,11 @@ use crate::core::db::admission::{
 use crate::core::db::inspect::{cleanup_stale_inspect_dirs, open_for_inspection, InspectOpen};
 use crate::core::logging::Logger;
 use crate::features::backup::restore_service::{
-  apply_startup_decision, disable_restores, prove_database_connection,
+  apply_startup_decision, disable_restores, prove_database_connection_with_policy,
   read_generation_from_connection, reconcile_startup_with_session, GenerationState,
   StartupDecision, StartupLiveProbe,
 };
+use crate::features::backup::validation::SchemaValidationPolicy;
 use crate::shell::startup::{self, ExistingInstanceProbe};
 use std::path::{Path, PathBuf};
 
@@ -62,7 +63,12 @@ impl StartupInspectionSession {
       InspectOpen::CorruptHeader(detail) | InspectOpen::IoOrLockError(detail) => {
         Err(detail.clone())
       }
-      InspectOpen::Ready(inspect) => prove_database_connection(inspect.conn(), expected, logger),
+      InspectOpen::Ready(inspect) => prove_database_connection_with_policy(
+        inspect.conn(),
+        expected,
+        SchemaValidationPolicy::CurrentOrHistorical,
+        logger,
+      ),
     }
   }
 

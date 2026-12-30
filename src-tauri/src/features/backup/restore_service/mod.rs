@@ -104,7 +104,11 @@ pub use types::{
   default_restore_deadline, pre_restore_path, pre_restore_stamp, unique_pre_restore_path,
   RestoreFailure, RestoreOutcome, BACKUP_GATE_TIMEOUT_DETAIL, VACUUM_WAIT_TIMEOUT_DETAIL,
 };
-pub use verify::{prove_database, prove_database_connection};
+pub use verify::{
+  prove_database, prove_database_connection, prove_database_connection_with_migrations,
+  prove_database_connection_with_policy, prove_database_with_migrations,
+  prove_database_with_policy,
+};
 
 #[cfg(test)]
 mod tests;

@@ -445,3 +445,149 @@ async fn resumable_recovery_refuses_tampered_recorded_live_path_evidence_by_iden
     "expected identity mismatch refusal, got: {err}"
   );
 }
+
+fn recovery_test_mig_002(db: &mut rusqlite::Connection) -> crate::core::error::Result<()> {
+  db.execute_batch("ALTER TABLE pages ADD COLUMN test_preview TEXT NOT NULL DEFAULT '';")?;
+  Ok(())
+}
+
+fn recovery_two_migration_registry() -> Vec<crate::core::db::migrations::MigrationDef> {
+  use crate::core::db::migrations::{MigrationDef, MIGRATIONS};
+  vec![
+    MIGRATIONS[0],
+    MigrationDef {
+      name: "002_test_preview",
+      up: recovery_test_mig_002,
+    },
+  ]
+}
+
+fn write_historical_preserved(
+  path: &std::path::Path,
+  registry: &[crate::core::db::migrations::MigrationDef],
+  title: &str,
+  generation: &str,
+) {
+  let mut conn = rusqlite::Connection::open(path).expect("open historical preserved");
+  crate::core::db::migrations::run_migrations_up_to(&mut conn, registry, 1, console().as_ref())
+    .expect("run prefix 1");
+  crate::features::settings::repo::write_generation_core(&conn, generation)
+    .expect("write generation");
+  conn
+    .execute(
+      "INSERT INTO pages (id, title, content) VALUES ('p-hist', ?1, 'body')",
+      rusqlite::params![title],
+    )
+    .expect("seed page");
+}
+
+#[test]
+fn recovery_restores_verified_historical_preserved_snapshot_and_rejects_bad_generation_or_schema() {
+  let registry = recovery_two_migration_registry();
+
+  // 1. Valid historical preserved snapshot succeeds and restores live DB without mutating schema prematurely.
+  let dir = TempDir::new("hist-recovery-ok");
+  let preserved = dir.path().join("rtwiki.pre-restore-hist.sqlite");
+  write_historical_preserved(
+    &preserved,
+    &registry,
+    "Historical Preserved",
+    "gen-hist-orig",
+  );
+
+  let ledger = ControlLedger::init_new(dir.path()).expect("ledger");
+  ledger
+    .record_accepted(&unresolved_record(
+      &preserved,
+      "gen-hist-orig",
+      "gen-hist-target",
+    ))
+    .expect("record");
+
+  let recovered = recover_recorded_database_with_migrations(
+    dir.path(),
+    OPERATION_ID,
+    &registry,
+    console().as_ref(),
+  )
+  .expect("verified historical preserved snapshot must recover");
+  assert_eq!(recovered, preserved);
+
+  let live = dir.path().join(DATABASE_FILENAME);
+  assert_eq!(
+    live_generation(&live),
+    GenerationState::Value("gen-hist-orig".to_string())
+  );
+  {
+    let conn = rusqlite::Connection::open(&live).expect("open recovered live");
+    let title: String = conn
+      .query_row("SELECT title FROM pages WHERE id = 'p-hist'", [], |r| {
+        r.get(0)
+      })
+      .expect("read page");
+    assert_eq!(title, "Historical Preserved");
+  }
+  assert_eq!(
+    ledger
+      .find(OPERATION_ID)
+      .expect("read")
+      .expect("present")
+      .stage,
+    LedgerStage::Failed
+  );
+
+  // 2. Historical preserved snapshot with wrong generation fails closed.
+  let dir_gen = TempDir::new("hist-recovery-wrong-gen");
+  let preserved_gen = dir_gen.path().join("rtwiki.pre-restore-hist-gen.sqlite");
+  write_historical_preserved(&preserved_gen, &registry, "Wrong Gen", "gen-different");
+  let ledger_gen = ControlLedger::init_new(dir_gen.path()).expect("ledger");
+  ledger_gen
+    .record_accepted(&unresolved_record(
+      &preserved_gen,
+      "gen-hist-orig",
+      "gen-hist-target",
+    ))
+    .expect("record");
+  let err_gen = recover_recorded_database_with_migrations(
+    dir_gen.path(),
+    OPERATION_ID,
+    &registry,
+    console().as_ref(),
+  )
+  .expect_err("wrong generation on historical preserved snapshot must fail closed");
+  assert!(err_gen.contains("generation"), "got: {err_gen}");
+  assert!(!dir_gen.path().join(DATABASE_FILENAME).exists());
+
+  // 3. Historical preserved snapshot with invalid schema fails closed.
+  let dir_schema = TempDir::new("hist-recovery-bad-schema");
+  let preserved_schema = dir_schema
+    .path()
+    .join("rtwiki.pre-restore-hist-schema.sqlite");
+  write_historical_preserved(&preserved_schema, &registry, "Bad Schema", "gen-hist-orig");
+  {
+    let conn = rusqlite::Connection::open(&preserved_schema).expect("open");
+    conn
+      .execute_batch("DROP INDEX idx_pages_parent_position;")
+      .expect("drop index");
+  }
+  let ledger_schema = ControlLedger::init_new(dir_schema.path()).expect("ledger");
+  ledger_schema
+    .record_accepted(&unresolved_record(
+      &preserved_schema,
+      "gen-hist-orig",
+      "gen-hist-target",
+    ))
+    .expect("record");
+  let err_schema = recover_recorded_database_with_migrations(
+    dir_schema.path(),
+    OPERATION_ID,
+    &registry,
+    console().as_ref(),
+  )
+  .expect_err("invalid schema on historical preserved snapshot must fail closed");
+  assert!(
+    err_schema.contains("SchemaMissingMigration"),
+    "got: {err_schema}"
+  );
+  assert!(!dir_schema.path().join(DATABASE_FILENAME).exists());
+}

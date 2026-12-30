@@ -20,10 +20,12 @@ use super::ledger::{
 };
 use super::native::restore_into_destination_file;
 use super::types::with_suffix;
-use super::verify::{prove_database, prove_database_connection};
+use super::verify::{prove_database_connection_with_migrations, prove_database_with_migrations};
 use crate::core::config::DATABASE_FILENAME;
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
+use crate::core::db::migrations::{MigrationDef, MIGRATIONS};
 use crate::core::logging::Logger;
+use crate::features::backup::validation::SchemaValidationPolicy;
 use manifest::{current_live_manifest, ensure_quarantined_and_verified, preserve_live_path_files};
 use std::path::{Path, PathBuf};
 
@@ -208,6 +210,19 @@ pub fn recover_recorded_database(
   operation_id: &str,
   logger: &dyn Logger,
 ) -> Result<PathBuf, String> {
+  recover_recorded_database_with_migrations(data_dir, operation_id, MIGRATIONS, logger)
+}
+
+/// Testable core of [`recover_recorded_database`] accepting an explicit
+/// `migrations` registry. Uses [`SchemaValidationPolicy::CurrentOrHistorical`]
+/// so a preserved snapshot from an earlier schema prefix can be recovered at
+/// startup before `DbWorker` applies pending migrations.
+pub(crate) fn recover_recorded_database_with_migrations(
+  data_dir: &Path,
+  operation_id: &str,
+  migrations: &[MigrationDef],
+  logger: &dyn Logger,
+) -> Result<PathBuf, String> {
   let plan = recorded_recovery_for(data_dir, operation_id)?;
   let ledger = ControlLedger::open_existing(data_dir)?;
   let preserved = data_dir.join(&plan.preserved_filename);
@@ -265,9 +280,11 @@ pub fn recover_recorded_database(
       plan.preserved_filename
     ));
   }
-  prove_database_connection(
+  prove_database_connection_with_migrations(
     preserved_insp.conn(),
     &[plan.expected_generation.as_str()],
+    migrations,
+    SchemaValidationPolicy::CurrentOrHistorical,
     logger,
   )
   .map_err(|detail| {
@@ -323,7 +340,14 @@ pub fn recover_recorded_database(
     "the recovery destination",
   )?;
   drop(preserved_insp);
-  prove_database(&live, &[plan.expected_generation.as_str()], logger).map_err(|detail| {
+  prove_database_with_migrations(
+    &live,
+    &[plan.expected_generation.as_str()],
+    migrations,
+    SchemaValidationPolicy::CurrentOrHistorical,
+    logger,
+  )
+  .map_err(|detail| {
     format!("the recovered database did not verify ({detail}); the recovery record is kept")
   })?;
 

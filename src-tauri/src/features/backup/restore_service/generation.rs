@@ -10,7 +10,9 @@ use crate::core::db::admission::{classify_connection_with, AdmissionClassificati
 use crate::core::db::inspect::{open_for_inspection, InspectOpen};
 use crate::core::db::migrations::{run_migrations_with, MigrationDef, MIGRATIONS};
 use crate::core::logging::Logger;
-use crate::features::backup::validation::validate_connection_with_migrations;
+use crate::features::backup::validation::{
+  validate_connection_with_migrations, SchemaValidationPolicy,
+};
 use crate::features::settings::repo::{
   read_generation_strict, write_generation_core, GENERATION_BASELINE,
 };
@@ -145,7 +147,12 @@ pub fn prepare_staged_candidate_with_migrations(
     format!("the restore generation cannot be written to the staged candidate: {err}")
   })?;
 
-  match validate_connection_with_migrations(&conn, migrations, false, logger) {
+  match validate_connection_with_migrations(
+    &conn,
+    migrations,
+    SchemaValidationPolicy::LatestOnly,
+    logger,
+  ) {
     Ok(None) => {}
     Ok(Some(reason)) => {
       return Err(format!(
