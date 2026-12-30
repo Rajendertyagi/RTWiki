@@ -76,11 +76,11 @@ Executed via `scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-deskto
 ## 4. Non-Comparable / Uninstrumented Metrics (Not Invented)
 
 - **Repository discrepancy:** `tests/browser/perf.pwspec.ts` referenced in the initial amendment does **not** exist in the repository.
-- **Uninstrumented metrics (marked non-comparable until instrumented before `WP-2-B` / Stage 5):**
-  - `GET /api/pages` list/tree wire bytes and request count on seeded corpora (1k / 5k pages)
-  - First-tree render and document-open latency (P50 / P95, ≥20 samples)
-  - 1k / 10k / 100k content-search corpus latency and `EXPLAIN QUERY PLAN` comparison for `GET /api/pages/tree` (`src-tauri/tests/sqlite_tuning_bench.rs` exists for Small 100 / Medium 1,000 / Large 5,000 SQLite tiers; release-profile run deferred to CI `release-test` or targeted `WP-2-B` SQL verification)
-  - `DbWorker` queue metrics (no queue instrumentation exists yet; Stage 5 scope)
+- **Instrumentation status after `WP-2-B0`:**
+  - `GET /api/pages` list/tree wire bytes and request count on seeded 1k / 5k corpora — **captured in §6.3–§6.4** (`src-tauri/tests/stage2_baseline_bench.rs`, `scripts/measure-stage2-baseline.ts`)
+  - First-tree render and document-open latency (P50 / P95, 20 document-open samples) — **captured in §6.4**
+  - Existing backlink-count query (`count_backlinks_by_target_core`) latency + `EXPLAIN QUERY PLAN` — **captured in §6.3** (proposed `GET /api/pages/tree` SQL will be benchmarked against this baseline in `WP-2-B3`)
+  - Still uninstrumented (Stage 5 scope): 10k / 100k content-search corpus latency and `DbWorker` queue metrics
 
 ---
 
@@ -141,3 +141,90 @@ Grep of `INSERT INTO pages|UPDATE pages` across `src-tauri/src/` confirms **exac
   - `WP-2-D`: `bun_schema_snapshot.json` (`tests/db_phase2/migrations.rs:176`), `phase0_{attachments,import,schedule,settings}_{openapi,ai_tools}.json` (`8` files across `tests/{attachments,import,schedule,settings}_api/manifest.rs`).
 - **3 non-Bun fixtures — KEEP untouched:**
   - `diagnostics-parity.json` (`tests/diagnostics_api/parity.rs:4`), `error-catalog.json`, `parser-corpus-reference.json`.
+
+---
+
+## 6. `WP-2-B0` Complete Performance Baseline (Pre-`WP-2-B` Production Changes)
+
+**Audited code reference:** `0d73669` / plan `30a55ad` (zero production code changes)  
+**Captured:** 2026-12-30  
+**Release shell binary:** `src-tauri/target/release/rtwiki.exe` (`32,251,392` bytes, rebuilt at `30a55ad`)  
+**Staged desktop package:** `67.6 MB` (`607` files under `web/`, `5` theme files)
+
+### 6.1 Corrected Packaged Desktop Startup & RAM (5 Cold/Warm Pairs — Consistent WebView2 Readiness)
+
+`scripts/ci/windows-smoke-desktop.ps1` was updated so both cold and warm runs wait for the frontend's `app_ready invoked` log line in `logs/rtwiki-shell.log` before sampling `Write-RamMetrics` (while keeping `time_to_health_ms` measured at `/health`). This eliminates the Pair 5 warm point-in-time anomaly from §3 (`5/5` runs `DESKTOP SMOKE TEST PASSED`, all processes cleaned, every cold and warm sample captured with all `6` WebView2 child processes / `7` combined processes).
+
+#### Summary (Median & Range across 5 Pairs)
+
+| Metric | Cold Median (Range) | Warm Median (Range) |
+|---|---|---|
+| `time_to_health_ms` | **3,250 ms** (`3,233–3,291 ms`) | **3,014 ms** (`3,013–3,023 ms`) |
+| Shell Private WS (`MiB`) | **9.28 MiB** (`9.21–9.80 MiB`) | **9.63 MiB** (`9.34–9.78 MiB`) |
+| WebView2 Private WS (`MiB`) | **137.46 MiB** (`136.55–138.55 MiB`) | **138.45 MiB** (`136.73–141.94 MiB`) |
+| Combined Private WS (`MiB`) | **146.92 MiB** (`145.96–147.77 MiB`) | **148.08 MiB** (`146.37–151.71 MiB`) |
+
+#### Raw Observations
+
+| Pair | Cold Health (ms) | Cold Shell (MiB) | Cold WebView2 (MiB, procs) | Cold Combined (MiB) | Warm Health (ms) | Warm Shell (MiB) | Warm WebView2 (MiB, procs) | Warm Combined (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3,291 | 9.80 | 137.46 (6) | 147.25 | 3,023 | 9.34 | 137.50 (6) | 146.84 |
+| 2 | 3,269 | 9.27 | 137.43 (6) | 146.71 | 3,014 | 9.43 | 140.17 (6) | 149.59 |
+| 3 | 3,250 | 9.28 | 137.64 (6) | 146.92 | 3,013 | 9.78 | 141.94 (6) | 151.71 |
+| 4 | 3,233 | 9.21 | 138.55 (6) | 147.77 | 3,013 | 9.64 | 136.73 (6) | 146.37 |
+| 5 | 3,236 | 9.41 | 136.55 (6) | 145.96 | 3,020 | 9.63 | 138.45 (6) | 148.08 |
+
+### 6.2 Deterministic 1k / 5k Corpus Specification & Reproducible Commands
+
+Both the Rust backend benchmark (`src-tauri/tests/stage2_baseline_bench.rs`) and the Chromium/Playwright browser harness (`scripts/measure-stage2-baseline.ts`) use the exact same deterministic SQLite seeder (`DbWorker::start` with locked production pragmas: `page_size=8192`, `WAL`, `auto_vacuum=INCREMENTAL`, `synchronous=FULL`, `foreign_keys=ON`):
+
+- **1k corpus:** `1,000` pages (`980` living, `20` trashed), `3,000` `page_links` rows (including links from trashed sources; `2,900` living backlinks), 3-level hierarchy (`20` roots, `180` level-1, `800` level-2), valid Markdown JSON envelopes `{"version":1,"markdown":...}` (~2.1 KiB each), `6,152,192` bytes on disk.
+- **5k corpus:** `5,000` pages (`4,880` living, `120` trashed), `15,000` `page_links` rows (`14,400` living backlinks), 3-level hierarchy (`20` roots, `180` level-1, `4,800` level-2), valid Markdown JSON envelopes (~2.1 KiB each), `29,278,208` bytes on disk.
+
+Reproducible commands:
+
+```bash
+# Backend SQL, backlink-count, paginated list_pages, and get_page benchmarks (release profile)
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml --test stage2_baseline_bench stage2_baseline_benchmarks -- --ignored --exact --nocapture
+
+# Live HTTP/Chromium initial load, wire bytes, first-tree render, and document-open latency
+bun scripts/measure-stage2-baseline.ts
+```
+
+### 6.3 Backend SQL & Backlink-Count Baseline (`src-tauri/tests/stage2_baseline_bench.rs`)
+
+`EXPLAIN QUERY PLAN` for `count_backlinks_by_target_core` (identical on 1k and 5k):
+
+```text
+SEARCH pl USING INDEX idx_page_links_target (target_id=?)
+SEARCH p USING INDEX sqlite_autoindex_pages_1 (id=?)
+```
+
+| Tier | Benchmark | Samples | Min (ms) | P50 (ms) | P95 (ms) | Max (ms) | Notes |
+|---|---|---:|---:|---:|---:|---:|---|
+| 1k | `count_backlinks_by_target_core` (200 IDs) | 20 | 2.017 | **2.097** | 2.706 | 3.266 | Single page window |
+| 1k | `count_backlinks_by_target_core` (all 980 living IDs) | 20 | 4.710 | **5.292** | 5.836 | 6.269 | 500-ID chunked `IN`, `sum=2,900` |
+| 1k | Paginated `service::list_pages(limit=200)` full load | 10 | 55.309 | **56.148** | 64.073 | 64.073 | `5` calls, `2,326,313` B (`2.22 MiB`) JSON |
+| 1k | `repo::get_page_core` + JSON serialize | 20 | 0.006 | **0.007** | 0.008 | 0.009 | Avg doc JSON `2,346` B |
+| 5k | `count_backlinks_by_target_core` (200 IDs) | 20 | 14.501 | **15.459** | 16.250 | 17.111 | Single page window |
+| 5k | `count_backlinks_by_target_core` (all 4,880 living IDs) | 20 | 73.784 | **78.455** | 83.424 | 92.540 | 500-ID chunked `IN`, `sum=14,400` |
+| 5k | Paginated `service::list_pages(limit=200)` full load | 10 | 1,539.788 | **1,636.819** | 1,785.444 | 1,785.444 | `25` calls, `11,589,273` B (`11.05 MiB`) JSON |
+| 5k | `repo::get_page_core` + JSON serialize | 20 | 0.004 | **0.005** | 0.006 | 0.009 | Avg doc JSON `2,346` B |
+
+### 6.4 Live Browser Initial Load, Wire Payload, First-Tree Render & Document-Open Latency (`scripts/measure-stage2-baseline.ts`)
+
+Measured in headless Chromium (`1440x900`) against staged release `RTWiki.exe --browser --no-open` + `build/web`:
+
+| Tier | `/api/pages` Requests | Total `/api/pages` Wire Bytes | First-Tree Render P50 / P95 (n=5) | Document-Open P50 / P95 (n=20) | Document-Open Min / Max |
+|---|---:|---:|---|---|---|
+| 1k (`980` living) | **20** | **2,326,658 B** (`2.22 MiB`) | **1,019.08 ms** / **1,274.86 ms** | **100.39 ms** / **119.17 ms** | `83.21 ms` / `166.18 ms` |
+| 5k (`4,880` living) | **98** | **11,591,025 B** (`11.05 MiB`) | **7,820.74 ms** / **8,539.85 ms** | **91.26 ms** / **105.67 ms** | `78.37 ms` / `107.02 ms` |
+
+*(Why 20 and 98 requests on initial load: `GET /api/pages` currently serves pages in 50-item windows from `listAllPages`, transferring full document `content` on every row and paying repeated `OFFSET` scans across all 98 sequential requests on 5k. In `WP-2-B3`, `GET /api/pages/tree` will be benchmarked directly against these 1k/5k numbers.)*
+
+#### Raw Browser Observations
+
+- **1k first-tree render (`ms`, 5 fresh contexts):** `1127.16`, `1274.86`, `1019.08`, `1012.27`, `973.11` (all 5 reps: `20` `/api/pages` requests, `2,326,658` wire bytes).
+- **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `119.17`, `102.34`, `100.39`, `91.30`, `104.99`, `89.33`, `97.29`, `166.18`, `105.06`, `84.83`, `103.25`, `116.00`, `95.14`, `101.88`, `98.94`, `88.86`, `96.02`, `83.21`, `94.34`, `106.32`.
+- **5k first-tree render (`ms`, 5 fresh contexts):** `8539.85`, `7710.29`, `7820.74`, `7943.62`, `7782.62` (all 5 reps: `98` `/api/pages` requests, `11,591,025` wire bytes).
+- **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `105.67`, `107.02`, `89.73`, `91.26`, `91.69`, `85.56`, `90.28`, `93.96`, `85.93`, `91.50`, `89.97`, `85.29`, `80.84`, `94.92`, `98.07`, `102.54`, `93.48`, `84.30`, `82.06`, `78.37`.

@@ -304,9 +304,6 @@ try {
   if ($actualShell -ine $expectedShell) { throw "Shell path mismatch: $actualShell != $expectedShell" }
   Write-Host "PROCESS TREE OK: shell PID $($p.Id) serves $Port in-process (embedded backend)"
 
-  # Locked RAM metric (§4.9): Private Working Set of the RTWiki code only.
-  # There is a single process (the shell); WebView2 children are never counted.
-  Write-RamMetrics -Startup 'cold' -ShellPid $p.Id
 
   # Runtime directories must be created by the application itself.
   foreach ($rel in @('data', 'data/attachments', 'data/backups', 'logs')) {
@@ -354,6 +351,11 @@ try {
   }
   if (-not $spaReady) { throw 'A2: frontend app_ready never logged' }
   Write-Host 'A2 READY OK: frontend mounted and armed close-request reconciliation'
+
+  # Locked RAM metric (§4.9): Private Working Set of the RTWiki shell and its
+  # WebView2 children, sampled after `app_ready invoked` so both cold and warm
+  # launches use the same WebView2 readiness condition.
+  Write-RamMetrics -Startup 'cold' -ShellPid $p.Id
 
   $p.Refresh()
   if (-not $p.CloseMainWindow()) { throw 'A2: could not send WM_CLOSE to the shell' }
@@ -449,6 +451,10 @@ try {
   $ownerP = $null
   try {
     # --- kill the shell, its listener must die with it ---
+    $preWarmAppReadyCount = 0
+    if (Test-Path $shellLog -PathType Leaf) {
+      $preWarmAppReadyCount = @(Select-String -Path $shellLog -SimpleMatch 'app_ready invoked').Count
+    }
     $warmWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $ownerP = Start-Process -FilePath $exe -WorkingDirectory $workDir `
               -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $DiagDir 'desktop-a3-owner.out.txt') `
@@ -470,6 +476,17 @@ try {
     if ($a3ListenerPid -ne $ownerP.Id) {
       throw "A3: listener PID $a3ListenerPid is not the owner shell PID $($ownerP.Id)"
     }
+    $warmReadyDeadline = (Get-Date).AddSeconds(30)
+    $warmSpaReady = $false
+    while ((Get-Date) -lt $warmReadyDeadline) {
+      if ((Test-Path $shellLog -PathType Leaf) -and
+          (@(Select-String -Path $shellLog -SimpleMatch 'app_ready invoked').Count -gt $preWarmAppReadyCount)) {
+        $warmSpaReady = $true
+        break
+      }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not $warmSpaReady) { throw 'A3: warm frontend app_ready never logged' }
     Write-RamMetrics -Startup 'warm' -ShellPid $ownerP.Id
     Write-Host "A3 OWNER OK: shell $($ownerP.Id) serves $Port in-process"
 
