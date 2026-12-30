@@ -1240,7 +1240,7 @@ Replace custom code **only** where full behavioral parity and real maintenance r
 - **Frontend & bundle:** `bun run format:check && bun run lint && bun run typecheck && bun run build:web && bun scripts/measure-bundle.ts && bun test && bun scripts/ci/check-file-sizes.ts && bun scripts/verify-docs.ts`.
 - **Rust:** from `src-tauri`: `cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo test --release --locked`.
 - **Browser & desktop:** full embedded-Rust Playwright suite (`bun --bun x playwright test`, including `close-dialog`, `backend-lifecycle`, `quick-finder`, `markdown-editor`, `dom-completion`, `calendar`, `settings`, `theme-c4-components`, and diagram specs) + packaged Windows `windows-smoke-desktop.ps1` (`Write-RamMetrics`).
-- **Evidence:** complete Phase 3 Before/After Measurement Report with all WP-3A..3E gates green and confirmed deleted custom code verified absent.
+- **Evidence:** complete Phase 3 Before/After Measurement Report with all WP-3A..3E gates green and confirmed deleted custom code verified absent (`docs/PHASE_3_MEASUREMENT_REPORT.md`).
 
 ---
 
