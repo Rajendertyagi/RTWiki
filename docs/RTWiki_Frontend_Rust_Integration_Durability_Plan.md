@@ -1,18 +1,297 @@
 # RTWiki — Frontend / Rust Backend Integration, Reliability and Performance Plan
 
-**Status:** Proposed implementation plan  
+**Status:** Reorganized into Unified 6-Stage Execution Roadmap (2026-12-30 — awaiting independent plan review; **Plan Mode Only**, zero production edits)  
 **Repository:** [`Rajendertyagi/RTWiki`](https://github.com/Rajendertyagi/RTWiki)  
-**Audited branch:** `feature/rust-backend-migration`  
-**Audited HEAD:** `929e9b1f131b93100b5fd57d7b34f387d8a02ab0`  
-**Audit date:** 19 December 2026  
-**Reconciled:** 19 December 2026 against `7edaa6a` (see §0)  
-**Current plan revision:** Phase 2 reconciled and library-simplified from `e17f7a6` (2026-12-27)
+**Active branch:** `feature/rust-backend-migration`  
+**Reorganized against HEAD:** `3c6f3de` (2026-12-30; Phases 0–3, `PHASE_3_MEASUREMENT_REPORT.md` at `bdf4440`, and initial deep clean at `068fd21` / `3c6f3de` landed and pushed; prior green 11/11 CI baseline at `bcfb7ee`)  
+**Historical audit provenance:** Audited 2026-12-19 (`929e9b1`), reconciled `7edaa6a` / `74163cb` / `beadb7a` / `e17f7a6`. Earlier phase sections below preserve historical provenance; **§0A is the single authoritative execution roadmap for all remaining work.**  
+**Scope:** Windows-only desktop application (`RTWiki.exe`), React 19 / TypeScript 7 frontend, shared TS contracts, Bun frontend/test toolchain (no backend runtime), embedded Rust/Axum backend (`src-tauri`), SQLite single-owner `DbWorker`, packages, CI, and documentation.
 
-**Historical code baseline:** `23b1124` (before Packages A/B and 1–3); current Phase 2 code baseline is `beadb7a`
+---
 
-**Reconciled again:** 21 December 2026 against `74163cb`, and Phase 2 re-reconciled on 27 December 2026 against `beadb7a` (after Packages A, B, and 1–3 landed); earlier line references are historical and were re-checked at `beadb7a`  
-**Scope:** TypeScript/React frontend, shared TypeScript contracts, Bun frontend toolchain (no backend runtime), embedded Rust/Axum backend, SQLite ownership, Tauri shell lifecycle, packages, API contracts, tests, CI and project documentation.  
-**Repository modifications during audit:** None. This is a plan, not an implementation or a claim that all repository files have been exhaustively line-reviewed.
+## 0A. Unified 6-Stage Execution Roadmap
+
+This section supersedes the previously fragmented post-Phase-3 ordering (`Phase 3P-1..3P-4`, `Phase 4`, `Phase 5`, `Phase 6` in §6) into **one linear, dependency-ordered execution roadmap** designed to eliminate duplicate work, temporary compatibility adapters, and post-modernization cleanup sweeps.
+
+### Completed Baseline (Do Not Re-Plan)
+
+- **Phases 0–2 (Backend & Desktop Durability):** Bun backend (`src/server/`) and `RTWikiServer.exe` sidecar retired; SQLite `001_initial` baseline + unified non-mutating admission (`Package A`) and `mindMap` alias removal (`Package B`) landed; restore/shutdown barriers, shell settings ownership, `P2-6` close-flush handshake, and `requestJson` HTTP transport landed.
+- **Phase 3 (`WP-3A..3E`, closed at `bcfb7ee`):** All 11/11 CI jobs green (`Build and Package` 9/9 [#52725943074](https://github.com/Rajendertyagi/RTWiki/actions/runs/52725943074), `Windows Desktop smoke` [#52725948437](https://github.com/Rajendertyagi/RTWiki/actions/runs/52725948437), `Docs` [#52725942269](https://github.com/Rajendertyagi/RTWiki/actions/runs/52725942269)); measurement report committed in [`docs/PHASE_3_MEASUREMENT_REPORT.md`](PHASE_3_MEASUREMENT_REPORT.md) (`bdf4440`).
+- **Initial Post-Phase-3 Deep Clean (`068fd21`, `3c6f3de`):** 5 dead files deleted, `APP_VERSION` unified to `env!("CARGO_PKG_VERSION")`, all 3 Rust `#[allow(dead_code)]` sites removed, `scripts/measure-baseline-browser.ts` deleted, 52 dead Bun-server constants and dead helpers stripped from `src/shared/`, 8 docs/ADRs refreshed; `bun test` (`2,228 pass / 0 fail`), `knip@6.57.0` reported 0 unused files outside 4 protected Vite worker/config entries.
+
+### Mandatory Principles (Binding Across All Stages)
+
+1. **Lean, durable, functional, and optimized** — every change reduces complexity or delivers verified durability/performance value.
+2. **Prefer native APIs and established packages** over hand-written infrastructure.
+3. **No temporary adapters or unnecessary compatibility layers.**
+4. **No duplicate implementations** — retire superseded code atomically inside the stage that replaces it.
+5. **No speculative optimizations or blanket package upgrades.**
+6. **No separate major cleanup phase after modernization** — each Stage 3 replacement deletes its own superseded implementation, dependency, CSS, and obsolete tests atomically.
+7. **Preserve Windows-only desktop scope** (`#[cfg(windows)]` ownership/smoke/packaging).
+8. **Restore skipped tree-sorting coverage** (`tests/browser/tree-sorting.pwspec.ts:235` — `per-branch override wins over the global sort`) during Stage 3 tree replacement (`WP-3A`).
+
+### Evidence-Based Corrections to the Proposed Sequence
+
+Repository and live upstream verification (2026-12-30) identified **five concrete corrections** required before execution:
+
+1. **Defer retiring the 12 active Bun-era Rust test fixtures from Stage 1 to Stage 2 (`WP-2C`):** `bun_schema_snapshot.json`, `bun_page_responses.json`, and the 10 `phase0_{pages,attachments,import,schedule,settings}_{openapi,ai_tools}.json` files are actively asserted by `cargo test` today (`db_phase2/migrations.rs`, `pages_service/golden.rs`, `pages_api/openapi.rs`, `{diagram,attachments,import,schedule,settings}_api/manifest.rs`). Replacing them in Stage 1 would force re-generating `pages` fixtures a second time when `PageSummary`/`PageDocument` and Rust→TS contract generation land in Stage 2. Retire all 12 atomically in `WP-2C`.
+2. **Do not blindly remove `codemirror@6.0.2` in Stage 1:** Static `knip@6.57.0` flags `codemirror@6.0.2` (`package.json:63`) as unused because no file imports `'codemirror'`. However, 7 files in `src/web/` directly import `@codemirror/commands` (3 files) and `@codemirror/search` (4 files), neither of which is listed in `package.json` — they are currently satisfied only as transitive dependencies of `codemirror@6.0.2`. In `WP-1B`, replace `codemirror@6.0.2` with explicit exact pins for `@codemirror/commands` and `@codemirror/search` (already resolved in `bun.lock`) to eliminate phantom dependencies without breaking the build.
+3. **Do not remove `@p10node/graphviz` or `@p10node/plantuml` in Stage 1:** `knip` flags both as unused because their consumer (`src/web/features/html/diagram-frame-runtime.ts`) is compiled by a separate Vite script (`scripts/build-diagram-runtime.ts` -> 1.36 MB inline bundle `diagram-runtime-source.ts`) for inert HTML preview (`preview-document.ts:258`). Defer their removal to Stage 3 (`WP-3B`), where host-side `DOMParser` pre-rendering via `renderDiagramSvg` (`@viz-js/viz` + `@plantuml/core`) replaces the iframe runtime and deletes both packages, the 1.36 MB generated bundle, and 2 build scripts atomically.
+4. **Gate Mermaid v13 on stable release promotion (`WP-3B`):** Live npm verification on 2026-12-30 confirmed `mermaid@13.0.0` (published 2026-12-16) is still distributed under the **`v13-beta`** dist-tag while `mermaid@latest` remains v12 (`12.3.0`, already pinned in RTWiki). Per the mandatory stability rule, keep `mermaid@12.3.0` until `mermaid@13.x` is promoted to npm `latest`/stable (or the owner explicitly approves pinning `13.0.0` from `v13-beta`). The `@p10node/graphviz` + `@p10node/plantuml` retirement in `WP-3B` has no dependency on Mermaid v13 and proceeds regardless.
+5. **Resolve the cross-plan tree-library choice before `WP-3A` install:** Prior documents disagree on the Wunderbaum replacement: §6 `3P-4` of this plan selected `react-arborist@5.3.1` (fallback `@headless-tree/react@1.8.1`), whereas [`docs/webui-tweaks-plan.md`](webui-tweaks-plan.md) (§0/§12) selected `@headless-tree/react@1.8.1` + `@tanstack/react-virtual@3.15.5`. Both are React 19 compatible and actively maintained (verified 2026-12-30). `WP-3A` requires a single owner lock between them before installing packages so tree UI and future sidebar tweaks are built once. *(Also note: `uFuzzy` moves strictly after Stage 2 instead of running as an independent post-Phase-3 track so it binds directly to Stage 2's `PageSummary[]` cache without rewiring.)*
+
+### Unified 6-Stage Overview
+
+| Stage | Goal | Work Packages | Prerequisite | Key Removals (Atomic) |
+|---|---|---|---|---|
+| **Stage 1: Clean Foundation** | Verify pushed Phase 3 + deep clean (`3c6f3de`), fix `codemirror` phantom dep, confirm zero dead files/scripts | `WP-1A`, `WP-1B` | `HEAD = 3c6f3de` | `codemirror@6.0.2` meta-package (replaced by direct `@codemirror/{commands,search}` pins); any verified-orphan scripts/assets |
+| **Stage 2: Data Architecture** | `PageSummary`/`PageDocument` split, tree snapshot, no-op write guard, `@tanstack/react-query@5.109.0`, Rust→TS contracts, retire 12 Bun fixtures | `WP-2A`, `WP-2B`, `WP-2C` | Stage 1 | `use-page-links.ts` (171 L), `use-pages-controller.ts` fetch/seq/abort boilerplate, `use-schedule-controller.ts` manual CRUD/fetch, `pages-api.ts` offset dedup loop, manual fetch effects in Trash/History/Backup, all 12 Bun-era fixtures |
+| **Stage 3: Package Modernization** | Replace Wunderbaum + restore skipped sort test; consolidate diagrams (+ Mermaid v13 if stable); `uFuzzy` on summaries; full manifest disposition | `WP-3A`, `WP-3B`, `WP-3C`, `WP-3D` | Stage 2 | `wunderbaum@0.15.0` + ~191 KiB host/adapter/CSS/tests; `@p10node/{graphviz,plantuml}` + 1.36 MB inline runtime + 2 build scripts; custom `QuickFinder` title matcher/highlighter |
+| **Stage 4: Durability** | Remaining contract coverage, portable relocation smoke, crash-recovery drafts decision, leftover frontend boundary cleanup | `WP-4A`, `WP-4B`, `WP-4C`, `WP-4D` | Stage 3 | Superseded raw `invoke`/`listen` scatter and duplicated autosave bridges (if any remain after Stage 2/3) |
+| **Stage 5: Performance** | Benchmark final architecture (`DbWorker` metrics, `LIKE` corpus bench, startup/RAM/bundle, optional `mimalloc@3.7.3` test) — optimize only on evidence | `WP-5A`, `WP-5B`, `WP-5C`, `WP-5D` | Stage 4 | Revert `mimalloc` unless repeatable packaged Windows runs refute prior RAM regression |
+| **Stage 6: Final Acceptance** | Full Windows CI (`full_verification=true`), packaged desktop + relocation smoke, doc reconciliation, final `knip` & hygiene pass | `WP-6A`, `WP-6B` | Stage 5 | Zero-orphan verification; stale plan/status banners reconciled |
+
+---
+
+### Detailed Work Packages (Stage 1 through Stage 6)
+
+#### Stage 1 — Clean Foundation
+
+##### `WP-1A` — Rust Migration & Post-Deep-Clean CI Verification
+- **Dependencies:** `HEAD = 3c6f3de` (`feature/rust-backend-migration`).
+- **Exact affected files:** Read-only verification across `.github/workflows/build.yml`, `scripts/ci/app-version.ts`, `src-tauri/Cargo.toml`, `package.json`, and `docs/PHASE_3_MEASUREMENT_REPORT.md` (record CI run URLs if refreshed).
+- **Proposed package versions:** None (zero dependency changes).
+- **Removals:** None (5 dead files, 52 dead Bun constants, 3 `#[allow(dead_code)]` sites, and `scripts/measure-baseline-browser.ts` are already removed in `068fd21` / `3c6f3de`).
+- **Acceptance gates:**
+  - `bun run format:check && bun run lint && bun run typecheck && bun run build:web && bun test`
+  - `bun scripts/ci/app-version.ts && bun scripts/ci/check-file-sizes.ts && bun scripts/verify-docs.ts`
+  - `cd src-tauri && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`
+  - Confirm `rg -n "src/server|RTWikiServer|RTWIKI_SHELL_BACKEND" src/ src-tauri/src/` returns zero active runtime code references.
+- **Why this order avoids rework:** Establishes a verified green baseline after `068fd21`/`3c6f3de` before any data-contract or package changes land, isolating any latent regression from Stage 2 work.
+
+##### `WP-1B` — Manifest Phantom-Dependency Fix & Orphan Asset/Script Hygiene
+- **Dependencies:** `WP-1A`.
+- **Exact affected files:** `package.json`, `bun.lock` (single deliberate lockfile commit), plus audit verification of `scripts/` and `src/web/` (explicitly preserving protected files: `src/web/theme/theme-files-bun.ts`, `scripts/verify-compiled-e2e.ts`, `src/web/themes/`, `public/`, `src-tauri/tests/fixtures/parser-corpus/`, and the 4 Vite worker/config entries).
+- **Proposed package versions:** Promote `@codemirror/commands` and `@codemirror/search` to exact direct pins matching their currently locked versions in `bun.lock`; remove `codemirror@6.0.2`.
+- **Removals:** `codemirror@6.0.2` from `package.json` (plus any verified-unreferenced orphan asset/script confirmed by both `knip@6.57.0` and manual `rg` — **excluding** the 12 Bun-era fixtures deferred to `WP-2C` and `@p10node/{graphviz,plantuml}` deferred to `WP-3B`).
+- **Acceptance gates:** `bun install --frozen-lockfile && bun run typecheck && bun run build:web && bun test && bunx knip@6.57.0 --include files,dependencies,devDependencies` (only the 4 protected Vite entries and `@p10node/{graphviz,plantuml}` — scheduled for `WP-3B` — remain flagged).
+- **Why this order avoids rework:** Cleans phantom dependencies and locks a zero-orphan file baseline once, so every subsequent stage starts from an unambiguous manifest and never wastes time debugging transitive-package breakage.
+
+---
+
+#### Stage 2 — Data Architecture
+
+##### `WP-2A` — Rust `PageSummary`/`PageDocument` Split, Consistent Tree Snapshot & No-Op Write Guard (`P2.2`, `P2.3`, `P2.6`)
+- **Dependencies:** Stage 1 (`WP-1B`).
+- **Exact affected files:**
+  - Rust: `src-tauri/src/features/pages/models/records.rs`, `src-tauri/src/features/pages/repo/pages_crud.rs`, `src-tauri/src/features/pages/repo/search.rs`, `src-tauri/src/features/pages/service/pages_crud.rs`, `src-tauri/src/features/pages/routes/` (list/tree/get/update handlers), `src-tauri/tests/pages_service/`, `src-tauri/tests/pages_api/`, `src-tauri/tests/contract_sweep/pages.rs`.
+  - Shared TS: `src/shared/contracts/pages.ts` (`PageSummary` strictly omits `content`; `PageDocument extends PageSummary` requires `content`).
+- **Proposed package versions:** None.
+- **Removals:** Full-body content transfer on `GET /api/pages` tree/list payloads; redundant revision/operation/version bumps on identical no-op writes (validating `input.version == existing.version` **before** equality shortcut so stale no-ops still return `409`).
+- **Acceptance gates:** `cd src-tauri && cargo test --locked --lib features::pages && cargo test --locked --test pages_repo && cargo test --locked --test pages_service && cargo test --locked --test pages_api && cargo test --locked --test contract_sweep` + verify single-transaction tree snapshot ordering (`parent_id, position, id`) and no-op `409` conflict semantics.
+- **Why this order avoids rework:** Locks the final backend payload and snapshot contract **before** wiring TanStack Query (`WP-2B`), Rust→TS codegen (`WP-2C`), the new React tree (`WP-3A`), and `uFuzzy` (`WP-3C`), preventing every frontend consumer from being written against the legacy full-body list shape and rewritten later.
+
+##### `WP-2B` — Server-State Adoption (`@tanstack/react-query@5.109.0`) & Custom Fetch/Cache Deletion
+- **Dependencies:** `WP-2A`.
+- **Exact affected files:**
+  - New/core: `package.json`, `bun.lock`, `src/web/core/query/` (`QueryClient` provider, query key factory, `QueryCache` bounded inactive-document eviction subscriber using supported public v5 APIs only — max 40 inactive docs / ~16 MB, quiescence guard covering both `enabled: !isQuiesced` and imperative `fetchQuery`/`prefetchQuery`).
+  - Consumers: `src/web/services/http.ts` (`retry: false` in QueryClient so retries never stack over `requestJson`), `src/web/services/pages-api.ts`, `src/web/hooks/use-pages-controller.ts`, `src/web/hooks/use-schedule-controller.ts`, `src/web/features/workspace/use-page-links.ts`, `src/web/features/workspace/page-workspace.tsx`, `src/web/features/rich-editor/blocks/include-block.tsx`, `src/web/features/markdown/markdown-include.ts`, `src/web/features/trash/trash-view.tsx`, `src/web/features/page-history/page-history-panel.tsx`, `src/web/features/settings/backup-panel.tsx`, `src/web/features/settings/settings-workspace.tsx`, `src/web/App.tsx`.
+  - Tests: `tests/search-phase3-controller.test.ts`, `tests/pages-snapshot.test.ts`, `tests/pages-api-concurrency.test.ts`, `tests/browser/close-dialog.pwspec.ts`, plus new unit tests for version-synchronized invalidation, bounded eviction, quiescence, and dirty-draft non-clobbering.
+- **Proposed package versions:** `@tanstack/react-query@5.109.0` (MIT, published 2026-12-28, React 18/19 compatible, 1 dep `@tanstack/query-core`; [docs](https://tanstack.com/query/latest/docs/framework/react/installation)).
+- **Removals (atomic):**
+  - Custom `cache`/`inFlight` LRU and `useEffect`/`cancelled` store in `src/web/features/workspace/use-page-links.ts` (171 lines).
+  - `loadOwnerRef` (`seq`, `AbortController`, `debounceTimer`), `mountedRef`, and manual list/selection fetch coordination in `src/web/hooks/use-pages-controller.ts` (823 lines).
+  - Offset-pagination dedup loop in `src/web/services/pages-api.ts:104-136`.
+  - Manual `entries`/`reminders`/`presets` state, `Promise.all` effect, and 10 manual list-patching CRUD callbacks in `src/web/hooks/use-schedule-controller.ts` (239 lines).
+  - Manual fetch boilerplate in `trash-view.tsx:86-120`, `page-history-panel.tsx:78-105`, and `backup-panel.tsx`.
+- **Acceptance gates:**
+  - `bun run typecheck && bun test tests/search-phase3-controller.test.ts tests/pages-snapshot.test.ts tests/pages-api-concurrency.test.ts` + new Query cache/eviction/quiescence tests.
+  - `bun --bun x playwright test tests/browser/close-dialog.pwspec.ts tests/browser/backend-lifecycle.pwspec.ts` (dirty drafts and `P2-6` close-flush stay strictly outside `QueryClient`; exit-and-relaunch restore contract preserved).
+  - `bunx knip@6.57.0 --reporter compact` confirms zero orphaned exports/files.
+- **Why this order avoids rework:** Replaces all hand-written server-state plumbing in one pass directly onto `PageSummary`/`PageDocument`, so Stage 3's tree (`WP-3A`) and `QuickFinder` (`WP-3C`) subscribe to `['pages', 'tree']` cleanly on day one.
+
+##### `WP-2C` — Rust→TS Contract Consolidation (`P2.8`) & Atomic Retirement of 12 Bun-Era Fixtures
+- **Dependencies:** `WP-2A`, `WP-2B`.
+- **Exact affected files:**
+  - Rust DTOs & OpenAPI: `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, shared DTO modules under `src-tauri/src/features/` and `src-tauri/src/http/openapi/`, `src-tauri/src/http/openapi/tests.rs`.
+  - Shared TS contracts: `src/shared/contracts/` (generated bindings under `src/shared/contracts/generated/` + bidirectional equality assertions against Zod 4.6.7 schemas and `z.toJSONSchema()` checks).
+  - Rust tests refactored off Bun fixtures: `src-tauri/tests/db_phase2/migrations.rs`, `src-tauri/tests/pages_service/golden.rs`, `src-tauri/tests/pages_api/openapi.rs`, `src-tauri/tests/diagram_api/manifest.rs`, `src-tauri/tests/attachments_api/manifest.rs`, `src-tauri/tests/import_api/manifest.rs`, `src-tauri/tests/schedule_api/manifest.rs`, `src-tauri/tests/settings_api/manifest.rs`, `src-tauri/tests/contract_sweep/`, plus `tests/contract-fixtures.test.ts`.
+- **Proposed package versions:** `ts-rs@12.0.1` (MIT, MSRV 1.78 <= pinned Rust 1.100.0, `TS_RS_LARGE_INT=number`; [crates.io](https://crates.io/crates/ts-rs)) — **requires owner approval**; if declined, use the zero-dependency Rust golden-fixture exporter (`src-tauri/tests/fixtures/contracts/`) validated by Zod 4.6.7 (`z.strictObject()` / `z.toJSONSchema()`).
+- **Removals (atomic — all 12 Bun-era fixtures):**
+  - `src-tauri/tests/fixtures/bun_schema_snapshot.json` (replaced by Rust `ReferenceSchema` + `001_initial` baseline invariants).
+  - `src-tauri/tests/fixtures/bun_page_responses.json` (replaced by Rust-owned `PageSummary`/`PageDocument` contract goldens).
+  - All 10 `src-tauri/tests/fixtures/phase0_{pages,attachments,import,schedule,settings}_{openapi,ai_tools}.json` (replaced by canonical Rust-owned OpenAPI/AI-tool snapshots checked against `docs/API_ROUTE_INVENTORY.md`).
+- **Acceptance gates:**
+  - `cd src-tauri && cargo test --locked --test db_phase2 --test pages_service --test pages_api --test diagram_api --test attachments_api --test import_api --test schedule_api --test settings_api --test contract_sweep && cargo test --locked --lib http::openapi`
+  - `bun test tests/contract-fixtures.test.ts && bun run typecheck`
+  - CI drift check: re-export generated bindings and verify `git diff --exit-code src/shared/contracts/generated/`.
+- **Why this order avoids rework:** Consolidates contracts *after* `PageSummary`/`PageDocument` stabilizes, eliminating both manual TS/Rust DTO drift and all 12 legacy Bun-era fixtures in a single generation pass.
+
+---
+
+#### Stage 3 — Package Modernization
+
+*(Every work package below removes its own superseded implementation, dependency, CSS, and obsolete tests atomically — no separate post-modernization cleanup phase.)*
+
+##### `WP-3A` — Replace Wunderbaum with Native React Tree + Restore Skipped Tree-Sorting Coverage
+- **Dependencies:** Stage 2 (`WP-2B` `['pages', 'tree']` `PageSummary[]` cache).
+- **Verified candidate comparison (owner lock required before install):**
+  - **Option A (Primary in this plan §6 `3P-4`):** `react-arborist@5.3.1` (MIT, published 2026-12-22, ~729k weekly downloads, 0 known direct CVEs, React 19 compatible, built-in `react-window` virtualization, `height="100%"`, inline rename, multi-select, ARIA keyboard nav, and built-in `@dnd-kit/core@^6.3.1` + `@dnd-kit/utilities` already pinned in RTWiki). *Trade-off:* brings `redux` + `react-window` internally; dim-filter mode uses custom `Node` renderer predicate.
+  - **Option B (Aligned with [`docs/webui-tweaks-plan.md`](webui-tweaks-plan.md) §0/§12):** `@headless-tree/react@1.8.1` + `@headless-tree/core@1.8.1` (MIT, published Nov/Dec 2026, 0 runtime deps, ~9.9 KB gzip, React 19 compatible, ordered/unordered DnD, rename, hotkeys, search) + `@tanstack/react-virtual@3.15.5` (MIT, published 2026-12-28; configure `useFlushSync: false` for React 19). *Trade-off:* requires explicit virtualizer + drop-indicator wiring, but avoids `redux` and gives full DOM/Mantine/single-scrollbar control (including `Root` row inside the scroll container).
+  - *Execution rule:* Run a bounded 1-day parity spike on the owner-selected option (verifying all 7 parity invariants: dim-filter mode, decoupled `activePageId` vs `selectedIds`, virtualized keyboard focus without stealing from `RichEditor`, logical scroll restoration, `relaxed`/`dense` row heights, expansion persistence, sorted multi-row `batch-move`) before locking `package.json`.
+- **Exact affected files:**
+  - `package.json`, `bun.lock`.
+  - Sidebar: `src/web/features/sidebar/page-tree.tsx`, `src/web/features/sidebar/page-tree.module.css`, new `src/web/features/sidebar/tree-model.ts` (pure RTWiki domain helpers: `buildForest`, `TREE_SORT_KEYS`, `comparePagesBySort`, `effectiveTreeSort`, `buildDescendantChecker`, `dedupeAncestorIds`, `resolveIndentMove`/`resolveOutdentMove`), `src/web/features/sidebar/tree-context-menu.tsx`, `src/web/layout/sidebar.tsx`.
+  - Editor focus cleanup: `src/web/features/rich-editor/rich-editor.tsx:440-442` (verify focus-theft workaround no longer needed).
+  - Tests: `tests/browser/tree-sorting.pwspec.ts` (**mandatory: remove `test.fixme` at line 235 and restore passing per-branch sort override coverage**), `tests/browser/utils/row-visibility.ts`, `tests/browser/tree-header.pwspec.ts`, `tests/browser/scrollbars.pwspec.ts`, `tests/theme-consumers.test.ts`, `tests/utils/dom-harness.ts:47`.
+- **Removals (atomic):**
+  - Dependency: `wunderbaum@0.15.0`.
+  - Files: `src/web/features/sidebar/wb-tree-host.ts` (96,953 B), `src/web/features/sidebar/wb-adapter.ts` (21,003 B), `src/web/features/sidebar/wunderbaum-layered.css` (141 B).
+  - CSS: all `:global(div.wunderbaum...)`, `--wb-*` token bridge, phantom-row hiding, and inert-glyph rules in `src/web/features/sidebar/page-tree.module.css`.
+  - Obsolete Wunderbaum-only tests & shims: `tests/wb-tree-host-page-type.test.ts`, `tests/browser/tree-foundation-spike.pwspec.ts`, Wunderbaum jsdom polyfill (`tests/utils/dom-harness.ts:47`) — **only after** mapping every surviving behavioral assertion to a passing replacement unit or Playwright test.
+- **Acceptance gates:**
+  - All 7 parity invariants proven; zero remaining `wunderbaum` imports/CSS/package entries.
+  - Full sidebar Playwright suite green: `tree-dnd`, `tree-multi-drag`, `tree-sorting` (**including restored line 235 test — zero `test.fixme` remaining**), `tree-cut-paste`, `tree-creation`, `tree-density`, `tree-geometry`, `tree-header`, `tree-backlink-count`, `sidebar-filter`, `sidebar-peek`, `sidebar-expansion-refresh`, `scrollbars`, `theme-s2-conformance`.
+  - `bun run typecheck && bun test && bun run build:web && bunx knip@6.57.0 --reporter compact`.
+- **Why this order avoids rework:** Runs directly on Stage 2's `['pages', 'tree']` `PageSummary[]` cache so tree data binding, sorting, and optimistic `batch-move` are written once rather than wired into legacy `use-pages-controller.ts` and rewritten.
+
+##### `WP-3B` — Diagram Pipeline Consolidation (`@p10node/{graphviz,plantuml}` Retirement) + Mermaid v13 Stability-Gated Upgrade
+- **Dependencies:** Stage 1 (`WP-1B`). Independent of `WP-3A` / `WP-3C`.
+- **Exact affected files:**
+  - Inert HTML preview consolidation (unconditional): `src/web/features/html/preview-document.ts` (replace iframe runtime injection at `:258` with host-side `DOMParser` pre-rendering through `renderDiagramSvg`), `scripts/copy-viewer-assets.ts` (remove `@p10node/graphviz` and `@p10node/plantuml`, keep `@p10node/office-engine`), `package.json` (remove `check:diagram-runtime` script and `build-diagram-runtime.ts` calls in `dev:web` / `build:web`), `NOTICE`, `.github/workflows/build.yml` (if `check:diagram-runtime` is invoked).
+  - Mermaid v13 upgrade (**stability-gated**): `src/web/features/rich-editor/blocks/mermaid-render.ts`, `src/web/features/rich-editor/blocks/svg-sanitize.ts`, `src/web/features/rich-editor/blocks/mermaid-block-view.tsx`, `src/web/features/rich-editor/blocks/mermaid-block.module.css`, `tests/mermaid-security.test.ts`, `tests/mermaid-cross-surface.test.ts`, `tests/browser/diagram-labels.pwspec.ts`, `tests/browser/diagram-view-controls.pwspec.ts`. *(Note: interactive Excalidraw authoring in [`docs/PLAN_DIAGRAM_STUDIO.md`](PLAN_DIAGRAM_STUDIO.md) remains a separate future product track.)*
+- **Proposed package versions:**
+  - Keep `@viz-js/viz@3.32.0`, `@plantuml/core@1.2026.10`, and `@p10node/office-engine@0.21.1`.
+  - **Mermaid v13 Gate:** `mermaid@13.0.0` (published 2026-12-16; DOM-free `@mermaid-js/core`, 34 lazy diagram types, SVG-native labels aligning with RTWiki's existing `htmlLabels: false` + `securityLevel: 'strict'`) is currently published under npm dist-tag **`v13-beta`** (`mermaid@latest` is still `12.3.0`; [npm](https://www.npmjs.com/package/mermaid), [v13 Migration Guide](https://github.com/mermaid-js/mermaid-v13/blob/mermaid-v13/v13/docs/MIGRATION.md)). **Do NOT install `v13-beta` automatically:** keep `mermaid@12.3.0` unless either (a) `13.x` is promoted to npm `latest`/stable by the time `WP-3B` executes, or (b) the owner explicitly approves pinning `13.0.0` exact. When upgraded, remove removed `look` key, pin `theme` explicitly (avoiding new `redux-color` default), audit `registerExternalDiagrams` warmup, verify `.mermaid` SVG class CSS selectors, and confirm `zenuml` exclusion.
+- **Removals (atomic):**
+  - Packages: `@p10node/graphviz@0.21.0`, `@p10node/plantuml@0.21.1`.
+  - Files: `src/web/features/html/diagram-frame-runtime.ts`, generated 1.36 MB `src/web/features/html/diagram-runtime-source.ts`, `scripts/build-diagram-runtime.ts`, `scripts/check-diagram-runtime-drift.ts`.
+  - Obsolete `check:diagram-runtime` script & build-time copy entries.
+- **Acceptance gates:**
+  - `bun run build:web && bun scripts/measure-bundle.ts` (verify ~1.36 MB generated diagram runtime eliminated; measure Mermaid bundle delta if v13 applied).
+  - `bun test tests/mermaid-security.test.ts tests/mermaid-cross-surface.test.ts` + HTML preview & diagram unit tests.
+  - `bun --bun x playwright test tests/browser/diagram-*.pwspec.ts tests/browser/visual-blocks.pwspec.ts` + `bunx knip@6.57.0 --reporter compact`.
+- **Why this order avoids rework:** Unifies all diagram rendering onto one official dispatcher and one build pipeline in a single pass instead of maintaining two Graphviz/PlantUML engines and a second Vite build script through durability and performance benchmarking.
+
+##### `WP-3C` — `QuickFinder` Ranked Fuzzy Title Search (`@leeoniya/ufuzzy@1.0.19`)
+- **Dependencies:** Stage 2 (`WP-2B` `['pages', 'tree']` `PageSummary[]` cache).
+- **Exact affected files:** `package.json`, `bun.lock`, `src/web/features/finder/quick-finder.tsx` (and any dedicated QuickFinder title-matcher helper), `tests/browser/quick-finder.pwspec.ts`, new unit test `tests/quick-finder-ufuzzy.test.ts`.
+- **Proposed package versions:** `@leeoniya/ufuzzy@1.0.19` (MIT, 0 deps, ~7.5 KB min, built-in TS types; [npm](https://www.npmjs.com/package/@leeoniya/ufuzzy)).
+- **Removals (atomic):** Custom title-matching, ranking, and match-highlight splitting logic in `src/web/features/finder/quick-finder.tsx` (no Mantine `<Highlight>` double-highlighting).
+- **Acceptance gates:** Sub-5 ms title filtering benchmark on 5,000+ `PageSummary` titles; unit tests for Unicode/diacritics (`unicode: true` / `latinize()`), typo tolerance (`intraMode: 1`), empty queries, Recent/Title/Content group deduplication, and `uFuzzy.highlight()` safety; `bun --bun x playwright test tests/browser/quick-finder.pwspec.ts`.
+- **Why this order avoids rework:** Binds directly to Stage 2's lightweight `PageSummary[]` cache rather than wiring into `use-pages-controller.ts` and refactoring again later.
+
+##### `WP-3D` — Full Manifest Disposition & Dependency Consolidation Review
+- **Dependencies:** `WP-3A`, `WP-3B`, `WP-3C`.
+- **Exact affected files:** `package.json`, `bun.lock`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `docs/DEPENDENCY_STATUS.md`.
+- **Verified disposition across all current dependencies (2026-12-30):**
+  - **Adopted (justified):** `@tanstack/react-query@5.109.0` (`WP-2B`), `ts-rs@12.0.1` (owner-gated, `WP-2C`), `react-arborist@5.3.1` **or** `@headless-tree/react@1.8.1` + `@tanstack/react-virtual@3.15.5` (`WP-3A`), `@leeoniya/ufuzzy@1.0.19` (`WP-3C`), `mermaid@13.x` (stability-gated, `WP-3B`).
+  - **Removed (atomic in their WPs):** `codemirror@6.0.2` (`WP-1B`, replaced by direct `@codemirror/{commands,search}` pins), `wunderbaum@0.15.0` (`WP-3A`), `@p10node/graphviz@0.21.0` & `@p10node/plantuml@0.21.1` (`WP-3B`).
+  - **Retained pinned (verified active, no blanket upgrades):**
+    - *Frontend core/UI:* `react`/`react-dom@19.3.1`, `@mantine/*@9.8.2`, `@tabler/icons-react@3.52.0`, `@tauri-apps/{api 2.12.5, plugin-autostart 2.7.0, plugin-notification 2.8.1}`, `zod@4.6.7`, `dompurify@3.4.18`, `dayjs@1.11.23`.
+    - *Editors/viewers/parsers:* `@blocknote/*@0.57.0`, `prosemirror-*`, `@codemirror/*@6.x`, `@lezer/highlight@1.2.5`, `shiki@4.6.0` + `@shikijs/*@4.6.0`, `micromark@4.0.3` + extensions, `mdast-util-*`, `nspell@2.1.5`, `oxbox@0.1.0`, `pdfjs-dist@6.5.438`, `@p10node/office-engine@0.21.1`, `prettier@3.10.1`, `smol-toml@1.9.1`, `yaml@2.9.1`, `@viz-js/viz@3.32.0`, `@plantuml/core@1.2026.10`, `@dnd-kit/*` (retained for diagram-block reordering and, if Option A is chosen, `react-arborist`).
+    - *Tooling:* `vite@8.4.1`, `@vitejs/plugin-react@6.3.1`, `typescript@7.0.2`, `@biomejs/biome@2.6.8`, `@playwright/test@1.65.1`, `@tauri-apps/cli@2.12.6`, `jsdom@31.0.1`, `bun@1.4.5`.
+    - *Rust (`Cargo.toml`, `rust-toolchain.toml` `1.100.0`):* `tauri@2.12.7`, `axum@0.8.9`, `rusqlite@=0.43.0` (`bundled`, `cache`, `backup`), `utoipa@6.0.0`, `anydoc@=0.2.5`, `pdf_oxide@=0.3.78`, `scraper@0.24`, `serde_json@=1.0.154`, `flate2@=1.1.10`, `encoding_rs@=0.8.44`, `base64@=0.22.1`, `getrandom@=0.4.3`, `sha2@=0.11.1`, `opener@=0.9.0`, `tokio@1`, `thiserror@2`, `uuid@1`, `chrono@0.4`, `tokio-util@0.7`, `log@=0.4.35`, dev `tower@0.5`.
+  - **Explicitly rejected / out-of-scope:** `quick-lru`, `zustand`, direct `redux`, `fuse.js`, `flexsearch`, `@mantine/spotlight`, `@mantine/form`, `tower-http` gzip/brotli, `babel-plugin-react-compiler`, `openapi-typescript` (maintenance mode), `dockview-react` (separate future UI/UX feature tracked in [`docs/webui-tweaks-plan.md`](webui-tweaks-plan.md), not part of this roadmap).
+- **Acceptance gates:** `bun install --frozen-lockfile && bunx knip@6.57.0 --include files,dependencies,devDependencies` (0 unused deps, 0 unused files outside 4 protected Vite entries) + `cd src-tauri && cargo check --locked --all-targets` warning-free.
+- **Why this order avoids rework:** Freezes the final dependency set before durability verification and performance benchmarking so benchmarks measure the exact shipping stack.
+
+---
+
+#### Stage 4 — Durability
+
+##### `WP-4A` — Remaining Production Contract Coverage & Route Inventory Parity
+- **Dependencies:** Stage 2 (`WP-2C`), Stage 3 (`WP-3D`).
+- **Exact affected files:** `src-tauri/tests/contract_sweep/{main,pages,diagram,deferred,error_catalog,infra}.rs`, `src-tauri/src/http/openapi/tests.rs`, `docs/API_ROUTE_INVENTORY.md`, `tests/error-catalog.test.ts`.
+- **Proposed package versions:** None.
+- **Removals:** Any obsolete "deferred" comment/stub in `src-tauri/tests/contract_sweep/deferred.rs` that still refers to Bun-era placeholder behavior.
+- **Acceptance gates:** `cd src-tauri && cargo test --locked --test contract_sweep && cargo test --locked --lib http::openapi` + `bun test tests/error-catalog.test.ts`; every route in `docs/API_ROUTE_INVENTORY.md` mapped 1:1 to a passing Rust test and AI-tool visibility rule.
+- **Why this order avoids rework:** Runs once all API DTOs (`WP-2A`/`WP-2C`) and package-driven surfaces (`WP-3A..3C`) are final.
+
+##### `WP-4B` — Portable-Folder Relocation Smoke (`Windows`)
+- **Dependencies:** Stage 3 (`WP-3D`).
+- **Exact affected files:** New `scripts/ci/portable-relocation-smoke.ps1`, `.github/workflows/build.yml` (optional/release-candidate invocation).
+- **Proposed package versions:** None.
+- **Removals:** None.
+- **Acceptance gates:** Recorded Windows execution copying a populated `RTWiki.exe` + `web/` + `data/` tree to (a) a path with spaces and non-ASCII characters and (b) a second/`subst` drive; asserts `/health`, page counts/titles, attachment SHA-256 bytes, non-default settings, 3 valid backup slots, clean-exit marker, running-copy guard refusal on a second instance, and zero unexpected absolute paths in the SQLite `settings` table.
+- **Why this order avoids rework:** Validates true Windows portability against the final packaged layout and final DB schema once.
+
+##### `WP-4C` — Crash-Recovery Drafts Owner Decision Gate (`P2.5 Part 2` — Conditional)
+- **Dependencies:** `WP-4A`.
+- **Exact affected files:**
+  - *If declined (default if mandatory `P2-6` close/tray/Stop flush suffices):* Record decision in this plan and `docs/ARCHITECTURE.md` (zero code changes).
+  - *If accepted:* `src-tauri/src/features/drafts/` (`PUT`/`GET`/`DELETE /api/drafts/{pageId}`, atomic temp+flush+replace under `data/drafts/`), `docs/adr/ADR-005-portable-data-layout.md` note/addendum, frontend autosave integration in `src/web/features/rich-editor/autosave-controller.ts`, `src-tauri/tests/contract_sweep/`, and a Playwright crash-recovery spec.
+- **Proposed package versions:** None.
+- **Removals:** None.
+- **Acceptance gates:** Either recorded decline decision, or full Rust draft-store + controller + contract-sweep + browser recovery tests passing.
+- **Why this order avoids rework:** Evaluates crash-recovery drafts against the finalized TanStack Query / dirty-draft boundary from `WP-2B` so no draft logic is built twice.
+
+##### `WP-4D` — Targeted Frontend Structural Boundary Hardening (Only Remaining Justified Moves)
+- **Dependencies:** `WP-4A`.
+- **Exact affected files:** Strictly limited to verified remaining boundary leaks after Stage 2/3 — `src/web/core/desktop/` (unifying raw `invoke`/`listen` + `remote-loopback.json` capability matrix in `tests/desktop-chrome-capabilities.test.ts`), `src/web/core/autosave/` (only if sideways `AutosaveStatus` imports still exist), and `App.tsx` shell hook extraction only where file-size/maintainability warrants it. One `git mv` per commit; skip any old Phase 6 (`F1–F5`) move already obviated by Stage 2/3.
+- **Proposed package versions:** None.
+- **Removals:** Duplicated raw Tauri `invoke`/`listen` calls and sideways feature-to-feature imports.
+- **Acceptance gates:** `bun run typecheck && bun run lint && bun test && bun scripts/ci/check-file-sizes.ts && bun scripts/verify-docs.ts` + targeted Playwright specs.
+- **Why this order avoids rework:** Runs *after* Stage 2 (`QueryClient`) and Stage 3 (`PageTree`, diagrams) have already shrunk `App.tsx` and deleted dead controllers, avoiding moving files that were about to be deleted.
+
+---
+
+#### Stage 5 — Performance (Benchmark Final Architecture First)
+
+##### `WP-5A` — Privacy-Safe `DbWorker` Queue & Stage Metrics (`P3.1`)
+- **Dependencies:** Stage 4 (`WP-4D`).
+- **Exact affected files:** `src-tauri/src/core/db/worker/{mod,handle,thread}.rs`, `src-tauri/src/core/db/checkpoint.rs`, `src-tauri/src/core/db/worker/tests.rs`.
+- **Proposed package versions:** None (std atomics + `Instant`).
+- **Removals:** None.
+- **Acceptance gates:** `cd src-tauri && cargo test --locked --lib core::db::worker` (verifying queue-wait, admission-wait, high-water depth, job duration, `SLOW_DB_JOB_MS` classification, and log-capture proof that zero page content or user text is logged).
+- **Why this order avoids rework:** Instruments the final post-`PageSummary` worker workload without adding speculative pools or unmeasured tuning.
+
+##### `WP-5B` — `LIKE` Content Search Corpus Benchmark (`P3.2`)
+- **Dependencies:** `WP-5A`.
+- **Exact affected files:** New `#[ignore]`d `src-tauri/tests/search_bench/main.rs` (seeded 1k/10k/100k-page generator, Unicode/CJK/Turkish/punctuation/escaped-wildcard query set, interleaved writes) + non-ignored 1k determinism smoke test.
+- **Proposed package versions:** None.
+- **Removals:** None. *(No FTS5 migration unless recorded P50/P95/P99 misses an owner-approved target and a separate semantic-parity ADR is accepted.)*
+- **Acceptance gates:** `cd src-tauri && cargo test --locked --test search_bench && cargo test --locked --test search_bench -- --ignored` + recorded benchmark report.
+- **Why this order avoids rework:** Prevents a speculative FTS5 rewrite when `uFuzzy` (`WP-3C`) already handles instant title search and `LIKE` may already satisfy content-search latency targets.
+
+##### `WP-5C` — Final-Architecture End-to-End Benchmarks (Startup, Memory, Bundle, Tree & Search)
+- **Dependencies:** `WP-5A`, `WP-5B`.
+- **Exact affected files:** `tests/browser/perf.pwspec.ts` (if extended), `scripts/measure-bundle.ts`, `scripts/ci/windows-smoke-desktop.ps1` (`Write-RamMetrics`), recorded report in `docs/`.
+- **Proposed package versions:** None.
+- **Removals:** None. *(Add targeted optimizations **only** if a measured metric misses its target; zero speculative tuning.)*
+- **Acceptance gates:** Recorded before/after table covering `/api/pages` payload bytes, cold/warm startup + working set (`Write-RamMetrics`), Vite bundle sizes (`measure-bundle.ts`), 5,000+ title `uFuzzy` latency, 1,000+ node tree scroll/filter responsiveness, and `DbWorker` queue P95.
+- **Why this order avoids rework:** Benchmarks the actual shipping architecture once instead of throwing away numbers collected before TanStack Query, Arborist/Headless Tree, diagram consolidation, and `uFuzzy`.
+
+##### `WP-5D` — Optional Windows `mimalloc@3.7.3` Controlled Release Benchmark
+- **Dependencies:** `WP-5C`.
+- **Exact affected files:** Benchmark branch/commit touching `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/src/main.rs` (`#[global_allocator]`, **default features only — `override` OFF**).
+- **Proposed package versions:** `mimalloc@3.7.3` (MIT, published 2026-12-23, `core::alloc::Allocator` compatible with Rust 1.100+, works with existing `lto = "thin"`; [crates.io](https://crates.io/crates/mimalloc)).
+- **Removals:** **Default decision is to keep `mimalloc` out** — revert `Cargo.toml`/`main.rs` unless repeated packaged Windows runs (`windows-smoke-desktop.ps1` / `Write-RamMetrics`, cold startup, multi-file import, search) clearly refute the prior Windows RAM regression (§5).
+- **Acceptance gates:** Recorded multi-run packaged Windows A/B comparison (default allocator vs `mimalloc@3.7.3`); explicit keep-or-revert record.
+- **Why this order avoids rework:** Evaluates the allocator once against the final post-modernization workload rather than an obsolete pre-`PageSummary` workload.
+
+---
+
+#### Stage 6 — Final Acceptance
+
+##### `WP-6A` — Full Windows CI & Packaged Desktop Verification
+- **Dependencies:** Stage 5 (`WP-5D`).
+- **Exact affected files:** Verification across `.github/workflows/build.yml` (`full_verification=true`), `scripts/ci/windows-smoke-desktop.ps1`, `scripts/ci/portable-relocation-smoke.ps1`.
+- **Proposed package versions:** None.
+- **Removals:** None.
+- **Acceptance gates:**
+  - All GitHub Actions jobs green on the release-candidate commit (`Build and Package` with `full_verification=true`, full 4-shard embedded-Rust Playwright suite including restored `tree-sorting.pwspec.ts:235`, `Rust debug` + `Rust release --locked`, `Windows Desktop smoke`, `Docs`).
+  - Portable relocation smoke (`WP-4B`) green on both destinations.
+  - Every §12 Definition-of-Done checkbox verified with concrete evidence.
+- **Why this order avoids rework:** Runs the expensive full Windows release/packaging/relocation acceptance suite once on the final frozen codebase.
+
+##### `WP-6B` — Documentation Reconciliation & Final Hygiene Gate
+- **Dependencies:** `WP-6A`.
+- **Exact affected files:** `docs/DEPENDENCY_STATUS.md`, `docs/CI_CD.md`, `docs/ARCHITECTURE.md`, `docs/POST_MIGRATION_AUDIT_AND_OPTIMIZATION.md`, `docs/webui-tweaks-plan.md` (align cross-references), and this plan's §12 checklist. *(Never rewrite accepted ADRs in place.)*
+- **Proposed package versions:** None.
+- **Removals:** Stale claims of Bun rollback paths, deleted scripts/packages, or obsolete phase statuses.
+- **Acceptance gates:** `bun scripts/verify-docs.ts && bun scripts/ci/app-version.ts && bun scripts/ci/check-file-sizes.ts && bunx knip@6.57.0 --reporter compact` — zero broken links, zero version drift, zero unused files/dependencies, zero `test.fixme` regressions.
+- **Why this order avoids rework:** Reconciles all living documentation once against the final verified state instead of rewriting docs after every intermediate phase.
 
 ---
 
@@ -1244,9 +1523,9 @@ Replace custom code **only** where full behavioral parity and real maintenance r
 
 ---
 
-### Dedicated New-Package Phases (Independently Reviewable — Strictly Separate from Phase 3)
+### Dedicated New-Package Phases (Historical Reference — Reorganized into §0A Unified 6-Stage Roadmap)
 
-Each phase below is reviewed, approved, and executed independently **after** Phase 3 (each requires explicit owner approval before installing its package). Until a phase begins, its target code stays untouched in production; when the phase runs, it integrates the package and deletes the superseded custom implementation atomically.
+> **Supersession note (2026-12-30):** The execution order and packaging boundaries below (`Phase 3P-1..3P-4`, `Phase 4`, `Phase 5`, `Phase 6`) have been reorganized into the single dependency-ordered roadmap in **[§0A. Unified 6-Stage Execution Roadmap](#0a-unified-6-stage-execution-roadmap)** (`Stage 1` Clean Foundation → `Stage 2` Data Architecture → `Stage 3` Package Modernization → `Stage 4` Durability → `Stage 5` Performance → `Stage 6` Final Acceptance). The technical specifications below are retained as detailed engineering reference; where ordering or package disposition differs (e.g., `WP-1B` `codemirror` pin fix, `WP-2C` atomic Bun-fixture retirement, `WP-3B` Mermaid v13 stability gate + `@p10node/{graphviz,plantuml}` retirement, `WP-3C` `uFuzzy` after `PageSummary`), **§0A governs**.
 
 #### Phase 3P-1 — Server-State Architecture & `PageSummary`/`PageDocument` Split (`@tanstack/react-query@5.109.0`)
 
@@ -1356,7 +1635,7 @@ Each phase below is reviewed, approved, and executed independently **after** Pha
 | Static dead-code / unused-dependency audit (`knip@6.57.0` dev-only) | Reproducible report-only check (`bunx knip@6.57.0 --reporter compact`) at close of Phase `3`, `3P-1`, `3P-4` | **Phase `5`** (full sweep) |
 | Wunderbaum sidebar tree replacement (`wb-tree-host.ts`, `wb-adapter.ts`, `wunderbaum-layered.css`, `--wb-*` CSS) | Untouched (excluded from Phase 3 refactoring; requires migration completion + `3P-1` `PageSummary` tree cache; independent of `3P-2`/`3P-3`) | **Phase `3P-4` (Post-Migration)** (`react-arborist@5.3.1`, fallback `@headless-tree/react@1.8.1`) |
 
-**Execution order:** `P2-6` completion (in progress, untouched) → **Phase 3 (`WP-3A` → `WP-3B` → `WP-3C` → `WP-3D` → `WP-3E` → Phase 3 Gate + `knip@6.57.0` report-only check)** → **Phase `3P-1`** (`@tanstack/react-query` + `PageSummary`/`PageDocument` split + `knip@6.57.0` report-only check) → **Phase 4** (generated contracts, metrics, release hardening + optional **Phase `3P-3`** `mimalloc` benchmark against the post-`3P-1` workload) → **Phase 5** (full dead-code/unused-dependency sweep) → **Phase 6** → **Phase `3P-4` (Post-Migration Wunderbaum Replacement on top of the stable `3P-1` tree cache + `knip@6.57.0` report-only check)**. **Independent track:** **Phase `3P-2`** (`@leeoniya/ufuzzy`) has no dependency on `3P-1`, `3P-3`, or `3P-4` and may run anytime after Phase 3 on its own branch; **`Phase 3P-4`** requires completed migration and `Phase 3P-1`, but does **not** depend on `3P-2` or `3P-3`.
+**Authoritative execution order (reorganized 2026-12-30 — see §0A for full per-WP dependencies, files, versions, removals, and gates):** **Stage 1 (Clean Foundation: `WP-1A` → `WP-1B`)** → **Stage 2 (Data Architecture: `WP-2A` `PageSummary`/`PageDocument` + snapshot + no-op guard → `WP-2B` `@tanstack/react-query@5.109.0` → `WP-2C` Rust→TS contracts + atomic retirement of 12 Bun fixtures)** → **Stage 3 (Package Modernization: `WP-3A` Wunderbaum replacement + restore `tree-sorting.pwspec.ts:235` | `WP-3B` `@p10node/{graphviz,plantuml}` retirement + stability-gated Mermaid v13 | `WP-3C` `@leeoniya/ufuzzy@1.0.19` on `PageSummary[]` | `WP-3D` manifest disposition)** → **Stage 4 (Durability: `WP-4A` contract coverage → `WP-4B` portable relocation smoke → `WP-4C` crash-recovery drafts decision → `WP-4D` remaining frontend boundary hardening)** → **Stage 5 (Performance: `WP-5A` `DbWorker` metrics → `WP-5B` `LIKE` corpus bench → `WP-5C` end-to-end benchmarks → `WP-5D` optional `mimalloc@3.7.3` benchmark)** → **Stage 6 (Final Acceptance: `WP-6A` full Windows CI + desktop/relocation verification → `WP-6B` doc reconciliation + final hygiene)**.
 
 ### Phase 4 - Generated contracts, metrics and release hardening
 
@@ -1882,9 +2161,10 @@ A possible `FTS5`/trigram search upgrade should be a separate research and decis
 
 ## 16. Final recommendation
 
-Implement **Phase 0 first**: build the §7 API contract inventory, record the baseline, run the category-level coverage gap check, then retire the Bun backend and sidecar under owner decision (a) - accepting that there is no runtime sidecar rollback during Phase 1 implementation, with Git history and prior release builds as rollback - and keep the legacy Bun-created backup fixture. Then complete **Phase 1 restore/shutdown correctness** with one owner, including the supervisor settlement permit that every shutdown path waits on before closing the database. Do not start the page-summary refactor or shell-settings rewrite while the destructive restore lifecycle is still ambiguous. Once restore admission, backup candidate identity, settlement and panic recovery are proven, move to shell settings ownership, then frontend autosave/transport and desktop durability (Phase 2 - where a failed flush keeps the app open and only an explicit Force Quit exits), then existing-library and native platform optimization with zero new runtime dependencies (Phase 3), then the dedicated new-package server-state and `PageSummary`/snapshot split (`Phase 3P-1`, with independent `Phase 3P-2` `uFuzzy`), then production contract conformance, metrics, release hardening, and optional `Phase 3P-3` `mimalloc` benchmarking (Phase 4), then dead-code cleanup and final hardening (Phases 5–6), and finally post-migration Wunderbaum replacement (`Phase 3P-4`, requiring completed migration and `Phase 3P-1` only).
+Execute the **[§0A Unified 6-Stage Execution Roadmap](#0a-unified-6-stage-execution-roadmap)** in strict dependency order from the pushed `3c6f3de` baseline (Phases 0–3 and initial deep clean complete): verify the clean foundation and fix the `codemirror` phantom dependency (**Stage 1**), land `PageSummary`/`PageDocument`, `@tanstack/react-query@5.109.0`, Rust→TS contracts, and atomic retirement of all 12 Bun-era fixtures (**Stage 2**), complete atomic package modernization — Wunderbaum replacement + restored `tree-sorting.pwspec.ts:235`, `@p10node/{graphviz,plantuml}` retirement + stability-gated Mermaid v13, `@leeoniya/ufuzzy@1.0.19` on `PageSummary[]`, and final manifest disposition (**Stage 3**), close remaining durability items — contract coverage, Windows portable relocation smoke, crash-recovery drafts decision, and any remaining frontend boundary cleanup (**Stage 4**), benchmark the final architecture before any tuning including `DbWorker` metrics, `LIKE` corpus bench, startup/RAM/bundle, and optional `mimalloc@3.7.3` (**Stage 5**), and close with full Windows CI, packaged desktop verification, documentation reconciliation, and final hygiene (**Stage 6**).
 
-The most valuable result is not a more complicated Rust backend. It is a backend whose destructive operations have a provable lifecycle, whose SQLite file has one clear owner, whose frontend transfers only the data it needs, and whose single Rust runtime is backed by the retained frontend toolchain and a portable, verifiable data directory.
+The most valuable result is not a more complicated stack: it is a lean, durable Windows desktop app whose Rust backend has a provable lifecycle, whose frontend transfers only the data it needs through one cache and one contract, whose packages are verified and free of duplicates, and whose performance is measured on the final architecture.
+
 
 ---
 
