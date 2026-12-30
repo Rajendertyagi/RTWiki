@@ -155,27 +155,24 @@ async fn bootstrap_theme_values_match_web_sources() {
 
 #[test]
 fn cache_control_scoped_to_hashed_assets() {
-  // Content-hashed Vite assets under `assets/` receive immutable caching.
+  // Every file under Vite's build-enforced `assets/` directory receives immutable
+  // caching, including legitimate all-lowercase hashes.
   assert!(is_hashed_asset_path("assets/index-B7k2M9xQ.js"));
-  assert!(is_hashed_asset_path("assets/chunk-Y2CYZVJY-DsF7k-Jl.js"));
+  assert!(is_hashed_asset_path("assets/chunk-abcdefgh.js"));
   assert!(is_hashed_asset_path("assets/advancedFormat-CA08J_Ae.js"));
-  assert!(is_hashed_asset_path("assets/nested/chunk-A1b2C3d4.css"));
+  assert!(is_hashed_asset_path("assets/nested/chunk-a1b2c3d4.css"));
 
-  // Unhashed files inside `assets/` must never receive immutable caching.
-  assert!(!is_hashed_asset_path("assets/config.js"));
-  assert!(!is_hashed_asset_path("assets/app.js"));
-  assert!(!is_hashed_asset_path("assets/nested/style.css"));
-  assert!(!is_hashed_asset_path("assets/my-settings.js"));
-  assert!(!is_hashed_asset_path("assets/chunk-123.css"));
-  assert!(!is_hashed_asset_path("assets/-A1b2C3d4.js"));
-  assert!(!is_hashed_asset_path("assets/noext-A1b2C3d4"));
-
-  // Non-`assets/` paths must never receive immutable caching.
-  assert!(!is_hashed_asset_path("render-compiler.worker.js"));
-  assert!(!is_hashed_asset_path("vendor/dictionaries/en_US.aff"));
-  assert!(!is_hashed_asset_path("favicon.ico"));
+  // Non-`assets/` paths (and the bare `assets/` prefix) must never receive
+  // immutable caching.
+  assert!(!is_hashed_asset_path("assets/"));
   assert!(!is_hashed_asset_path("assets"));
   assert!(!is_hashed_asset_path("my-assets/index-B7k2M9xQ.js"));
+  assert!(!is_hashed_asset_path("render-compiler-worker.js"));
+  assert!(!is_hashed_asset_path("diagram-runtime.js"));
+  assert!(!is_hashed_asset_path("dict/en.aff"));
+  assert!(!is_hashed_asset_path("pdf-assets/wasm/openjpeg.wasm"));
+  assert!(!is_hashed_asset_path("themes/default.json"));
+  assert!(!is_hashed_asset_path("favicon.ico"));
 
   let hashed = asset_response(Body::empty(), "application/javascript", 0, true);
   assert_eq!(

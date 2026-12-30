@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * Verifies lazy-loaded utility modals (`ShortcutHelpModal` and `StopConfirmModal`)
- * load on first open, close cleanly, restore focus, and reopen cleanly.
+ * Verifies utility modals (`ShortcutHelpModal` and `StopConfirmModal`)
+ * open cleanly, close cleanly, restore focus natively via Mantine, and reopen cleanly.
  */
-test.describe('Lazy-loaded utility modals', () => {
-  test('ShortcutHelpModal opens lazily, closes cleanly, and reopens', async ({ page }) => {
+test.describe('Utility modals focus and reopen lifecycle', () => {
+  test('ShortcutHelpModal opens, closes cleanly with focus return, and reopens', async ({
+    page
+  }) => {
     await page.goto('/')
     const trigger = page.getByTestId('shortcuts-toggle')
     await expect(trigger).toBeVisible()
@@ -22,7 +24,9 @@ test.describe('Lazy-loaded utility modals', () => {
     await expect(dialog).toBeVisible()
   })
 
-  test('StopConfirmModal opens lazily, cancels without stopping, and reopens', async ({ page }) => {
+  test('StopConfirmModal opens, cancels without stopping with focus return, and reopens', async ({
+    page
+  }) => {
     await page.goto('/')
     const trigger = page.getByRole('button', { name: 'Stop RTWiki' })
     await expect(trigger).toBeVisible()

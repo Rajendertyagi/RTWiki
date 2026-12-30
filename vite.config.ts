@@ -1,7 +1,12 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+import {
+  assertAssetsDirMatchesEmitted,
+  assertHashedOutputPatterns,
+  assertPublicHasNoAssetsDir
+} from './scripts/lib/hashed-assets-invariant.ts'
 import { findRepoRoot } from './scripts/lib/repo-root.ts'
 
 // Vite bundles this config into node_modules/.vite-temp at load time, so
@@ -10,18 +15,54 @@ import { findRepoRoot } from './scripts/lib/repo-root.ts'
 // package.json, so web root and build output resolve deterministically
 // regardless of where Vite stages the temp bundle.
 const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
+const publicDir = resolve(repoRoot, 'public')
+const outDir = resolve(repoRoot, 'build/web')
+
+const hashedOutputPatterns = {
+  entryFileNames: 'assets/[name]-[hash].js',
+  chunkFileNames: 'assets/[name]-[hash].js',
+  assetFileNames: 'assets/[name]-[hash][extname]'
+} as const
+
+/**
+ * Enforces the build-time invariant that `build/web/assets/` contains only
+ * Vite-emitted content-hashed files (backing `Cache-Control: immutable` in
+ * `src-tauri/src/http/static_assets/serving.rs`).
+ */
+function enforceHashedAssetsInvariant(): Plugin {
+  const emittedAssets = new Set<string>()
+  return {
+    name: 'rtwiki-hashed-assets-invariant',
+    apply: 'build',
+    buildStart() {
+      emittedAssets.clear()
+      assertPublicHasNoAssetsDir(publicDir)
+      assertHashedOutputPatterns(hashedOutputPatterns)
+    },
+    generateBundle(_options, bundle) {
+      for (const fileName of Object.keys(bundle)) {
+        if (fileName.startsWith('assets/')) {
+          emittedAssets.add(fileName.replace(/\\/g, '/'))
+        }
+      }
+    },
+    closeBundle() {
+      assertAssetsDirMatchesEmitted(outDir, emittedAssets)
+    }
+  }
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), enforceHashedAssetsInvariant()],
   root: resolve(repoRoot, 'src/web'),
   // Stated explicitly because the web root is src/web, which would otherwise
   // make Vite look for src/web/public. Static assets that ship with the app
   // live at the repository root: currently the vendored Hunspell dictionary
   // that spell check fetches, so it is served by RTWiki itself and nothing is
   // ever requested from the internet.
-  publicDir: resolve(repoRoot, 'public'),
+  publicDir,
   build: {
-    outDir: resolve(repoRoot, 'build/web'),
+    outDir,
     emptyOutDir: true,
     // Mermaid 12 is built to ES2024 and declares Safari 17.4+ as its floor, so
     // the target is stated rather than inherited from Vite's default. Stating it
@@ -32,6 +73,7 @@ export default defineConfig({
     rolldownOptions: {
       input: resolve(repoRoot, 'src/web/index.html'),
       output: {
+        ...hashedOutputPatterns,
         codeSplitting: {
           groups: [
             {

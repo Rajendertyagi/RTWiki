@@ -297,30 +297,17 @@ async fn html_response(
   response
 }
 
-/// True when `rel` is a Vite content-hashed asset (`assets/.../<name>-<8-char hash>.<ext>`).
-/// Unhashed files inside `assets/` (e.g. `assets/config.js`) fail closed to `no-cache`.
+/// True when `rel` lives under Vite's content-hashed `assets/` directory.
+///
+/// The web build (`vite.config.ts`) enforces as a build-time invariant that
+/// `public/assets` does not exist and every file emitted into `build/web/assets/`
+/// is a Vite content-hashed bundle output. Unhashed static files (worker scripts,
+/// vendored dictionaries, themes, `pdf-assets/`, icons) live outside `assets/`
+/// and receive `no-cache`.
 pub(super) fn is_hashed_asset_path(rel: &str) -> bool {
-  let Some(filename) = rel
+  rel
     .strip_prefix("assets/")
-    .and_then(|r| r.rsplit('/').next())
-  else {
-    return false;
-  };
-  let Some((stem, ext)) = filename.rsplit_once('.') else {
-    return false;
-  };
-  let bytes = stem.as_bytes();
-  if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) || bytes.len() < 10 {
-    return false;
-  }
-  let (prefix, hash) = bytes.split_at(bytes.len() - 8);
-  prefix.ends_with(b"-")
-    && hash
-      .iter()
-      .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
-    && hash
-      .iter()
-      .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    .is_some_and(|rest| !rest.is_empty())
 }
 
 /// Shared headers for a streamed static asset, whether the body is sent
