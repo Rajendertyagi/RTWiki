@@ -1,6 +1,6 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** Owner-approved decisions locked against `e9235fe` — ready for `WP-2-0` (no production edits yet).  
+**Status:** Corrected per independent review against `4a5a45b` — awaiting final independent review before `WP-2-A` implementation (zero production edits).  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
 **Current HEAD:** `e9235fe` (`WP-1B` landed and pushed; prior `3c6f3de` CI runs `52735716206`, `52735717083`, `52735434416` green; roadmap reorganized at `03ed281`).  
@@ -31,8 +31,30 @@ Verified directly against `e9235fe` (2026-12-30):
   - **3 non-Bun fixtures — KEEP untouched:** `diagnostics-parity.json` (`tests/diagnostics_api/parity.rs:4`), `error-catalog.json`, and `parser-corpus-reference.json`.
 - **OpenAPI test assertions (`src-tauri/tests/pages_api/openapi.rs`):** Asserts `bun_paths.len() == 13`, `rust_paths.len() == 26`, path order matching the Phase 0 capture, and `spec["components"] == {}`.
 - **Verified upstream packages (2026-12-30):**
-  - `ts-rs@12.0.1` (Docs.rs): MSRV **`1.88.0`** (<= pinned Rust `1.100.0`; note §0A previously listed `1.78`). Default feature: `serde-compat`. Programmatic export: `TS::export_all(&Config)` with `Config::with_out_dir(...)` and `Config::with_large_int("number")`. **Gotcha:** `#[serde(skip_serializing_if = "Option::is_none")]` alone does **not** omit `null` in `ts-rs`; **`#[ts(optional)]`** is required for optional-omitted fields (`backlink_count`).
+  - `ts-rs@12.0.1` (Docs.rs): MSRV **`1.88.0`** (<= pinned Rust `1.100.0`). Default feature: `serde-compat`. Programmatic export: `TS::export_all(&Config)` with `Config::with_out_dir(...)`, `Config::with_large_int("number")`, and **`Config::with_import_extension(Some("js"))`** (or `TS_RS_IMPORT_EXTENSION=js`, required because RTWiki's `src/shared/` uses ESM `.js` relative imports).
+  - **`ts-rs@12.0.1` Serde gotchas verified in changelog/docs:**
+    1. `#[serde(skip_serializing_if = "Option::is_none")]` alone does **not** remove `null` in `ts-rs` — add **`#[ts(optional)]`** on `backlink_count` (and any optional-omitted field) so TS emits `?: number` instead of `number | null`.
+    2. `Option<Option<T>>` with `#[serde(default, deserialize_with = "deserialize_double_option")]` (`UpdatePageInput.icon`, `.color`) requires **`#[ts(optional = nullable)]`** (emitting `icon?: NoteIcon | null`, matching Zod's `.nullable().optional()`).
+  - `zod@4.6.7` (official docs): `z.toJSONSchema(schema)` defaults to `io: "output"` (`additionalProperties: false`); pass `{ io: "input" }` when checking request DTO schemas.
   - `@tanstack/react-query@5.109.0` (npm): published 2026-12-28, 1 dep (`@tanstack/query-core`).
+- **SQLite storage & query optimization audit (`001_initial.sql`, `service/queries.rs`):**
+  - `idx_pages_parent_position ON pages(parent_id, position) WHERE deleted_at IS NULL` already exists and aligns with `GET /api/pages/tree` (`WHERE deleted_at IS NULL ORDER BY parent_id, position, id`).
+  - `GET /api/pages/tree` proposes computing `backlink_count` via a single SQL statement (`LEFT JOIN (SELECT pl.target_id, COUNT(*) ... FROM page_links pl INNER JOIN pages src ON src.id = pl.source_id WHERE src.deleted_at IS NULL GROUP BY pl.target_id)`) inside one `DbWorker` read transaction — **subject to `EXPLAIN QUERY PLAN` verification and repeatable benchmarks** against the existing chunked `count_backlinks_by_target_core` path on realistic page/link counts before locking the query shape.
+  - *Row-layout note (for Stage 5):* In `001_initial.sql`, `content` is column 3 (before `parent_id`, `position`, `page_type`, etc.). Omitting `content` from `SELECT` eliminates Rust `String` allocations, JSON serialization, HTTP transfer, and JS heap retention of page bodies; if Stage 5 benchmarks still show SQLite overflow-page scan overhead on large corpora, a covering index or column/table adjustment is a Stage 5 evidence-gated decision.
+- **Complete Frontend Surface Coverage & Preview Parity Audit (verified against `PAGE_TYPE_REGISTRY`, `page-plain-text.ts`, and Rust `extract_searchable_content` + `search_content_for_page_core`):**
+  1. **Dashboard `PageCard` (`src/web/features/dashboard/page-card.tsx:36`) & Rich Editor `LinkedPageBlock` (`src/web/features/rich-editor/blocks/linked-page-block.tsx:168`, via `App.tsx:389` & `rich-editor.tsx:600`):** Both call `pagePreviewText(page)` (120-char plain-text preview). **Audit proved `search_index.content` is NOT equivalent to `pagePreviewText()` across all 7 page types:**
+     - `rich`: `search_content_for_page_core` appends extracted attachment text (`attachments.rs:122`) and preserves newlines; `richPlainText` excludes attachment text and collapses whitespace.
+     - `markdown`: `extract_searchable_content` stores raw Markdown (only stripping inline comments); `markdownPlainText` strips fenced code blocks, headings, list/quote markers, images, link URLs, emphasis, and collapses whitespace.
+     - `code` & `render`: `extract_searchable_content` preserves raw newlines/indentation; `codePlainText`/`renderPlainText` collapse whitespace (`normalise`).
+     - `file`: `search_content_for_page_core` appends extracted attachment body text after `displayName + detectedFormat`; `filePlainText` returns only `normalise(displayName + ' ' + detectedFormat)`.
+     - `html`: both strip tags, but `htmlPlainText` uses a double-strip pass around entity decode and collapses whitespace; verify exact parity against `extract_searchable_html`.
+     - `diagram`: both return `""` (exact match).
+     - *Trashed pages:* `soft_delete_page_core` (`repo/trash.rs:101`) deletes `search_index` rows, so `search_index` is absent for trashed pages (Trash view does not render body previews).
+     - **Binding `WP-2-B` rule:** Do **not** substitute `SUBSTR(search_index.content, 1, 120)` without parity verification. Before replacing `pagePreviewText()`, verify exact 7-type preview parity via a dedicated Rust `extract_preview_text(page_type, content)` parity-tested against `PAGE_TYPE_REGISTRY` (stored/updated on write — e.g. additive `preview_text` column with backfill — so `GET /api/pages/tree` never reads `content` and never leaks raw Markdown or attachment text, or explicitly approved per-type divergence).
+  2. **Shared On-Demand Document Fetcher (Markdown `:::include`, Rich `IncludeBlock`, `/snippet` menus, `handleExportPage`):**
+     - Affected surfaces: Markdown `:::include` (`markdown-workspace.tsx:653`), Rich `IncludeBlock` (`rich-editor.tsx:612`, `include-resolution.ts:103`), `/snippet` loaders (`snippet-sources.ts` ← `code-note-workspace.tsx:178`, `markdown-workspace.tsx:478`, `slash-menu.tsx:126`), and Markdown Export (`App.tsx:738-750` `handleExportPage`).
+     - **Binding `WP-2-B` rule:** Route all four surfaces through **one shared document-fetching path** (`src/web/services/page-document-loader.ts` in `WP-2-B`, backed directly by TanStack Query `document(id)` in `WP-2-E`) providing: (a) in-flight request deduplication by `pageId`, (b) `AbortSignal` cancellation on unmount/change, (c) stale-result fencing by request generation and monotonic `version` (so late responses cannot overwrite newer state), and (d) explicit cache invalidation on mutation/restore. Never add per-feature fetch loops or duplicate caches.
+  3. **HTML Preview Bridge (`src/web/features/html/preview-document.ts:216`):** Exposes `listPages()` to authored HTML frames; verify its return shape in `WP-2-B` so authored HTML notes keep their documented contract.
 
 ---
 
@@ -63,6 +85,7 @@ Verified directly against `e9235fe` (2026-12-30):
   - Document-open latency, combined shell/WebView2 private working set, bundle raw/gzip.
   - Mark any metric lacking comparable instrumentation as non-comparable rather than inventing values.
 - Inventory every `Page`, `PagesResult`, `listPages`, `listAllPages`, `listTrashedPages`, `.content` reader, mutation response, AI route, and fixture reference (`rg` + TS references); classify summary vs document.
+- **Pre-modernization baseline preservation:** Bundle baseline recorded at `4a5a45b` (`HTML-referenced JS`: 2,057,532 B raw / 648,348 B gzip; `App JS total`: 24,954,350 B raw / 7,582,544 B gzip; `CSS total`: 863,524 B raw / 138,948 B gzip; `Worker/WASM total`: 10,797,635 B raw / 5,167,366 B gzip). Runtime startup, RAM, list/tree byte count, and corpus timings must be captured on the same Windows machine/build before `WP-2-B`/`WP-2-E` (or explicitly marked non-comparable — never invented).
 - Record raw benchmark artifacts outside production data and save summary evidence in `docs/`.
 
 ---
@@ -77,7 +100,7 @@ Verified directly against `e9235fe` (2026-12-30):
   - Start with page wire DTOs and dependent enums (`PageType`, `NoteIcon`, `NoteColor`); expand to remaining changed contracts in `2-D`.
   - Keep `#[serde(skip)]` fields (`structure_version`) unexported.
   - Apply `#[ts(optional)]` on every `skip_serializing_if = "Option::is_none"` field (`backlink_count`) so generated TS emits `?:` instead of `| null`.
-  - Audit every `i64` field (`version`, `position`, `backlink_count`, `total`) with explicit JS safe-integer bounds (`2^53 - 1`) and overflow tests; reject unsafe inputs before DB mutation.
+  - **Safe-integer enforcement (generating `number` alone is insufficient):** Enforce JS safe-integer bounds (`0..=9_007_199_254_740_991` / `1..=9_007_199_254_740_991`, `2^53 - 1`) on every `i64` wire field (`version`, `position`, `newPosition`, `backlinkCount`, `total`) in **both** Rust validation (rejecting out-of-range inputs with `400` before any DB mutation) and Zod runtime schemas (`Number.isSafeInteger` / `z.int().max(Number.MAX_SAFE_INTEGER)`), with explicit unit tests covering `2^53 - 1` (accepted) and `2^53` (rejected).
   - Verify Zod schemas (`src/shared/schemas/pages.ts`) agree bidirectionally with generated types, and real serialized Rust fixtures pass Zod validation. Preserve stricter runtime validation (UUID, bounds, discriminants). Use `z.toJSONSchema()` only for supported shapes as explicit assertions, not full semantic proof.
   - Keep wire request DTOs separate from client convenience wrappers (`version` required on wire; optional only in `pages-api.ts`).
 - **Acceptance gate:** Zero wire behavior change; `cargo test --locked`, `bun run typecheck`, `bun test`, and clean drift check pass.
@@ -90,13 +113,13 @@ Verified directly against `e9235fe` (2026-12-30):
   - Rust: `models/records.rs`, `repo/pages_crud.rs`, `repo/search.rs`, `repo/trash.rs`, `service/queries.rs`, `service/pages_crud.rs`, `routes/router.rs`, `routes/handlers_pages.rs`, `routes/handlers_recovery.rs`, OpenAPI/AI manifest, `tests/pages_repo/`, `tests/pages_service/golden.rs`, `tests/pages_api/openapi.rs`.
   - Shared/Web: `src/shared/schemas/pages.ts`, `src/shared/contracts/pages.ts`, `src/web/services/pages-api.ts`, `src/web/hooks/use-pages-controller.ts`, plus consumers confirmed in `WP-2-0`.
 - **Contract rules:**
-  - `PageSummary` carries public metadata (`id`, `title`, `pageType`, `parentId`, `position`, `createdAt`, `updatedAt`, `deletedAt`, `version`, `icon`, `color`, `isTemplate`, `isSnippet`, optional `backlinkCount`); **strictly omits `content`**.
+  - `PageSummary` carries public metadata (`id`, `title`, `pageType`, `parentId`, `position`, `createdAt`, `updatedAt`, `deletedAt`, `version`, `icon`, `color`, `isTemplate`, `isSnippet`, optional `backlinkCount`, plus lightweight `preview` whose extraction is parity-verified across all 7 `PAGE_TYPE_REGISTRY` types without loading full document `content`); **strictly omits `content`**.
   - `PageDocument` contains the same metadata plus required `content`.
   - SQL queries for `list_pages_core`, `list_trashed_pages_core`, and the new tree snapshot **must never select `content`** (no load-and-discard).
-  - Add `GET /api/pages/tree` in `pages_router()` before `/{id}`: returns complete living `PageSummary[]` + `total` in **one** `DbWorker` read transaction with deterministic `parent_id, position, id` ordering and snapshot-consistent `backlinkCount` (no N+1, no silent truncation).
-  - OpenAPI/AI manifest visibility for `GET /api/pages/tree`: **APPROVED by owner (2026-12-30) — internal frontend infrastructure only.** Keep undocumented (no `utoipa` annotation, not `ai-safe`), matching `/api/pages/trash`, because AI already has page-listing operations. Add `/api/pages/tree` to the `absent` assertion list in `tests/pages_api/openapi.rs`.
+  - Add `GET /api/pages/tree` in `pages_router()` before `/{id}`: returns complete living `PageSummary[]` + `total` in **one** `DbWorker` read transaction with deterministic `parent_id, position, id` ordering and snapshot-consistent `backlinkCount` (no N+1, no silent truncation). Verify the query's `EXPLAIN QUERY PLAN` and benchmark against `count_backlinks_by_target_core` before finalizing.
+  - OpenAPI/AI manifest visibility for `GET /api/pages/tree`: **APPROVED by owner (2026-12-30) — internal frontend infrastructure only.** Keep undocumented (no `utoipa` annotation, excluded from `/openapi.json` and `/api/ai/tools`), matching `/api/pages/trash`, because AI already has page-listing operations. Add `/api/pages/tree` to the `absent` assertion list in `tests/pages_api/openapi.rs`.
   - Keep full `PageDocument` on detail/create/update/duplicate/convert responses; confirm move/batch/restore individually.
-  - Content consumers explicitly fetch document by `id` (no empty-string placeholders or casts).
+  - Content consumers (Markdown `:::include`, Rich `IncludeBlock`, `/snippet` loaders, `handleExportPage`) fetch documents through **one shared document-fetching path** with in-flight deduplication, `AbortSignal` cancellation, and stale-result fencing (no empty-string placeholders, casts, or duplicate per-feature fetchers).
   - Remove `listAllPages` offset-pagination dedup loop (`pages-api.ts:127`) once `GET /api/pages/tree` is wired.
   - Preserve monotonic version observation and conflict latches; never let background summary observations silently advance an editor's offered version.
 - **Fixture & OpenAPI updates (same commit, no blind blessing):**
