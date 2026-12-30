@@ -4017,6 +4017,7 @@ dependencies = [
  "log",
  "opener",
  "pdf_oxide",
+ "regex",
  "rusqlite",
  "scraper",
  "serde",

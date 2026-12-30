@@ -9,10 +9,44 @@ use crate::core::logging::Logger;
 use rusqlite::{params, Connection};
 
 const BASELINE_SQL: &str = include_str!("001_initial.sql");
+const PAGE_PREVIEW_SQL: &str = include_str!("002_page_preview.sql");
 
 pub(super) fn apply_001_initial(db: &mut Connection) -> Result<()> {
   db.execute_batch(BASELINE_SQL)?;
   seed_default_settings(db)?;
+  Ok(())
+}
+
+/// Adds `pages.preview_text` and backfills every existing row (both living and
+/// trashed) inside the surrounding `BEGIN IMMEDIATE ... COMMIT` migration
+/// transaction.
+pub(super) fn apply_002_page_preview(db: &mut Connection) -> Result<()> {
+  db.execute_batch(PAGE_PREVIEW_SQL)?;
+
+  let rows: Vec<(String, String)> = {
+    let mut select = db.prepare("SELECT id, page_type, content FROM pages")?;
+    let mapped = select.query_map([], |row| {
+      let id: String = row.get(0)?;
+      let page_type: String = row.get(1)?;
+      let content: String = row.get(2)?;
+      Ok((
+        id,
+        crate::features::pages::preview::extract_page_preview_text_for_type_str(
+          &page_type, &content,
+        ),
+      ))
+    })?;
+    let mut out = Vec::new();
+    for entry in mapped {
+      out.push(entry?);
+    }
+    out
+  };
+
+  let mut update = db.prepare("UPDATE pages SET preview_text = ?1 WHERE id = ?2")?;
+  for (id, preview_text) in rows {
+    update.execute(params![preview_text, id])?;
+  }
   Ok(())
 }
 

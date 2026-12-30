@@ -1,8 +1,5 @@
 use super::*;
-
-type MasterRow = (String, String, String, Option<String>);
-type SettingRow = (String, String);
-type CountMap = BTreeMap<String, i64>;
+use rtwiki_lib::core::db::migrations::{check_against_reference, run_migrations_up_to, MIGRATIONS};
 
 // (1) Fresh DB: single consolidated baseline migration, required set, tables,
 //     settings defaults, PRAGMA readbacks.
@@ -115,205 +112,71 @@ async fn fresh_db_applies_baseline_migration_with_exact_defaults_and_pragmas() {
   assert!(result.ok, "clean shutdown checkpoint: {result:?}");
 }
 
-// (1b) Amendment 1 — schema+data snapshot parity vs the Bun golden
-// fixture (exit-gate bullet 3: "Schema and stored data snapshots
-// match"). The fixture was generated 2026-12-16 by a temp Bun script
-// outside the repo (`D:\Coding\OpenCode\user\tmp\opencode\gen-bun-snapshot.ts`,
-// run with `bun run` from the repo root): it created a fresh temp DB
-// through the production Bun path (`initDatabase` + `runMigrations`
-// from `src/server/database/`), then dumped normalized `sqlite_master`
-// rows (type, name, tbl_name, sql), all `settings` rows ordered by
-// key, and row counts for pages/attachments/settings/_migrations.
-// The fixture's `_generated` field records the same. Do not hand-edit
-// the fixture to hide a diff: if this test fails on a genuine schema
-// difference, fix the Rust port (or report the difference) instead.
+// (1b) Independent schema invariants & `001_initial` -> `002_page_preview`
+// historical upgrade check (replaces the retired Bun golden snapshot fixture
+// once WP-2-B2 intentionally diverges from the Bun-era schema by adding
+// `pages.preview_text`).
 #[tokio::test]
-async fn fresh_db_matches_bun_golden_snapshot() {
+async fn fresh_and_upgraded_db_satisfy_reference_schema_and_backfill_previews() {
   let _guard = MIGRATION_LOCK.lock().await;
   let temp = TempDir::new();
   let (db_path, attachments_dir) = db_and_attachments(&temp);
-  let worker = start_worker(&db_path, &attachments_dir).await;
 
-  let (master, settings, counts): (Vec<MasterRow>, Vec<SettingRow>, CountMap) = worker
+  // Seed a historical `001_initial` database with both living and trashed rows.
+  {
+    let mut conn = Connection::open(&db_path).expect("open historical db");
+    let report = apply_pragmas(&conn).expect("apply pragmas");
+    assert!(report.storage_stale.is_empty());
+    let applied =
+      run_migrations_up_to(&mut conn, MIGRATIONS, 1, test_logger().as_ref()).expect("001_initial");
+    assert_eq!(applied, vec!["001_initial"]);
+    conn
+      .execute(
+        "INSERT INTO pages (id, title, content, page_type, deleted_at)
+         VALUES ('living-md', 'Living MD', '{\"markdown\":\"# Hello **World**\"}', 'markdown', NULL)",
+        [],
+      )
+      .expect("insert living page");
+    conn
+      .execute(
+        "INSERT INTO pages (id, title, content, page_type, deleted_at)
+         VALUES ('trashed-html', 'Trashed HTML', '{\"version\":3,\"html\":\"<p>Trashed <b>copy</b></p>\"}', 'html', '2026-01-01T00:00:00Z')",
+        [],
+      )
+      .expect("insert trashed page");
+  }
+
+  // Starting the worker upgrades `001_initial` -> `002_page_preview`.
+  let worker = start_worker(&db_path, &attachments_dir).await;
+  assert_eq!(migration_names(&worker).await, EXPECTED_MIGRATIONS.to_vec());
+
+  let (living_preview, trashed_preview, mismatch) = worker
     .submit(|conn| {
-      let mut stmt = conn.prepare(
-        "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name, tbl_name",
+      let living: String = conn.query_row(
+        "SELECT preview_text FROM pages WHERE id = 'living-md'",
+        [],
+        |r| r.get(0),
       )?;
-      let mapped = stmt.query_map([], |row| {
-        Ok((
-          row.get::<_, String>(0)?,
-          row.get::<_, String>(1)?,
-          row.get::<_, String>(2)?,
-          row.get::<_, Option<String>>(3)?,
-        ))
-      })?;
-      let mut master = Vec::new();
-      for row in mapped {
-        master.push(row?);
-      }
-      let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
-      let mapped = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-      })?;
-      let mut settings = Vec::new();
-      for row in mapped {
-        settings.push(row?);
-      }
-      let mut counts = BTreeMap::new();
-      for table in ["pages", "attachments", "settings", "_migrations"] {
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
-        counts.insert(table.to_string(), n);
-      }
-      Ok((master, settings, counts))
+      let trashed: String = conn.query_row(
+        "SELECT preview_text FROM pages WHERE id = 'trashed-html'",
+        [],
+        |r| r.get(0),
+      )?;
+      let mismatch = check_against_reference(conn).map_err(CoreError::Migration)?;
+      Ok((living, trashed, mismatch))
     })
     .await
-    .expect("snapshot dump");
+    .expect("verify upgraded previews and reference schema");
+
+  assert_eq!(living_preview, "Hello World");
+  assert_eq!(trashed_preview, "Trashed copy");
+  assert_eq!(
+    mismatch, None,
+    "upgraded schema must match authoritative latest reference schema"
+  );
 
   let result = worker.close(Duration::from_secs(5)).await.full_save;
   assert!(result.ok, "shutdown: {result:?}");
-
-  let fixture: serde_json::Value =
-    serde_json::from_str(include_str!("../fixtures/bun_schema_snapshot.json"))
-      .expect("golden fixture parses as JSON");
-
-  // Quoted-token-aware DDL spacing normalizer for Bun's `ALTER TABLE`-evolved
-  // `sqlite_master.sql` strings (`"( id"`, `" ,"`, `" )"`), without touching
-  // any characters inside SQL string or identifier quotes (`A11`).
-  let normalize_for_bun_parity = |raw: &str| {
-    let base = normalize_sql(raw);
-    let base = if let Some(rest) = base.strip_prefix("CREATE TABLE \"attachments\" (") {
-      format!("CREATE TABLE attachments ({rest}")
-    } else {
-      base
-    };
-    let mut out = String::with_capacity(base.len());
-    let chars: Vec<char> = base.chars().collect();
-    let mut i = 0;
-    let mut quote: Option<char> = None;
-    while i < chars.len() {
-      let ch = chars[i];
-      if let Some(q) = quote {
-        out.push(ch);
-        if ch == q {
-          if q != ']' && i + 1 < chars.len() && chars[i + 1] == q {
-            out.push(chars[i + 1]);
-            i += 1;
-          } else {
-            quote = None;
-          }
-        }
-        i += 1;
-        continue;
-      }
-      match ch {
-        '\'' | '"' | '`' => {
-          quote = Some(ch);
-          out.push(ch);
-        }
-        '[' => {
-          quote = Some(']');
-          out.push(ch);
-        }
-        ' ' if i + 1 < chars.len() && matches!(chars[i + 1], ')' | ',') => {}
-        '(' if i + 1 < chars.len() && chars[i + 1] == ' ' => {
-          out.push('(');
-          i += 1;
-        }
-        _ => out.push(ch),
-      }
-      i += 1;
-    }
-    out
-  };
-  let mut fixture_master: Vec<(String, String, String, Option<String>)> = fixture["sqlite_master"]
-    .as_array()
-    .expect("fixture sqlite_master is an array")
-    .iter()
-    .map(|row| {
-      (
-        row["type"].as_str().expect("fixture type").to_string(),
-        row["name"].as_str().expect("fixture name").to_string(),
-        row["tbl_name"]
-          .as_str()
-          .expect("fixture tbl_name")
-          .to_string(),
-        row["sql"].as_str().map(normalize_for_bun_parity),
-      )
-    })
-    .collect();
-  let mut rust_master: Vec<(String, String, String, Option<String>)> = master
-    .into_iter()
-    .map(|(ty, name, tbl_name, sql)| {
-      (
-        ty,
-        name,
-        tbl_name,
-        sql.as_deref().map(normalize_for_bun_parity),
-      )
-    })
-    .collect();
-  fixture_master.sort();
-  rust_master.sort();
-  let fixture_set: BTreeSet<_> = fixture_master.into_iter().collect();
-  let rust_set: BTreeSet<_> = rust_master.into_iter().collect();
-  if rust_set != fixture_set {
-    let only_rust: Vec<_> = rust_set.difference(&fixture_set).collect();
-    let only_fixture: Vec<_> = fixture_set.difference(&rust_set).collect();
-    panic!(
-      "fresh Rust DB schema differs from the Bun golden snapshot \
-       (genuine difference — do not normalize it away)\n\
-       only in Rust ({}):\n{only_rust:#?}\n\
-       only in Bun fixture ({}):\n{only_fixture:#?}",
-      only_rust.len(),
-      only_fixture.len()
-    );
-  }
-
-  let fixture_settings: Vec<(String, String)> = fixture["settings"]
-    .as_array()
-    .expect("fixture settings is an array")
-    .iter()
-    .map(|row| {
-      (
-        row["key"]
-          .as_str()
-          .expect("fixture settings key")
-          .to_string(),
-        row["value"]
-          .as_str()
-          .expect("fixture settings value")
-          .to_string(),
-      )
-    })
-    .collect();
-  assert_eq!(
-    settings, fixture_settings,
-    "settings rows match the Bun golden snapshot exactly"
-  );
-
-  // Package A consolidated the 17 historical migrations into `001_initial`,
-  // so `_migrations` has 1 row while all schema objects, settings, and data
-  // tables match the Bun golden snapshot identically.
-  assert_eq!(counts.get("_migrations"), Some(&1));
-  let mut fixture_counts = BTreeMap::new();
-  for (key, value) in fixture["counts"]
-    .as_object()
-    .expect("fixture counts object")
-  {
-    if key == "_migrations" {
-      continue;
-    }
-    fixture_counts.insert(
-      key.clone(),
-      value.as_i64().expect("fixture count is an integer"),
-    );
-  }
-  let mut rust_counts = counts;
-  rust_counts.remove("_migrations");
-  assert_eq!(
-    rust_counts, fixture_counts,
-    "non-migration row counts match the Bun golden snapshot"
-  );
 }
 
 // (2) Reopen: migrations recognised already-applied, data survives.
@@ -376,6 +239,7 @@ async fn final_schema_shape_matches_bun_end_state() {
 
   let page_cols = table_columns(&worker, "pages").await;
   for expected in [
+    "preview_text",
     "structure_version",
     "icon",
     "color",

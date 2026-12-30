@@ -9,6 +9,7 @@
 
 pub mod diagrams;
 pub mod models;
+pub mod preview;
 pub mod repo;
 pub mod routes;
 pub mod search;
@@ -24,6 +25,10 @@ pub use models::{
   ListPagesOptions, MovePageResult, NoteColor, NoteIcon, OperationKind, OperationRecord,
   OperationStatus, Page, PageError, PageListResult, PageMoveInput, PageType, PruneResult,
   RecoveryActor, RevisionCaptureKind, RevisionSnapshot, SiblingRef, UpdatePageInput,
+};
+pub use preview::{
+  extract_page_plain_text, extract_page_preview_text, extract_page_preview_text_for_type_str,
+  extract_page_preview_text_with_limit, PREVIEW_MAX_BLOCK_DEPTH, PREVIEW_MAX_CHARS,
 };
 pub use search::{
   compose_searchable_content, extract_searchable_content, extract_searchable_html,

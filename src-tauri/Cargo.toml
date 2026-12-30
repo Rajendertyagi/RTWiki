@@ -75,6 +75,10 @@ getrandom = "=0.4.3"
 # compiled into the tree through pdf_oxide/lopdf (0.11.1), so declaring it
 # directly adds no compiled code; the exact pin keeps that locked version.
 sha2 = "=0.11.1"
+# Stage 2 (WP-2-B2): HTML/Markdown preview reduction matching `page-plain-text.ts`.
+# regex 1.13.1 is already in Cargo.lock transitively, so declaring it directly adds
+# no new compiled crate; the exact pin keeps that locked version.
+regex = "=1.13.1"
 opener = "=0.9.0"
 # Access to the settings table and the database itself. Pinned to an exact
 # 0.43.0 release. `bundled` compiles SQLite from source so no system

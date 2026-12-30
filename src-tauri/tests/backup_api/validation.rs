@@ -42,7 +42,10 @@ async fn a_freshly_migrated_backup_records_every_required_migration() {
     .expect("open backup");
   let names = migration_names(&conn);
   drop(conn);
-  assert_eq!(names, vec!["001_initial".to_string()]);
+  assert_eq!(
+    names,
+    vec!["001_initial".to_string(), "002_page_preview".to_string()]
+  );
   assert!(validate_backup_file(
     &fixture.good_backup,
     shared_logger(&fixture.fx.logger).as_ref()

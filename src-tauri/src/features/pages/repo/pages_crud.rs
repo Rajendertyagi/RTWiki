@@ -27,14 +27,17 @@ pub struct CreatePageCoreArgs {
 pub fn create_page_core(conn: &mut Connection, args: &CreatePageCoreArgs) -> PageResult<Page> {
   ensure_safe_js_int(args.position, 0, "position")?;
   let now = now_iso();
+  let preview_text =
+    crate::features::pages::preview::extract_page_preview_text(args.page_type, &args.content);
   conn.execute(
     "INSERT INTO pages
-       (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+       (id, title, content, preview_text, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
     params![
       args.id,
       args.title,
       args.content,
+      preview_text,
       args.page_type.as_str(),
       args.parent_id,
       args.position,
@@ -205,6 +208,14 @@ pub fn update_page_core(
     // subsumed (see `create_page_core`).
     sets.push("page_type = ?".to_string());
     values.push(SqlValue::Text(page_type.as_str().to_string()));
+  }
+  if fields.content.is_some() || fields.page_type.is_some() {
+    let effective_type = fields.page_type.unwrap_or(existing.page_type);
+    let effective_content = fields.content.as_deref().unwrap_or(&existing.content);
+    let preview_text =
+      crate::features::pages::preview::extract_page_preview_text(effective_type, effective_content);
+    sets.push("preview_text = ?".to_string());
+    values.push(SqlValue::Text(preview_text));
   }
   if let Some(icon) = &fields.icon {
     sets.push("icon = ?".to_string());
@@ -384,14 +395,17 @@ pub fn duplicate_page_core(
       "UPDATE pages SET position = position + 1, structure_version = structure_version + 1 WHERE parent_id IS ? AND deleted_at IS NULL AND position > ?",
       params![source.parent_id, source.position],
     )?;
+    let preview_text =
+      crate::features::pages::preview::extract_page_preview_text(source.page_type, &source.content);
     conn.execute(
       "INSERT INTO pages
-         (id, title, content, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+         (id, title, content, preview_text, page_type, parent_id, position, created_at, updated_at, version, icon, color, is_template, is_snippet)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
       params![
         new_id,
         copy_title,
         source.content,
+        preview_text,
         source.page_type.as_str(),
         source.parent_id,
         copy_position,

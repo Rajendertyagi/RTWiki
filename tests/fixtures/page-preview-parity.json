@@ -1,0 +1,164 @@
+[
+  {
+    "name": "rich_paragraph_and_nested_children",
+    "pageType": "rich",
+    "content": "[{\"type\":\"heading\",\"content\":[{\"type\":\"text\",\"text\":\"Quarterly   Plan\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Ship\"},{\"type\":\"link\",\"content\":[{\"type\":\"text\",\"text\":\"Stage 2\"}]}],\"children\":[{\"type\":\"bulletListItem\",\"content\":[\"Nested   item\"]}]}]",
+    "expectedPlain": "Quarterly Plan Ship Stage 2 Nested item",
+    "expectedPreview": "Quarterly Plan Ship Stage 2 Nested item"
+  },
+  {
+    "name": "rich_image_caption_only",
+    "pageType": "rich",
+    "content": "[{\"type\":\"image\",\"props\":{\"url\":\"/api/attachments/secret-id\",\"caption\":\"Revenue by quarter, 2024\",\"previewWidth\":320}}]",
+    "expectedPlain": "Revenue by quarter, 2024",
+    "expectedPreview": "Revenue by quarter, 2024"
+  },
+  {
+    "name": "rich_table_three_cell_shapes",
+    "pageType": "rich",
+    "content": "[{\"type\":\"table\",\"content\":{\"rows\":[{\"cells\":[\"Alpha\",[{\"type\":\"text\",\"text\":\"Beta\"}],{\"type\":\"tableCell\",\"content\":[{\"type\":\"text\",\"text\":\"Gamma\"}]},{\"type\":\"tableCell\",\"content\":\"Delta\"}]}]}}]",
+    "expectedPlain": "Alpha Beta Gamma Delta",
+    "expectedPreview": "Alpha Beta Gamma Delta"
+  },
+  {
+    "name": "rich_source_only_blocks_skip_content_keep_caption_and_children",
+    "pageType": "rich",
+    "content": "[{\"type\":\"mathBlock\",\"props\":{\"caption\":\"Euler\"},\"content\":\"\\\\frac{a}{b}\",\"children\":[{\"type\":\"paragraph\",\"content\":\"Child note\"}]},{\"type\":\"diagram\",\"content\":\"graph TD; A-->B\"},{\"type\":\"hologramBlock\",\"content\":\"raw source\"}]",
+    "expectedPlain": "Euler Child note",
+    "expectedPreview": "Euler Child note"
+  },
+  {
+    "name": "rich_preservation_payload_skips_block_and_children",
+    "pageType": "rich",
+    "content": "[{\"type\":\"codeBlock\",\"props\":{\"caption\":\"Hidden caption\"},\"content\":[{\"type\":\"text\",\"text\":\"[unsupported block preserved below] secret json\"}],\"children\":[{\"type\":\"paragraph\",\"content\":\"Hidden child\"}]},{\"type\":\"codeBlock\",\"content\":\"[unsupported block preserved below] string payload\"},{\"type\":\"paragraph\",\"content\":\"Visible prose\"}]",
+    "expectedPlain": "Visible prose",
+    "expectedPreview": "Visible prose"
+  },
+  {
+    "name": "rich_non_array_object_degrades_to_empty",
+    "pageType": "rich",
+    "content": "{\"blocks\":[{\"type\":\"paragraph\",\"content\":\"Should not surface\"}]}",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "rich_malformed_json",
+    "pageType": "rich",
+    "content": "[{broken",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "html_v3_strips_script_style_tags_and_decodes_entities",
+    "pageType": "html",
+    "content": "{\"version\":3,\"html\":\"<SCRIPT>alert(1)</SCRIPT><style>.x{color:red}</style><h2>Title</h2><p>1 &lt; 2 &amp; 3 &gt; 0&nbsp;ok</p>\",\"jsEnabled\":false}",
+    "expectedPlain": "Title 1 < 2 & 3 > 0 ok",
+    "expectedPreview": "Title 1 < 2 & 3 > 0 ok"
+  },
+  {
+    "name": "html_v3_encoded_tag_and_unclosed_tag",
+    "pageType": "html",
+    "content": "{\"version\":3,\"html\":\"&lt;svg&gt;<svg <p>visible tail</p>\",\"jsEnabled\":false}",
+    "expectedPlain": "visible tail",
+    "expectedPreview": "visible tail"
+  },
+  {
+    "name": "html_wrong_version_empty",
+    "pageType": "html",
+    "content": "{\"version\":2,\"html\":\"<p>Legacy</p>\"}",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "html_malformed_json",
+    "pageType": "html",
+    "content": "{broken",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "markdown_full_syntax_reduction",
+    "pageType": "markdown",
+    "content": "{\"markdown\":\"# Heading\\r\\n> Quote with `code` and **bold**\\r\\n- Item one\\r\\n1. Ordered [link](https://example.com) ![alt](img.png)\\r\\n---\\r\\n```ts\\nconst hidden = 1\\n```\\r\\nTail ~~strike~~\"}",
+    "expectedPlain": "Heading Quote with code and bold Item one Ordered link Tail strike",
+    "expectedPreview": "Heading Quote with code and bold Item one Ordered link Tail strike"
+  },
+  {
+    "name": "markdown_malformed_json",
+    "pageType": "markdown",
+    "content": "not json",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "code_source_normalized",
+    "pageType": "code",
+    "content": "{\"language\":\"rust\",\"source\":\"fn main() {\\n  println!(\\\"hi\\\");\\n}\"}",
+    "expectedPlain": "fn main() { println!(\"hi\"); }",
+    "expectedPreview": "fn main() { println!(\"hi\"); }"
+  },
+  {
+    "name": "file_display_name_and_format_only",
+    "pageType": "file",
+    "content": "{\"displayName\":\"  Q4  Report.pdf  \",\"detectedFormat\":\"PDF\",\"url\":\"/api/attachments/opaque-uuid\"}",
+    "expectedPlain": "Q4 Report.pdf PDF",
+    "expectedPreview": "Q4 Report.pdf PDF"
+  },
+  {
+    "name": "file_missing_format",
+    "pageType": "file",
+    "content": "{\"displayName\":\"notes.txt\"}",
+    "expectedPlain": "notes.txt",
+    "expectedPreview": "notes.txt"
+  },
+  {
+    "name": "render_source_normalized",
+    "pageType": "render",
+    "content": "{\"source\":\"export default () => <div>Hello   Render</div>\"}",
+    "expectedPlain": "export default () => <div>Hello Render</div>",
+    "expectedPreview": "export default () => <div>Hello Render</div>"
+  },
+  {
+    "name": "diagram_always_empty",
+    "pageType": "diagram",
+    "content": "{\"source\":\"flowchart LR\\nA-->B\"}",
+    "expectedPlain": "",
+    "expectedPreview": ""
+  },
+  {
+    "name": "js_whitespace_collapses_bom_nbsp_ls_ps_but_preserves_nel_u0085",
+    "pageType": "code",
+    "content": "{\"source\":\"\\uFEFFhello\\u00A0world\\u2028line\\u2029sep\\u3000wide\\u0085kept\\uFEFF\"}",
+    "expectedPlain": "hello world line sep wide\u0085kept",
+    "expectedPreview": "hello world line sep wide\u0085kept"
+  },
+  {
+    "name": "markdown_js_whitespace_on_line_prefixes",
+    "pageType": "markdown",
+    "content": "{\"markdown\":\"\\u00A0-\\u00A0Bullet\\n\\uFEFF1.\\u00A0Numbered\\n#\\u00A0Title\"}",
+    "expectedPlain": "Bullet Numbered Title",
+    "expectedPreview": "Bullet Numbered Title"
+  },
+  {
+    "name": "utf16_truncation_exact_120_bmp_with_astral",
+    "pageType": "code",
+    "content": "{\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀tail\"}",
+    "expectedPlain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀tail",
+    "expectedPreview": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀"
+  },
+  {
+    "name": "utf16_truncation_119_bmp_plus_astral_does_not_split_surrogate",
+    "pageType": "code",
+    "content": "{\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀tail\"}",
+    "expectedPlain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀tail",
+    "expectedPreview": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "name": "utf16_truncation_custom_limit_1_on_leading_astral",
+    "pageType": "code",
+    "content": "{\"source\":\"😀abc\"}",
+    "maxChars": 1,
+    "expectedPlain": "😀abc",
+    "expectedPreview": ""
+  }
+]

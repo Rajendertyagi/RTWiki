@@ -18,7 +18,7 @@ mod common;
 use rtwiki_lib::core::config::RuntimePaths;
 use rtwiki_lib::core::db::admission::{admit_database, AdmissionPolicy};
 use rtwiki_lib::core::db::inspect::{main_db_copy_count, open_for_inspection, InspectOpen};
-use rtwiki_lib::core::db::migrations::run_migrations;
+use rtwiki_lib::core::db::migrations::{run_migrations, MIGRATION_NAMES};
 use rtwiki_lib::core::db::pragmas::apply_pragmas;
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::features::backup::restore_service::{
@@ -213,7 +213,7 @@ async fn empty_db_initializes_on_create_or_open_but_is_refused_by_existing_only_
     .submit(|conn| Ok(conn.query_row("SELECT count(*) FROM _migrations", [], |r| r.get(0))?))
     .await
     .expect("query _migrations");
-  assert_eq!(count, 1);
+  assert_eq!(count, MIGRATION_NAMES.len() as i64);
   let close = worker.close(Duration::from_secs(5)).await;
   assert!(close.closed && close.full_save.ok);
 }
@@ -341,7 +341,7 @@ fn quiescent_inspection_is_zero_copy_and_hot_wal_leaves_originals_untouched() {
         .conn()
         .query_row("SELECT count(*) FROM _migrations", [], |r| r.get(0))
         .expect("query _migrations");
-      assert_eq!(count, 1);
+      assert_eq!(count, MIGRATION_NAMES.len() as i64);
     }
     other => panic!(
       "expected InspectOpen::Ready, got {:?}",

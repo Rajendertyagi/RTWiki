@@ -54,7 +54,7 @@ fn fresh_and_repeated_startup_preserves_data_and_storage_pragmas() {
     assert!(report.storage_stale.is_empty());
     assert!(report.connection_mismatches.is_empty());
     let applied = run_migrations(&mut conn, &NullLogger).expect("first migration");
-    assert_eq!(applied, vec!["001_initial"]);
+    assert_eq!(applied, vec!["001_initial", "002_page_preview"]);
     conn
       .execute(
         "INSERT INTO pages (id, title, content) VALUES ('p1', 'Keep Me', 'body')",
@@ -74,7 +74,7 @@ fn fresh_and_repeated_startup_preserves_data_and_storage_pragmas() {
     let report = apply_pragmas(&conn).expect("reapply pragmas");
     assert!(report.storage_stale.is_empty());
     let applied = run_migrations(&mut conn, &NullLogger).expect("second migration");
-    assert_eq!(applied, vec!["001_initial"]);
+    assert_eq!(applied, vec!["001_initial", "002_page_preview"]);
 
     let page_size: i64 = conn
       .query_row("PRAGMA page_size", [], |r| r.get(0))

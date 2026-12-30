@@ -38,6 +38,23 @@ pub(crate) fn last_utf16_units(s: &str, max_units: usize) -> String {
   String::from_utf16_lossy(tail)
 }
 
+/// Truncates `s` to at most `max_units` UTF-16 code units without ever
+/// splitting a surrogate pair or emitting `U+FFFD`. Used for persisted page
+/// previews so Rust and TypeScript produce identical valid Unicode prefixes.
+pub fn truncate_utf16_boundary(s: &str, max_units: usize) -> String {
+  let mut units = 0usize;
+  let mut end = 0usize;
+  for (idx, ch) in s.char_indices() {
+    let ch_units = ch.len_utf16();
+    if units + ch_units > max_units {
+      return s[..idx].to_string();
+    }
+    units += ch_units;
+    end = idx + ch.len_utf8();
+  }
+  s[..end].to_string()
+}
+
 // ---------------------------------------------------------------------------
 // UUID predicates
 // ---------------------------------------------------------------------------

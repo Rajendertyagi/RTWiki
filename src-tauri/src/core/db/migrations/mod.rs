@@ -29,13 +29,19 @@ pub struct MigrationDef {
 }
 
 /// The one authoritative ordered migration registry.
-pub const MIGRATIONS: &[MigrationDef] = &[MigrationDef {
-  name: "001_initial",
-  up: runner::apply_001_initial,
-}];
+pub const MIGRATIONS: &[MigrationDef] = &[
+  MigrationDef {
+    name: "001_initial",
+    up: runner::apply_001_initial,
+  },
+  MigrationDef {
+    name: "002_page_preview",
+    up: runner::apply_002_page_preview,
+  },
+];
 
 /// Ordered migration names matching [`MIGRATIONS`] 1-for-1 (verified at compile time).
-pub const MIGRATION_NAMES: &[&str] = &["001_initial"];
+pub const MIGRATION_NAMES: &[&str] = &["001_initial", "002_page_preview"];
 
 const _: () = {
   assert!(

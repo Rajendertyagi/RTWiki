@@ -1,13 +1,10 @@
 //! Phase 2 exit-gate tests (plan Phase 2 tasks 1–12): fresh/reopen
-//! baseline migration (`001_initial`), schema shape, BLOB round-trip,
-//! contention, bounded shutdown/checkpoint, and integrity failure reporting.
-//! Headless: no GUI, no port 8080.
+//! migrations (`001_initial`, `002_page_preview`), schema invariants, BLOB
+//! round-trip, contention, bounded shutdown/checkpoint, and integrity failure
+//! reporting. Headless: no GUI, no port 8080.
 //!
-//! Audit amendments add:
-//! - a schema+data snapshot parity test against a Bun golden fixture
-//!   (`fixtures/bun_schema_snapshot.json`), and
-//! - a direct `wal_checkpoint(TRUNCATE)` assertion (WAL emptied while
-//!   the connection is still open).
+//! Includes a direct `wal_checkpoint(TRUNCATE)` assertion (WAL emptied while
+//! the connection is still open).
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -22,15 +19,13 @@ use rtwiki_lib::core::db::pragmas::{apply_pragmas, check_integrity};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
 use rusqlite::{params, Connection};
-use std::collections::{BTreeMap, BTreeSet};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The single consolidated baseline migration name. The production required
-/// set is derived from the migration registry itself (no hand-written second
-/// list in `src/`).
-const EXPECTED_MIGRATIONS: [&str; 1] = ["001_initial"];
+/// Expected ordered migration names in the authoritative registry.
+const EXPECTED_MIGRATIONS: [&str; 2] = ["001_initial", "002_page_preview"];
 
 /// Serializes tests that run migrations: the required-migration list is
 /// published once into a process-wide `OnceLock`, so parallel runs are safe,
@@ -94,13 +89,4 @@ async fn insert_page(worker: &DbWorker, id: &str, title: &str) {
     })
     .await
     .expect("insert page");
-}
-
-/// Whitespace normalization applied identically to both sides of the
-/// snapshot comparison: collapse every whitespace run to one space and
-/// trim. This absorbs SQL formatting differences only (line breaks and
-/// indentation in the migration strings); it cannot hide a missing
-/// table, column, index or constraint, which is the point of the test.
-fn normalize_sql(sql: &str) -> String {
-  sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }

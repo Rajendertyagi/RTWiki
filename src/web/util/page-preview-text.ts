@@ -24,6 +24,22 @@ export function pagePlainText(page: Page): string {
   return PAGE_TYPE_REGISTRY[page.pageType].extractPlainText(page.content ?? '')
 }
 
+/**
+ * Truncates `text` to at most `maxUnits` UTF-16 code units without splitting
+ * a surrogate pair. Matches Rust `truncate_utf16_boundary` so frontend and
+ * backend produce identical valid Unicode prefixes.
+ */
+function truncateUtf16Boundary(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return ''
+  if (text.length <= maxUnits) return text
+  const prev = text.charCodeAt(maxUnits - 1)
+  const next = text.charCodeAt(maxUnits)
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return text.slice(0, maxUnits - 1)
+  }
+  return text.slice(0, maxUnits)
+}
+
 export function pagePreviewText(page: Page, maxChars = 120): string {
-  return pagePlainText(page).slice(0, maxChars)
+  return truncateUtf16Boundary(pagePlainText(page), maxChars)
 }

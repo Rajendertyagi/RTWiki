@@ -312,15 +312,20 @@ pub fn restore_living_page_core(
     write_sibling_order(conn, origin_parent_id.as_deref(), &origin_siblings, None)?;
   }
 
+  let preview_text = crate::features::pages::preview::extract_page_preview_text(
+    revision.page_type,
+    &revision.content,
+  );
   conn.execute(
     "UPDATE pages
-     SET title = ?, content = ?, page_type = ?, icon = ?, color = ?,
+     SET title = ?, content = ?, preview_text = ?, page_type = ?, icon = ?, color = ?,
          is_template = ?, is_snippet = ?,
          created_at = ?, updated_at = ?, version = ?
      WHERE id = ?",
     params![
       revision.title,
       revision.content,
+      preview_text,
       revision.page_type.as_str(),
       revision.icon.map(|i| i.as_str()),
       revision.color.map(|c| c.as_str()),

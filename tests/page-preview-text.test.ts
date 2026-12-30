@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '../src/shared/contracts/pages.js'
-import { pagePreviewText } from '../src/web/util/page-preview-text.js'
+import { pagePlainText, pagePreviewText } from '../src/web/util/page-preview-text.js'
 
 function htmlPage(content: unknown): Page {
   return page('html', content)
@@ -121,4 +123,32 @@ describe('image captions in rich page previews', () => {
     )
     expect(text).toBe('')
   })
+})
+
+interface PreviewParityCase {
+  name: string
+  pageType: string
+  content: string
+  maxChars?: number
+  expectedPlain: string
+  expectedPreview: string
+}
+
+const PARITY_CASES: PreviewParityCase[] = JSON.parse(
+  readFileSync(join(import.meta.dir, 'fixtures', 'page-preview-parity.json'), 'utf8')
+)
+
+describe('shared Rust/TypeScript page preview parity fixture', () => {
+  for (const testCase of PARITY_CASES) {
+    it(testCase.name, () => {
+      const p = {
+        ...page(testCase.pageType, {}),
+        content: testCase.content
+      }
+      expect(pagePlainText(p)).toBe(testCase.expectedPlain)
+      const actualPreview =
+        testCase.maxChars !== undefined ? pagePreviewText(p, testCase.maxChars) : pagePreviewText(p)
+      expect(actualPreview).toBe(testCase.expectedPreview)
+    })
+  }
 })
