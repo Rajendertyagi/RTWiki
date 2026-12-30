@@ -1,6 +1,6 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** Audited & refined against local checkout `e9235fe` — awaiting owner approval (no production edits authorized).  
+**Status:** Owner-approved decisions locked against `e9235fe` — ready for `WP-2-0` (no production edits yet).  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
 **Current HEAD:** `e9235fe` (`WP-1B` landed and pushed; prior `3c6f3de` CI runs `52735716206`, `52735717083`, `52735434416` green; roadmap reorganized at `03ed281`).  
@@ -69,10 +69,10 @@ Verified directly against `e9235fe` (2026-12-30):
 
 ## 4. `WP-2-A` — Rust-Owned Wire Contracts (Zero Wire Changes)
 
-- **Recommended generator:** `ts-rs = "=12.0.1"` (MSRV `1.88.0`, default `serde-compat`) — **requires owner approval**.
+- **Recommended generator:** `ts-rs = "=12.0.1"` (MSRV `1.88.0`, default `serde-compat`) — **APPROVED by owner (2026-12-30)**.
   - Export only public wire DTOs via explicit test/dev command (`TS::export_all(&Config)` with `Config::with_out_dir("src/shared/contracts/generated")` and `Config::with_large_int("number")`), not on every production build.
   - Commit generated files to git; CI regenerates in a clean checkout and fails on `git diff --exit-code src/shared/contracts/generated/`.
-  - **Fallback if declined:** `serde_json` golden exports + Zod parity tests (explicitly acknowledging this does not generate TS types).
+  - Retain Zod for runtime validation and verify integer precision, nullable vs optional-omitted fields, and Serde compatibility.
 - **Precision & Serde parity rules:**
   - Start with page wire DTOs and dependent enums (`PageType`, `NoteIcon`, `NoteColor`); expand to remaining changed contracts in `2-D`.
   - Keep `#[serde(skip)]` fields (`structure_version`) unexported.
@@ -94,14 +94,14 @@ Verified directly against `e9235fe` (2026-12-30):
   - `PageDocument` contains the same metadata plus required `content`.
   - SQL queries for `list_pages_core`, `list_trashed_pages_core`, and the new tree snapshot **must never select `content`** (no load-and-discard).
   - Add `GET /api/pages/tree` in `pages_router()` before `/{id}`: returns complete living `PageSummary[]` + `total` in **one** `DbWorker` read transaction with deterministic `parent_id, position, id` ordering and snapshot-consistent `backlinkCount` (no N+1, no silent truncation).
-  - Explicitly decide OpenAPI/AI manifest visibility for `GET /api/pages/tree` (keep `ai-safe` only if intended for AI discovery; otherwise keep undocumented like `/api/pages/trash`).
+  - OpenAPI/AI manifest visibility for `GET /api/pages/tree`: **APPROVED by owner (2026-12-30) — internal frontend infrastructure only.** Keep undocumented (no `utoipa` annotation, not `ai-safe`), matching `/api/pages/trash`, because AI already has page-listing operations. Add `/api/pages/tree` to the `absent` assertion list in `tests/pages_api/openapi.rs`.
   - Keep full `PageDocument` on detail/create/update/duplicate/convert responses; confirm move/batch/restore individually.
   - Content consumers explicitly fetch document by `id` (no empty-string placeholders or casts).
   - Remove `listAllPages` offset-pagination dedup loop (`pages-api.ts:127`) once `GET /api/pages/tree` is wired.
   - Preserve monotonic version observation and conflict latches; never let background summary observations silently advance an editor's offered version.
 - **Fixture & OpenAPI updates (same commit, no blind blessing):**
   - Retire `bun_page_responses.json` with reviewed Rust-owned expected values; assert `content` absent on list/tree/trash and preserved on get/revision/operation.
-  - Update `phase0_pages_openapi.json` / `phase0_pages_ai_tools.json` assertions deliberately (update `rust_paths.len()` from `26` to `27` if `/api/pages/tree` is documented; replace empty `components: {}` assertion with real schema/ref checks if components become non-empty).
+  - Update `phase0_pages_openapi.json` / `phase0_pages_ai_tools.json` assertions deliberately (`rust_paths.len()` remains `26` because `/api/pages/tree` stays internal/undocumented; assert `/api/pages/tree` absent alongside `/api/pages/trash`; replace empty `components: {}` assertion with real schema/ref checks only if components become non-empty).
   - Leave unrelated `phase0_*` fixtures and `bun_schema_snapshot.json` for `2-D`.
 - **Acceptance gates:** Empty/large tree, concurrent-mutation snapshot consistency, deleted exclusion, ordering ties, backlink counts, pagination/filter parity, Trash summary parity, document body preservation, `409` conflicts, targeted Rust suites (`pages_repo`, `pages_service`, `pages_api`, `contract_sweep`), `bun run typecheck && bun test && bun run build:web`, and targeted Playwright tests.
 
