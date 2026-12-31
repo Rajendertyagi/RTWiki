@@ -253,19 +253,12 @@ where
           existing,
           effective_title,
           SearchPlanStrategy::repo_direct(),
-          changed_title.is_some(),
         )?
       }
     } else if fields.title.is_some() {
       // Explicitly limited scope when only title (and optional metadata) is supplied:
       // verify row existence and title match without re-extracting large document bodies.
-      plan_title_preserving_search(
-        conn,
-        existing,
-        effective_title,
-        search_strategy,
-        changed_title.is_some(),
-      )?
+      plan_title_preserving_search(conn, existing, effective_title, search_strategy)?
     } else {
       // Pure metadata-only save (icon/color/is_template/is_snippet): search index untouched.
       SearchIndexAction::None
@@ -302,7 +295,6 @@ fn plan_title_preserving_search<'a, F>(
   existing: &'a Page,
   effective_title: &'a str,
   search_strategy: SearchPlanStrategy<F>,
-  title_changed: bool,
 ) -> PageResult<SearchIndexAction<'a>>
 where
   F: FnOnce(&mut Connection, PageType, &str) -> PageResult<String>,
@@ -320,7 +312,7 @@ where
         content,
       })
     }
-    Some(stored_title) if title_changed || stored_title != effective_title => {
+    Some(stored_title) if stored_title != effective_title => {
       Ok(SearchIndexAction::UpdateTitleOnly {
         title: effective_title,
       })

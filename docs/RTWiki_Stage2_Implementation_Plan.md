@@ -1,6 +1,6 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** `WP-2-A` through `WP-2-B4` complete and green on Windows CI (`c319093`, run `52932355573`, 9/9 green; independent re-audit PASS); `WP-2-C` initial pass at `b8310db` (CI `52981831316`, 9/9 green) undergoing consolidated hardening pass before independent implementation audit.  
+**Status:** `WP-2-A` through `WP-2-B4` complete and green on Windows CI (`c319093`, run `52932355573`, 9/9 green; independent re-audit PASS); `WP-2-C` implemented, hardened, and audit-fixed (`b8310db` → `b332fe7` → `5f971e5`, CI `53007064600`, 9/9 green) with final polish pass — paused before `WP-2-D` awaiting independent re-audit.  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
 **Audited Reference HEAD:** `c319093` (`WP-2-0` at `3d253b3`; `WP-2-A` at `0d73669`, CI `52774691808`; `WP-2-B2` at `21a2332`, CI `52804937252`; `WP-2-B3` at `82b8472`, CI `52886908376`; `WP-2-B4` complete at `c319093`, CI `52932355573` 9/9 green).  
@@ -77,7 +77,7 @@ Verified directly against `0d73669` (2026-12-30):
 | **2-B2** | Preview storage & migration (`002_page_preview.sql`, full backfill incl. trash, 7-type Rust extractor parity, 4 write sites, retire `bun_schema_snapshot.json`) | **DONE & CI green (`21a2332`, run `52804937252`)** |
 | **2-B3** | Atomic `PageSummary`/`PageDocument` API & frontend cutover (`GET /api/pages/tree`, TanStack Query document queries & recursive includes, wire contracts, both AI manifest tests, Bun page/pages-API fixture retirement) | **DONE & CI green (`82b8472`, run `52886908376`)** |
 | **2-B4** | Integration & acceptance verification (DB/backup/migration/preview/include/contract/CI/measurement gates) | **DONE & CI green (`c319093`, run `52932355573`, 9/9; re-audit PASS)** |
-| **2-C** | Version-safe no-op writes in service + repo core + diagram edit + import callers + behavioral regression tests & write-reduction measurements | **Hardening pass in progress (base `b8310db`, CI `52981831316`)** |
+| **2-C** | Version-safe no-op writes in service + repo core + diagram edit + import callers + behavioral regression tests & write-reduction measurements | **Implemented, hardened & audit-fixed (`5f971e5`, CI `53007064600` 9/9) — awaiting independent re-audit** |
 | **2-D** | Retire remaining 8 Bun-era `phase0_*` fixtures & expand contract coverage | Depends on `2-C` |
 | **2-E** | Migrate remaining controllers onto `@tanstack/react-query@5.109.0` and delete redundant fetch/cache/abort plumbing | Depends on `2-D` |
 | **2-F** | Full Windows CI verification, packaged desktop smoke, and comparable post-change measurements | Depends on `2-E` |

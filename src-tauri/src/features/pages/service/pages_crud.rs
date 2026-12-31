@@ -142,13 +142,23 @@ pub(super) fn apply_service_page_update_core(
   fields: &UpdatePageCoreFields,
   resolved_actor: RecoveryActor,
 ) -> PageResult<Page> {
+  let content_unchanged = fields
+    .content
+    .as_deref()
+    .is_none_or(|c| c == existing.content)
+    && fields.page_type.is_none_or(|pt| pt == existing.page_type);
+  let mut cached_existing_search: Option<String> = None;
   let plan = repo::plan_page_update_core(
     conn,
     &existing,
     fields,
     repo::SearchPlanStrategy::ServiceExtract(
       |c: &mut Connection, page_type: PageType, content: &str| {
-        search_content_for_page_core(c, &page_type, content)
+        let extracted = search_content_for_page_core(c, &page_type, content)?;
+        if content_unchanged {
+          cached_existing_search = Some(extracted.clone());
+        }
+        Ok(extracted)
       },
     ),
     true,
@@ -162,13 +172,14 @@ pub(super) fn apply_service_page_update_core(
     repo::PageUpdatePlan::Mutate(mutation) => {
       let owned_existing_search;
       let existing_search: &str = if mutation.content.is_none() {
-        match &mutation.search_index {
-          repo::SearchIndexAction::Upsert { content, .. } => content.as_ref(),
-          _ => {
-            owned_existing_search =
-              search_content_for_page_core(conn, &existing.page_type, &existing.content)?;
-            &owned_existing_search
-          }
+        if let repo::SearchIndexAction::Upsert { content, .. } = &mutation.search_index {
+          content.as_ref()
+        } else if let Some(cached) = cached_existing_search.as_deref() {
+          cached
+        } else {
+          owned_existing_search =
+            search_content_for_page_core(conn, &existing.page_type, &existing.content)?;
+          &owned_existing_search
         }
       } else {
         owned_existing_search =
