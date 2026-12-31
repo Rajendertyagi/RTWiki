@@ -1,9 +1,9 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** `WP-2-A` complete and green on Windows CI (`0d73669`, run `52774691808`); `WP-2-B` amended into `WP-2-B0`–`WP-2-B4` — awaiting independent approval before `WP-2-B0`.  
+**Status:** `WP-2-A` through `WP-2-B4` complete and green on Windows CI (`c319093`, run `52932355573`, 9/9 green; independent re-audit PASS); `WP-2-C` audited against `c319093` and ready to implement.  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
-**Audited Reference HEAD:** `0d73669` (`WP-2-0` at `3d253b3`; `WP-2-A` landed through `0d73669` with Windows CI run `52774691808` green; roadmap reorganized at `03ed281`).  
+**Audited Reference HEAD:** `c319093` (`WP-2-0` at `3d253b3`; `WP-2-A` at `0d73669`, CI `52774691808`; `WP-2-B2` at `21a2332`, CI `52804937252`; `WP-2-B3` at `82b8472`, CI `52886908376`; `WP-2-B4` complete at `c319093`, CI `52932355573` 9/9 green).  
 **Scope:** Windows-only desktop application. Supersedes Stage 2 ordering in [`docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md`](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) §0A; retains other stages except §10 below.
 
 ---
@@ -72,12 +72,12 @@ Verified directly against `0d73669` (2026-12-30):
 | **1B** | Remove `codemirror@6.0.2`, promote `@codemirror/commands@6.11.2` & `@codemirror/search@6.7.3`, update `@codemirror/view@6.44.5` & `@codemirror/lang-markdown@6.5.3` | **DONE & pushed (`e9235fe`)** |
 | **2-0** | Capture comparable baseline measurements + full `Page`/`PagesResult` consumer inventory ([`docs/STAGE_2_BASELINE_REPORT.md`](STAGE_2_BASELINE_REPORT.md)) | **DONE (`WP-2-0`)** |
 | **2-A** | Establish Rust-owned wire contracts (`ts-rs = "=12.0.1"`) + drift check + safe-integer enforcement | **DONE & CI green (`0d73669`, run `52774691808`)** |
-| **2-B0** | Complete performance baseline (repeat warm RAM, 1k/5k corpus payload/request/tree/doc-open latency, backlink-count baseline) | Depends on `2-A` |
-| **2-B1** | Durable migration infrastructure (ordered registry, prefix reference schema, prefix admission, backup validation & restore migration) | Depends on `2-B0` |
-| **2-B2** | Preview storage & migration (`002_page_preview.sql`, full backfill incl. trash, 7-type Rust extractor parity, 4 write sites, retire `bun_schema_snapshot.json`) | Depends on `2-B1` |
-| **2-B3** | Atomic `PageSummary`/`PageDocument` API & frontend cutover (`GET /api/pages/tree`, TanStack Query document queries & recursive includes, wire contracts, both AI manifest tests, Bun page/pages-API fixture retirement) | Depends on `2-B2` |
-| **2-B4** | Integration & acceptance verification (DB/backup/migration/preview/include/contract/CI/measurement gates) | Depends on `2-B3` |
-| **2-C** | Version-safe no-op writes in service + repo core + behavioral regression tests | Depends on `2-B4` |
+| **2-B0** | Complete performance baseline (repeat warm RAM, 1k/5k corpus payload/request/tree/doc-open latency, backlink-count baseline) | **DONE (`docs/STAGE_2_BASELINE_REPORT.md` §6)** |
+| **2-B1** | Durable migration infrastructure (ordered registry, prefix reference schema, prefix admission, backup validation & restore migration) | **DONE** |
+| **2-B2** | Preview storage & migration (`002_page_preview.sql`, full backfill incl. trash, 7-type Rust extractor parity, 4 write sites, retire `bun_schema_snapshot.json`) | **DONE & CI green (`21a2332`, run `52804937252`)** |
+| **2-B3** | Atomic `PageSummary`/`PageDocument` API & frontend cutover (`GET /api/pages/tree`, TanStack Query document queries & recursive includes, wire contracts, both AI manifest tests, Bun page/pages-API fixture retirement) | **DONE & CI green (`82b8472`, run `52886908376`)** |
+| **2-B4** | Integration & acceptance verification (DB/backup/migration/preview/include/contract/CI/measurement gates) | **DONE & CI green (`c319093`, run `52932355573`, 9/9; re-audit PASS)** |
+| **2-C** | Version-safe no-op writes in service + repo core + behavioral regression tests | **Next — audited against `c319093`, ready to implement** |
 | **2-D** | Retire remaining 8 Bun-era `phase0_*` fixtures & expand contract coverage | Depends on `2-C` |
 | **2-E** | Migrate remaining controllers onto `@tanstack/react-query@5.109.0` and delete redundant fetch/cache/abort plumbing | Depends on `2-D` |
 | **2-F** | Full Windows CI verification, packaged desktop smoke, and comparable post-change measurements | Depends on `2-E` |
@@ -220,13 +220,21 @@ Verify end to end before proceeding to `WP-2-C`:
 
 ## 6. `WP-2-C` — Version-Safe No-Op Writes
 
-- Inside the existing `BEGIN IMMEDIATE` transaction in `service::update_page` (`service/pages_crud.rs:157`) **and** inside `repo::update_page_core` (`repo/pages_crud.rs:168`):
-  - Load existing page and compare `expected version` **before** any no-op return, search extraction, revision capture, or operation log.
-  - Compare supplied fields against persisted values respecting omitted vs explicit `null` (`icon`, `color`); validate replacement content before accepting it.
-  - Skip writes only when all effective persisted values match and no derived-state repair is required.
-  - Preserve CAS (`WHERE id = ? AND version = ?`) for real writes; preserve missing-page `None`/`404` semantics.
-  - No-op returns current `PageDocument` with zero version/timestamp/revision/log/search/link changes.
-- **Tests:** Stale empty and stale identical requests (`409`), current empty/identical no-ops, explicit `null` clears vs no-op clears, mixed real/no-op fields, invalid content, rollback, and competing writers — asserting DB row counts and counters. No new crate.
+- Inside the existing `BEGIN IMMEDIATE` transaction in `service::update_page` (`service/pages_crud.rs`) **and** inside `repo::update_page_core` (`repo/pages_crud.rs`):
+  - **Strict ordering:** (1) schema/range validation (`input.validate()` / version `1..=MAX_SAFE_JS_INT`), (2) load living page via `get_page_core` (`None` → `404`), (3) compare `existing.version != expected_version` → `409 VersionConflict` **before** any no-op return, replacement-content validation, search extraction, revision capture, or operation log, (4) in `service::update_page`, run `validate_replacement_content(&existing.page_type, content)?` whenever `input.content` is `Some` **before** accepting a no-op so invalid replacement content is always rejected (`400`) even if it matches malformed stored content.
+  - **Effective field diffing:** Compare supplied fields against persisted values respecting omitted (`None`) vs explicit `null` (`Some(None)`) for `icon` and `color`, plus `title`, `content`, `page_type` (repo), `is_template`, and `is_snippet`. Keep `UpdatePageInput::is_noop()` DTO semantics intact; use dedicated effective-diff helpers.
+  - **No-page-field contract:** When no page columns are supplied (including repo-only `search_content`), after verifying `existing.version == expected_version`, return `Ok(Some(existing))` without writing `pages` or `search_index` (preserving `tests/pages_repo/search.rs`).
+  - **Derived-state repair check:** When supplied page columns all match `existing`, skip writes **only** if derived state also requires no repair:
+    - `pages.preview_text` matches `extract_page_preview_text(effective_type, effective_content)` when `content` or `page_type` is supplied.
+    - `search_index` row exists and matches `(effective_title, expected_search_content)` (checked via `prepare_cached` + `OptionalExtension::optional()`).
+    - `page_links` outgoing targets match `extract_page_links(content)` for `PageType::Rich` (or are empty for non-Rich) when `input.content` is supplied in `service::update_page`.
+  - **Lean, durable SQLite/`rusqlite 0.43` execution:**
+    - Build `UPDATE pages SET ...` only for columns whose effective values actually changed (plus `preview_text` when `content`/`page_type` changed or needs repair, and `updated_at` + `version`), avoiding rewriting unchanged large `content` blobs on mixed updates.
+    - Preserve CAS (`WHERE id = ? AND version = ?`) and use SQLite's `RETURNING <page_columns>` with `OptionalExtension::optional()` to combine CAS verification and updated-row readback in one statement.
+    - Use conditional SQLite UPSERT (`ON CONFLICT(page_id) DO UPDATE SET title = excluded.title, content = excluded.content WHERE search_index.title IS NOT excluded.title OR search_index.content IS NOT excluded.content`) so metadata-only writes skip rewriting unchanged `search_index` rows.
+    - In `service::update_page`, on mixed updates where `content` is unchanged, compute `search_content_for_page_core` once and skip `replace_outgoing_links_core` unless `page_links` needs repair.
+  - **No-op guarantee:** True no-op returns current `PageDocument` (`200 OK`) with zero version, `updated_at`, `page_revisions`, `recovery_operations`, `search_index`, or `page_links` changes. Preserve module size under 500 non-blank lines (`scripts/ci/check-file-sizes.ts`).
+- **Tests:** Stale empty and stale identical requests (`409`), current empty/identical no-ops, explicit `null` clears vs no-op clears, mixed real/no-op fields, derived-state repair (missing/stale `search_index`, stale `preview_text`, stale `page_links`), invalid content rejected before no-op (`400`), rollback, diagram-edit no-op/conflict parity, and competing writers — asserting DB row counts and counters. No new crate.
 
 ---
 
