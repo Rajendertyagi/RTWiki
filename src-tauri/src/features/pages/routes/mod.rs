@@ -32,8 +32,7 @@
 //! `pages_router` below, under Bun's mount.
 
 use super::diagrams::{
-  extract_diagrams, parse_diagram_index, update_diagram_source, DiagramEntry,
-  VisualPageDiagramLanguage,
+  extract_diagrams, parse_diagram_index, DiagramEntry, VisualPageDiagramLanguage,
 };
 use super::models::{
   is_schema_uuid, utf16_len, BatchMovePageInput, ConvertPageInput, CreatePageInput,

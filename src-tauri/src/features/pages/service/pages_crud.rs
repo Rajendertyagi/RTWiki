@@ -133,12 +133,78 @@ pub async fn page_exists_including_trashed(worker: &DbWorker, id: &str) -> PageR
 // Update (optimistic concurrency, revision capture, link maintenance)
 // ---------------------------------------------------------------------------
 
-/// Updates title and/or content under the optimistic lock. The read,
-/// validation, revision capture, CAS write, search update, link
-/// replacement and operation row all share one write lock: a stale
-/// version rolls the whole unit back, so no revision or log row
-/// survives a 409. A no-field write is a no-op (no revision, no log
-/// row); a missing page returns `None`.
+/// Executes a validated page update inside the caller's `BEGIN IMMEDIATE`
+/// transaction against an already-loaded `existing` page whose version has
+/// already been verified. Shared by [`update_page`] and diagram editing.
+pub(super) fn apply_service_page_update_core(
+  conn: &mut Connection,
+  existing: Page,
+  fields: &UpdatePageCoreFields,
+  resolved_actor: RecoveryActor,
+) -> PageResult<Page> {
+  let plan = repo::plan_page_update_core(
+    conn,
+    &existing,
+    fields,
+    repo::SearchPlanStrategy::ServiceExtract(
+      |c: &mut Connection, page_type: PageType, content: &str| {
+        search_content_for_page_core(c, &page_type, content)
+      },
+    ),
+    true,
+  )?;
+
+  match &plan {
+    repo::PageUpdatePlan::Noop => Ok(existing),
+    repo::PageUpdatePlan::RepairDerived(_) => {
+      repo::execute_page_update_plan_core(conn, &existing, &plan)
+    }
+    repo::PageUpdatePlan::Mutate(mutation) => {
+      let owned_existing_search;
+      let existing_search: &str = if mutation.content.is_none() {
+        match &mutation.search_index {
+          repo::SearchIndexAction::Upsert { content, .. } => content.as_ref(),
+          _ => {
+            owned_existing_search =
+              search_content_for_page_core(conn, &existing.page_type, &existing.content)?;
+            &owned_existing_search
+          }
+        }
+      } else {
+        owned_existing_search =
+          search_content_for_page_core(conn, &existing.page_type, &existing.content)?;
+        &owned_existing_search
+      };
+      let before_revision_id = capture_revision_core(
+        conn,
+        &existing,
+        existing_search,
+        RevisionCaptureKind::BeforeUpdate,
+        resolved_actor,
+        None,
+        None,
+      )?;
+      let updated = repo::execute_page_update_plan_core(conn, &existing, &plan)?;
+      log_operation_core(
+        conn,
+        OperationKind::PageUpdate,
+        Some(&existing.id),
+        Some(&before_revision_id),
+        resolved_actor,
+      )?;
+      Ok(updated)
+    }
+  }
+}
+
+/// Updates page fields under the optimistic lock inside one `BEGIN IMMEDIATE`
+/// transaction. Version validation runs before any no-op short-circuit, so
+/// stale empty or identical requests return `VersionConflict` (`409`) with
+/// zero writes; current empty or identical requests perform zero page
+/// mutations (repairing stale in-scope derived state without incrementing
+/// `version` or writing revisions/logs); actual mutations capture a
+/// `before_update` revision, bump `version`, update derived stores, and log an
+/// operation row atomically. A missing page returns `Ok(None)`.
 pub async fn update_page(
   worker: &DbWorker,
   id: &str,
@@ -165,8 +231,8 @@ pub async fn update_page(
       }
 
       let fields = UpdatePageCoreFields {
-        title: input.title.clone(),
-        content: input.content.clone(),
+        title: input.title,
+        content: input.content,
         page_type: None,
         search_content: None,
         icon: input.icon,
@@ -175,53 +241,8 @@ pub async fn update_page(
         is_snippet: input.is_snippet,
         version: input.version,
       };
-      let plan = repo::plan_page_update_core(
-        c,
-        &existing,
-        &fields,
-        repo::SearchPlanStrategy::ServiceExtract(
-          |conn: &mut Connection, page_type: PageType, content: &str| {
-            search_content_for_page_core(conn, &page_type, content)
-          },
-        ),
-        true,
-      )?;
-
-      match &plan {
-        repo::PageUpdatePlan::Noop => Ok(Some(existing)),
-        repo::PageUpdatePlan::RepairDerived(_) => {
-          let repaired = repo::execute_page_update_plan_core(c, &existing, &plan)?;
-          Ok(Some(repaired))
-        }
-        repo::PageUpdatePlan::Mutate(mutation) => {
-          let existing_search = if mutation.content.is_none() {
-            match &mutation.search_index {
-              repo::SearchIndexAction::Upsert { content, .. } => content.clone(),
-              _ => search_content_for_page_core(c, &existing.page_type, &existing.content)?,
-            }
-          } else {
-            search_content_for_page_core(c, &existing.page_type, &existing.content)?
-          };
-          let before_revision_id = capture_revision_core(
-            c,
-            &existing,
-            &existing_search,
-            RevisionCaptureKind::BeforeUpdate,
-            resolved_actor,
-            None,
-            None,
-          )?;
-          let updated = repo::execute_page_update_plan_core(c, &existing, &plan)?;
-          log_operation_core(
-            c,
-            OperationKind::PageUpdate,
-            Some(&id),
-            Some(&before_revision_id),
-            resolved_actor,
-          )?;
-          Ok(Some(updated))
-        }
-      }
+      let updated = apply_service_page_update_core(c, existing, &fields, resolved_actor)?;
+      Ok(Some(updated))
     })
   })
   .await

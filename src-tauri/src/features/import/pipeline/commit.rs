@@ -6,12 +6,14 @@ use crate::features::attachments::repo as attachments_repo;
 use crate::features::import::models::{
   CommittedImport, IngestFailure, IngestRejectionReason, PreparedImport,
 };
-use crate::features::pages::models::OperationKind;
 use crate::features::pages::models::{
-  parse_stored_json, release_stored_json, CreatePageInput, PageError, PageType, RecoveryActor,
-  RevisionCaptureKind,
+  parse_stored_json, release_stored_json, CreatePageInput, OperationKind, PageError, PageType,
+  RecoveryActor, RevisionCaptureKind, MAX_SAFE_JS_INT,
 };
-use crate::features::pages::repo::{get_page_core, update_page_core, UpdatePageCoreFields};
+use crate::features::pages::repo::{
+  execute_page_update_plan_core, get_page_core, plan_page_update_core, SearchPlanStrategy,
+  UpdatePageCoreFields,
+};
 use crate::features::pages::service::{
   capture_revision_core, create_page_core, log_operation_core, search_content_for_page_core,
 };
@@ -141,7 +143,7 @@ pub fn commit_prepared_import_core(
       )
       .map_err(|err| CommitError::Internal(page_error_from_attachment(err)))?;
     }
-    let created = create_page_core(
+    create_page_core(
       conn,
       &page.id,
       &CreatePageInput {
@@ -157,7 +159,6 @@ pub fn commit_prepared_import_core(
       },
     )
     .map_err(map_commit_page_error)?;
-    let _ = created;
     attachments_repo::insert_import_source_core(
       conn,
       &attachments_repo::NewImportSource {
@@ -175,6 +176,11 @@ pub fn commit_prepared_import_core(
   }
 
   if let Some(attach) = &prepared.attach_to_page {
+    if !(1..=MAX_SAFE_JS_INT).contains(&attach.expected_version) {
+      return Err(CommitError::Validation(
+        "A page version is required: reload the page and try again".to_string(),
+      ));
+    }
     let target = get_page_core(conn, &attach.page_id)
       .map_err(map_commit_page_error)?
       .ok_or_else(|| {
@@ -184,15 +190,18 @@ pub fn commit_prepared_import_core(
           "Parent page not found",
         ))
       })?;
-    if target.page_type != PageType::Rich && target.page_type != PageType::Markdown {
+    if !matches!(target.page_type, PageType::Rich | PageType::Markdown) {
       return Err(CommitError::Validation(
         "Attachments can only be added to notes and Markdown pages.".to_string(),
       ));
     }
-    // The page's own searchable text plus the text of every document it
-    // already references, recomputed from the stored content through the one
-    // shared extractor rather than read back from `search_index` (which can
-    // be stale).
+    if target.version != attach.expected_version {
+      return Err(CommitError::Refused(IngestFailure::reject(
+        IngestRejectionReason::VersionConflict,
+        409,
+        "That page changed since you opened it. Reload it and try again.",
+      )));
+    }
     let before_search_content =
       search_content_for_page_core(conn, &target.page_type, &target.content)
         .map_err(map_commit_page_error)?;
@@ -201,9 +210,6 @@ pub fn commit_prepared_import_core(
       &prepared.attachment.id,
       &prepared.attachment.original_name,
     );
-    // The attachment was inserted at the top of this same transaction, so the
-    // reference in the new content resolves and its extracted text joins the
-    // composed row, which applies the shared 200,000-unit combined cap.
     let search_content = search_content_for_page_core(conn, &target.page_type, &new_content)
       .map_err(map_commit_page_error)?;
     let before_revision_id = capture_revision_core(
@@ -216,24 +222,16 @@ pub fn commit_prepared_import_core(
       None,
     )
     .map_err(map_commit_page_error)?;
-    let updated = update_page_core(
-      conn,
-      &target.id,
-      &UpdatePageCoreFields {
-        content: Some(new_content),
-        search_content: Some(search_content),
-        version: attach.expected_version,
-        ..Default::default()
-      },
-    )
-    .map_err(map_commit_page_error)?;
-    if updated.is_none() {
-      return Err(CommitError::Refused(IngestFailure::reject(
-        IngestRejectionReason::ParentNotFound,
-        404,
-        "Parent page not found",
-      )));
-    }
+    let fields = UpdatePageCoreFields {
+      content: Some(new_content),
+      search_content: Some(search_content),
+      version: attach.expected_version,
+      ..Default::default()
+    };
+    let s = SearchPlanStrategy::repo_direct();
+    let plan =
+      plan_page_update_core(conn, &target, &fields, s, false).map_err(map_commit_page_error)?;
+    execute_page_update_plan_core(conn, &target, &plan).map_err(map_commit_page_error)?;
     log_operation_core(
       conn,
       OperationKind::PageUpdate,

@@ -7,9 +7,12 @@ use crate::features::import::models::{
   PreparedImport,
 };
 use crate::features::pages::models::{
-  OperationKind, PageError, PageType, RecoveryActor, RevisionCaptureKind,
+  OperationKind, PageError, PageType, RecoveryActor, RevisionCaptureKind, MAX_SAFE_JS_INT,
 };
-use crate::features::pages::repo::{get_page_core, update_page_core, UpdatePageCoreFields};
+use crate::features::pages::repo::{
+  execute_page_update_plan_core, get_page_core, plan_page_update_core, SearchPlanStrategy,
+  UpdatePageCoreFields,
+};
 use crate::features::pages::service::{
   capture_revision_core, log_operation_core, search_content_for_page_core,
 };
@@ -58,6 +61,26 @@ pub async fn replace_file_note_attachment(
   worker
     .submit(move |conn| {
       Ok::<_, crate::core::error::CoreError>(with_commit_tx(conn, |c| {
+        if !(1..=MAX_SAFE_JS_INT).contains(&input.expected_version) {
+          return Err(revision_error(PageError::Validation(
+            "A page version is required: reload the page and try again".to_string(),
+          )));
+        }
+        let target = get_page_core(c, &input.page_id)
+          .map_err(revision_error)?
+          .ok_or_else(|| revision_error(PageError::NotFound(input.page_id.clone())))?;
+        if target.page_type != PageType::File {
+          return Err(CommitError::Validation(
+            "A new revision can only be uploaded to a Document.".to_string(),
+          ));
+        }
+        if target.version != input.expected_version {
+          return Err(revision_error(PageError::VersionConflict {
+            expected: input.expected_version,
+            actual: target.version,
+          }));
+        }
+
         attachments_repo::insert_attachment_core(
           c,
           &attachments_repo::NewAttachment {
@@ -75,14 +98,6 @@ pub async fn replace_file_note_attachment(
         .map_err(page_error_from_attachment)
         .map_err(revision_error)?;
 
-        let target = get_page_core(c, &input.page_id)
-          .map_err(revision_error)?
-          .ok_or_else(|| revision_error(PageError::NotFound(input.page_id.clone())))?;
-        if target.page_type != PageType::File {
-          return Err(CommitError::Validation(
-            "A new revision can only be uploaded to a Document.".to_string(),
-          ));
-        }
         let content = serialize_file_content(
           &format!("/api/attachments/{}", prepared.attachment.id),
           &input.display_name,
@@ -107,18 +122,21 @@ pub async fn replace_file_note_attachment(
           None,
         )
         .map_err(revision_error)?;
-        let updated = update_page_core(
+        let fields = UpdatePageCoreFields {
+          content: Some(content),
+          search_content: Some(search_content),
+          version: input.expected_version,
+          ..Default::default()
+        };
+        let plan = plan_page_update_core(
           c,
-          &target.id,
-          &UpdatePageCoreFields {
-            content: Some(content),
-            search_content: Some(search_content),
-            version: input.expected_version,
-            ..Default::default()
-          },
+          &target,
+          &fields,
+          SearchPlanStrategy::repo_direct(),
+          false,
         )
-        .map_err(revision_error)?
-        .ok_or_else(|| revision_error(PageError::NotFound(target.id.clone())))?;
+        .map_err(revision_error)?;
+        let updated = execute_page_update_plan_core(c, &target, &plan).map_err(revision_error)?;
         log_operation_core(
           c,
           OperationKind::PageUpdate,

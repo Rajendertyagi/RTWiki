@@ -6,7 +6,7 @@ async fn search_index_sync_upsert_delete_reindex() {
   let temp = TempDir::new();
   let worker = start_worker(&temp).await;
 
-  let page = create(
+  let _page = create(
     &worker,
     &pid(1),
     "Indexed",
@@ -22,8 +22,8 @@ async fn search_index_sync_upsert_delete_reindex() {
     Some(("Indexed".to_string(), "alpha".to_string()))
   );
 
-  // Title-only update without search_content: Bun falls back to stored
-  // content for the index (legacy rich behaviour).
+  // Title-only update without search_content: preserves valid extracted
+  // search_index.content instead of overwriting it with raw stored JSON.
   repo::update_page(
     &worker,
     &pid(1),
@@ -38,31 +38,46 @@ async fn search_index_sync_upsert_delete_reindex() {
   let row = search_row(&worker, &pid(1)).await.expect("row");
   assert_eq!(row.0, "Retitled");
   assert_eq!(
-    row.1, page.content,
-    "fallback indexes stored content verbatim"
+    row.1, "alpha",
+    "title-only repo update preserves extracted search_index.content"
   );
 
-  // A search-only update changes no page field, so Bun's core returns
-  // the stored page without writing (sets-empty early return) and the
-  // search row is NOT upserted. Preserved exactly.
+  // Metadata-only update without search_content also preserves extracted
+  // search_index.content without rewriting the search row.
+  repo::update_page(
+    &worker,
+    &pid(1),
+    UpdatePageCoreFields {
+      is_snippet: Some(true),
+      version: 2,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("metadata update");
+  let row = search_row(&worker, &pid(1)).await.expect("row");
+  assert_eq!(row.0, "Retitled");
+  assert_eq!(
+    row.1, "alpha",
+    "metadata-only repo update preserves extracted search_index.content"
+  );
+
+  // A search-only update changes no page field, so the core returns the
+  // stored page without writing and the search row is NOT upserted.
   let noop = repo::update_page(
     &worker,
     &pid(1),
     UpdatePageCoreFields {
       search_content: Some("beta".to_string()),
-      version: 2,
+      version: 3,
       ..Default::default()
     },
   )
   .await
   .expect("search-only update")
   .expect("returns page");
-  assert_eq!(noop.version, 2);
-  assert_eq!(
-    search_row(&worker, &pid(1)).await.expect("row").1,
-    page.content
-  );
-
+  assert_eq!(noop.version, 3);
+  assert_eq!(search_row(&worker, &pid(1)).await.expect("row").1, "alpha");
   // Explicit search_content upserts alongside a real field change.
   repo::update_page(
     &worker,
@@ -70,7 +85,7 @@ async fn search_index_sync_upsert_delete_reindex() {
     UpdatePageCoreFields {
       title: Some("Retitled Again".to_string()),
       search_content: Some("beta".to_string()),
-      version: 2,
+      version: 3,
       ..Default::default()
     },
   )

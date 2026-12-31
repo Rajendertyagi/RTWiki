@@ -829,3 +829,128 @@ async fn diagram_edit_identical_complete_source_and_rich_array_and_stale_conflic
 
   worker.close(Duration::from_secs(5)).await;
 }
+
+#[tokio::test]
+async fn title_and_metadata_mutations_preserve_extracted_search_and_repair_missing_row() {
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let page = service::create_page(
+    &worker,
+    &create_input("Alpha", PageType::Rich, &rich_doc("searchable plain text")),
+  )
+  .await
+  .expect("create");
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Alpha".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Service metadata-only mutation: pages + page_revisions + operation_log = 3 writes (0 search_index writes).
+  let c0 = total_changes(&worker).await;
+  let v2 = service::update_page(
+    &worker,
+    &page.id,
+    &UpdatePageInput {
+      title: None,
+      content: None,
+      icon: Some(Some(NoteIcon::Book)),
+      color: None,
+      is_template: None,
+      is_snippet: None,
+      version: 1,
+    },
+    None,
+  )
+  .await
+  .expect("service metadata update")
+  .expect("page");
+  assert_eq!(v2.version, 2);
+  assert_eq!(v2.icon, Some(NoteIcon::Book));
+  assert_eq!(total_changes(&worker).await - c0, 3);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Alpha".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Repo-direct metadata-only mutation: 1 write (pages only, 0 search_index writes) and preserves extracted search text.
+  let c1 = total_changes(&worker).await;
+  let v3 = repo::update_page(
+    &worker,
+    &page.id,
+    repo::UpdatePageCoreFields {
+      color: Some(Some(NoteColor::Blue)),
+      version: 2,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("repo metadata update")
+  .expect("page");
+  assert_eq!(v3.version, 3);
+  assert_eq!(v3.color, Some(NoteColor::Blue));
+  assert_eq!(total_changes(&worker).await - c1, 1);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Alpha".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Repo-direct title-only mutation: updates search_index.title while preserving extracted search_index.content.
+  let c2 = total_changes(&worker).await;
+  let v4 = repo::update_page(
+    &worker,
+    &page.id,
+    repo::UpdatePageCoreFields {
+      title: Some("Beta".to_string()),
+      version: 3,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("repo title update")
+  .expect("page");
+  assert_eq!(v4.version, 4);
+  assert_eq!(total_changes(&worker).await - c2, 2);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Beta".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Missing search_index row is repaired on service title-only mutation.
+  let del_id = page.id.clone();
+  worker
+    .submit(move |conn| {
+      conn.execute(
+        "DELETE FROM search_index WHERE page_id = ?1",
+        params![del_id],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("delete search row");
+  assert!(search_row(&worker, &page.id).await.is_none());
+  let v5 = service::update_page(
+    &worker,
+    &page.id,
+    &UpdatePageInput {
+      title: Some("Gamma".to_string()),
+      content: None,
+      icon: None,
+      color: None,
+      is_template: None,
+      is_snippet: None,
+      version: 4,
+    },
+    None,
+  )
+  .await
+  .expect("service title update repairing search row")
+  .expect("page");
+  assert_eq!(v5.version, 5);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Gamma".to_string(), "searchable plain text".to_string()))
+  );
+
+  worker.close(Duration::from_secs(5)).await;
+}

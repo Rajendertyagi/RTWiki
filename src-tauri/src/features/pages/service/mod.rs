@@ -39,8 +39,9 @@
 //! types: Phase 4 maps variants to status and JSON.
 
 use super::diagrams::{
-  create_starter_visual_content, parse_rich_content, parse_visual_page_content,
-  update_diagram_source as update_diagram_source_content, VisualPageDiagramLanguage,
+  create_starter_visual_content, parse_diagram_index, parse_rich_content,
+  parse_visual_page_content, update_diagram_source as update_diagram_source_content,
+  VisualPageDiagramLanguage,
 };
 use super::models::{
   extract_page_links, find_link_context, js_trim, utf16_len, BatchMovePageInput, ChildSnapshot,
@@ -106,6 +107,6 @@ pub use revision_log::{capture_revision_core, log_operation_core};
 pub use validation::is_visual_page_type;
 
 pub(crate) use attachments::page_ids_referencing_attachment_core;
-
 use common::*;
+pub(crate) use diagrams::edit_diagram_source_raw_index;
 use validation::*;

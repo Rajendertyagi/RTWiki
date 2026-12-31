@@ -233,7 +233,7 @@ pub async fn convert_page(
         c,
         &existing,
         &fields,
-        repo::SearchPlanStrategy::<fn(&mut Connection, PageType, &str) -> PageResult<String>>::RepoDirect,
+        repo::SearchPlanStrategy::repo_direct(),
         false,
       )?;
       let updated = repo::execute_page_update_plan_core(c, &existing, &plan)?;

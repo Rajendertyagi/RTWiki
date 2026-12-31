@@ -156,37 +156,11 @@ pub(crate) async fn update_diagram(
     Ok(parsed) => parsed,
     Err(message) => return validation_error(&message),
   };
-  let page = match service::get_page(&state.db, &id).await {
-    Ok(Some(page)) => page,
-    Ok(None) => {
-      return json_error(
-        StatusCode::NOT_FOUND,
-        ApiErrorCode::NotFound,
-        "Page not found",
-      )
-    }
-    Err(err) => return page_error_response_with_logger(&err, &state.logger),
-  };
-  let Some(index) = parse_diagram_index(&index) else {
-    return validation_error("Diagram index must be a non-negative integer");
-  };
-  let new_content =
-    match update_diagram_source(&page.page_type, &page.content, index, &source, language) {
-      Ok(content) => content,
-      Err(err) => return page_error_response_with_logger(&err, &state.logger),
-    };
-  let input = UpdatePageInput {
-    title: None,
-    content: Some(new_content),
-    version,
-    icon: None,
-    color: None,
-    is_template: None,
-    is_snippet: None,
-  };
-  match service::update_page(&state.db, &page.id, &input, None).await {
-    Ok(Some(updated)) => Json(json!({"page": updated})).into_response(),
-    Ok(None) => json_error(
+  match service::edit_diagram_source_raw_index(&state.db, &id, &index, &source, language, version)
+    .await
+  {
+    Ok(updated) => Json(json!({"page": updated})).into_response(),
+    Err(PageError::NotFound(_)) => json_error(
       StatusCode::NOT_FOUND,
       ApiErrorCode::NotFound,
       "Page not found",
