@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { z } from 'zod'
+import { z } from 'zod'
 import {
   DEFAULT_PERIOD_NOTIFICATIONS,
   DEFAULT_REMINDER_NOTIFICATIONS
@@ -14,6 +14,7 @@ import type {
   ReminderNotificationPrefs as GeneratedReminderNotificationPrefs,
   ReminderTemplate as GeneratedReminderTemplate,
   ScheduleEntry as GeneratedScheduleEntry,
+  SchedulePreset as GeneratedSchedulePreset,
   SchedulePresetData as GeneratedSchedulePresetData
 } from '../src/shared/contracts/generated/index.js'
 import type {
@@ -26,6 +27,7 @@ import type {
   ReminderNotificationPrefs,
   ReminderTemplate,
   ScheduleEntry,
+  SchedulePreset,
   SchedulePresetData
 } from '../src/shared/contracts/schedule.js'
 import {
@@ -62,6 +64,7 @@ type _ReExportSchedulePresetData = AssertBidirectional<
   SchedulePresetData,
   GeneratedSchedulePresetData
 >
+type _ReExportSchedulePreset = AssertBidirectional<SchedulePreset, GeneratedSchedulePreset>
 
 // Compile-time bidirectional parity between Rust-owned ts-rs contracts and Zod schemas.
 type _CheckRecurrenceKind = AssertBidirectional<
@@ -110,6 +113,31 @@ type _CheckSchedulePresetDataOutput = AssertBidirectional<
     reminders: Required<GeneratedReminderTemplate>[]
   }
 >
+type _CheckSchedulePresetShape = AssertBidirectional<
+  SchedulePreset,
+  {
+    id: string
+    name: string
+    data: SchedulePresetData
+    builtin: boolean
+    createdAt: string | null
+    updatedAt: string | null
+  }
+>
+type _CheckSchedulePresetEnvelope = AssertBidirectional<
+  z.infer<typeof createPresetSchema> & {
+    id: string
+    builtin: boolean
+    createdAt: string | null
+    updatedAt: string | null
+  },
+  Omit<GeneratedSchedulePreset, 'data'> & {
+    data: {
+      periods: Required<GeneratedPeriodTemplate>[]
+      reminders: Required<GeneratedReminderTemplate>[]
+    }
+  }
+>
 type _CheckPresetApplyMode = AssertBidirectional<
   z.infer<typeof applyPresetSchema>['mode'],
   PresetApplyMode
@@ -128,6 +156,7 @@ const _typeChecks: [
   _ReExportPeriodTemplate,
   _ReExportReminderTemplate,
   _ReExportSchedulePresetData,
+  _ReExportSchedulePreset,
   _CheckRecurrenceKind,
   _CheckPeriodNotificationPrefs,
   _CheckReminderNotificationPrefs,
@@ -138,9 +167,14 @@ const _typeChecks: [
   _CheckReminderTemplateInput,
   _CheckReminderTemplateOutput,
   _CheckSchedulePresetDataOutput,
+  _CheckSchedulePresetShape,
+  _CheckSchedulePresetEnvelope,
   _CheckPresetApplyMode,
   _CheckPresetSource
 ] = [
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -198,9 +232,16 @@ const wireFixturePath = resolve(
 )
 const wireFixture = JSON.parse(readFileSync(wireFixturePath, 'utf8')) as ScheduleWireParityFixture
 
+const schedulePresetWireSchema = createPresetSchema.extend({
+  id: z.string().min(1),
+  builtin: z.boolean(),
+  createdAt: z.string().nullable(),
+  updatedAt: z.string().nullable()
+})
+
 describe('Rust-owned Schedule wire contracts & Zod runtime parity (WP-2-D)', () => {
   test('compile-time bidirectional assignability checks are inhabited', () => {
-    expect(_typeChecks.length).toBe(20)
+    expect(_typeChecks.length).toBe(23)
   })
 
   test('Zod accepts actual Rust-serialized ScheduleEntry and Reminder JSON', () => {
@@ -245,17 +286,24 @@ describe('Rust-owned Schedule wire contracts & Zod runtime parity (WP-2-D)', () 
     expect(parsedMinimalData.periods[0].notifications).toEqual(DEFAULT_PERIOD_NOTIFICATIONS)
     expect(parsedMinimalData.reminders[0].notifications).toEqual(DEFAULT_REMINDER_NOTIFICATIONS)
 
-    const parsedCreateMinimal = createPresetSchema.parse({
-      name: wireFixture.presetOmittedNotifications.name,
-      data: wireFixture.presetOmittedNotifications.data
-    })
-    expect(parsedCreateMinimal.name).toBe('Minimal Custom')
+    const parsedMinimalPreset: SchedulePreset = schedulePresetWireSchema.parse(
+      wireFixture.presetOmittedNotifications
+    )
+    expect(parsedMinimalPreset.id).toBe('66666666-6666-4666-8666-666666666666')
+    expect(parsedMinimalPreset.name).toBe('Minimal Custom')
+    expect(parsedMinimalPreset.builtin).toBe(false)
+    expect(parsedMinimalPreset.createdAt).toBe('2026-12-30T10:00:00.000Z')
+    expect(parsedMinimalPreset.updatedAt).toBe('2026-12-30T10:00:00.000Z')
 
-    const parsedBuiltinData = schedulePresetDataSchema.parse(wireFixture.presetBuiltinFull.data)
-    expect(parsedBuiltinData.periods[0].color).toBe('teal')
-    expect(parsedBuiltinData.reminders[0].message).toBe('Timed 30m')
-    expect(wireFixture.presetBuiltinFull.builtin).toBe(true)
-    expect(wireFixture.presetBuiltinFull.createdAt).toBeNull()
-    expect(wireFixture.presetBuiltinFull.updatedAt).toBeNull()
+    const parsedBuiltinPreset: SchedulePreset = schedulePresetWireSchema.parse(
+      wireFixture.presetBuiltinFull
+    )
+    expect(parsedBuiltinPreset.id).toBe('builtin:study')
+    expect(parsedBuiltinPreset.name).toBe('Study Week')
+    expect(parsedBuiltinPreset.data.periods[0].color).toBe('teal')
+    expect(parsedBuiltinPreset.data.reminders[0].message).toBe('Timed 30m')
+    expect(parsedBuiltinPreset.builtin).toBe(true)
+    expect(parsedBuiltinPreset.createdAt).toBeNull()
+    expect(parsedBuiltinPreset.updatedAt).toBeNull()
   })
 })

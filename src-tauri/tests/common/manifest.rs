@@ -21,13 +21,22 @@ pub(crate) struct ExpectedParam {
   pub(crate) schema_type: &'static str,
 }
 
+/// Expected request-body contract on an OpenAPI operation and derived AI tool.
+pub(crate) struct ExpectedRequestBody {
+  pub(crate) content_type: &'static str,
+  pub(crate) required: bool,
+  pub(crate) properties: &'static [&'static str],
+  pub(crate) required_properties: &'static [&'static str],
+}
+
 /// Expected OpenAPI + AI-tool operation specification.
 pub(crate) struct ExpectedOperation {
   pub(crate) operation_id: &'static str,
   pub(crate) method: &'static str,
   pub(crate) path: &'static str,
+  pub(crate) summary: &'static str,
   pub(crate) params: &'static [ExpectedParam],
-  pub(crate) request_body_content_type: Option<&'static str>,
+  pub(crate) request_body: Option<ExpectedRequestBody>,
   pub(crate) response_statuses: &'static [&'static str],
 }
 
@@ -90,6 +99,78 @@ fn build_ai_tools_config(enabled: bool, disabled_group: Option<&str>) -> String 
     }
   })
   .to_string()
+}
+
+fn assert_request_body(
+  context: &str,
+  request_body: Option<&Value>,
+  expected: Option<&ExpectedRequestBody>,
+) {
+  match expected {
+    Some(body) => {
+      let rb = request_body
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| panic!("{context} must declare a requestBody"));
+      assert_eq!(
+        rb["required"],
+        json!(body.required),
+        "{context} requestBody.required mismatch"
+      );
+      let content = rb["content"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{context} requestBody.content must be an object"));
+      let actual_cts: BTreeSet<&str> = content.keys().map(String::as_str).collect();
+      let expected_cts: BTreeSet<&str> = [body.content_type].into_iter().collect();
+      assert_eq!(
+        actual_cts, expected_cts,
+        "{context} requestBody content types mismatch"
+      );
+      let schema = &content[body.content_type]["schema"];
+      assert_eq!(
+        schema["type"],
+        json!("object"),
+        "{context} requestBody schema must have type=object, got {schema}"
+      );
+      let props = schema["properties"].as_object().unwrap_or_else(|| {
+        panic!("{context} requestBody schema must declare properties object, got {schema}")
+      });
+      let actual_props: BTreeSet<&str> = props.keys().map(String::as_str).collect();
+      let expected_props: BTreeSet<&str> = body.properties.iter().copied().collect();
+      assert_eq!(
+        actual_props, expected_props,
+        "{context} requestBody schema properties mismatch"
+      );
+      for (prop_name, prop_schema) in props {
+        assert!(
+          prop_schema.get("type").is_some()
+            || prop_schema.get("anyOf").is_some()
+            || prop_schema.get("oneOf").is_some(),
+          "{context} requestBody property `{prop_name}` must declare a schema type, got {prop_schema}"
+        );
+      }
+      let actual_req: BTreeSet<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+          arr
+            .iter()
+            .map(|v| v.as_str().expect("required property name string"))
+            .collect()
+        })
+        .unwrap_or_default();
+      let expected_req: BTreeSet<&str> = body.required_properties.iter().copied().collect();
+      assert_eq!(
+        actual_req, expected_req,
+        "{context} requestBody schema required properties mismatch"
+      );
+    }
+    None => {
+      assert!(
+        request_body.is_none_or(Value::is_null),
+        "{context} must not declare a requestBody"
+      );
+    }
+  }
 }
 
 /// Asserts that `/openapi.json` matches `spec` for the group's path prefix,
@@ -161,13 +242,10 @@ pub(crate) async fn assert_openapi_group(router: &axum::Router, spec: &GroupMani
       expected.path
     );
 
-    let summary = op["summary"]
-      .as_str()
-      .or_else(|| op["description"].as_str())
-      .unwrap_or("");
-    assert!(
-      !summary.trim().is_empty(),
-      "{} {} must document a non-empty summary or description",
+    assert_eq!(
+      op["summary"].as_str(),
+      Some(expected.summary),
+      "{} {} summary mismatch",
       expected.method,
       expected.path
     );
@@ -234,25 +312,11 @@ pub(crate) async fn assert_openapi_group(router: &axum::Router, spec: &GroupMani
       }
     }
 
-    match expected.request_body_content_type {
-      Some(content_type) => {
-        let schema = &op["requestBody"]["content"][content_type]["schema"];
-        assert!(
-          schema.is_object(),
-          "{} {} must declare {content_type} requestBody schema",
-          expected.method,
-          expected.path
-        );
-      }
-      None => {
-        assert!(
-          op.get("requestBody").is_none_or(Value::is_null),
-          "{} {} must not declare a requestBody",
-          expected.method,
-          expected.path
-        );
-      }
-    }
+    assert_request_body(
+      &format!("{} {}", expected.method, expected.path),
+      op.get("requestBody"),
+      expected.request_body.as_ref(),
+    );
   }
 
   for &absent in spec.absent_paths {
@@ -380,16 +444,15 @@ pub(crate) async fn assert_ai_tools_group(
     let method = tool["method"].as_str().expect("method");
     let path = tool["path"].as_str().expect("path");
     let description = tool["description"].as_str().expect("description");
-    assert!(
-      !description.trim().is_empty(),
-      "AI tool {method} {path} must carry a non-empty description"
-    );
-
     let expected = spec
       .operations
       .iter()
       .find(|op| op.operation_id == name)
       .unwrap_or_else(|| panic!("unexpected tool {name}"));
+    assert_eq!(
+      description, expected.summary,
+      "AI tool {method} {path} description mismatch"
+    );
     let params = tool["parameters"].as_array().expect("parameters array");
     assert_eq!(
       params.len(),
@@ -409,20 +472,11 @@ pub(crate) async fn assert_ai_tools_group(
         param.schema_type
       );
     }
-    match expected.request_body_content_type {
-      Some(content_type) => {
-        assert!(
-          tool["requestBody"]["content"][content_type]["schema"].is_object(),
-          "AI tool {method} {path} must declare {content_type} requestBody schema"
-        );
-      }
-      None => {
-        assert!(
-          tool["requestBody"].is_null(),
-          "AI tool {method} {path} must have null requestBody"
-        );
-      }
-    }
+    assert_request_body(
+      &format!("AI tool {method} {path}"),
+      tool.get("requestBody"),
+      expected.request_body.as_ref(),
+    );
   }
 
   // Group toggle off: no tools from this group survive filtering.

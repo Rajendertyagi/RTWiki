@@ -1,5 +1,6 @@
 use super::common::manifest::{
-  assert_ai_tools_group, assert_openapi_group, ExpectedOperation, GroupManifestSpec,
+  assert_ai_tools_group, assert_openapi_group, ExpectedOperation, ExpectedRequestBody,
+  GroupManifestSpec,
 };
 use super::*;
 
@@ -15,8 +16,14 @@ const IMPORT_SPEC: GroupManifestSpec = GroupManifestSpec {
     operation_id: "postApiImport",
     method: "POST",
     path: "/api/import",
+    summary: "Import a file into a page",
     params: &[],
-    request_body_content_type: Some("multipart/form-data"),
+    request_body: Some(ExpectedRequestBody {
+      content_type: "multipart/form-data",
+      required: true,
+      properties: &["file", "title", "parentId", "source", "icon", "color"],
+      required_properties: &["file"],
+    }),
     response_statuses: &["201", "415"],
   }],
   absent_paths: &[
