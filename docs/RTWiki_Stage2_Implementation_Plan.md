@@ -268,11 +268,24 @@ Verify end to end before proceeding to `WP-2-C`:
 
 ## 7. `WP-2-D` — Remaining Fixture Retirement & Contract Coverage
 
-- Retire the remaining 8 `phase0_*` OpenAPI/AI fixtures (`phase0_{attachments,import,schedule,settings}_{openapi,ai_tools}.json`) only after replacement coverage is verified (`bun_schema_snapshot.json` is retired in `WP-2-B2`, and `bun_page_responses.json` / `phase0_pages_{openapi,ai_tools}.json` in `WP-2-B3`):
-  - Replace `phase0_{attachments,import,schedule,settings}_{openapi,ai_tools}.json` with reviewed Rust-owned snapshots/assertions preserving operation sets, visibility rules, error envelopes, and meaningful ordering.
-- Explicitly **keep** `diagnostics-parity.json`, `error-catalog.json`, `parser-corpus-reference.json`, and `pages-wire-parity.json`.
-- Export remaining public DTOs where justified (never storage internals).
-- Update `docs/API_ROUTE_INVENTORY.md` for changed routes (`GET /api/pages/tree`); confirm CI drift check + Zod/Serde parity.
+- **Retire remaining 8 `phase0_*` fixtures (`phase0_{attachments,import,schedule,settings}_{openapi,ai_tools}.json`):**
+  - Add one small shared OpenAPI/AI-tool assertion helper under `src-tauri/tests/common/` (re-exported via `common/mod.rs`) to avoid duplicating ~300 lines of structural checks across 4 test binaries.
+  - Replace the 4 `manifest.rs` suites (`src-tauri/tests/{attachments,import,schedule,settings}_api/manifest.rs`) with reviewed Rust-owned `const` specs asserting: exact path/method sets and meaningful order, `operationId` + `ai-safe` tag + non-empty `summary`/`description`, required params/`requestBody`/response status keys, explicit absent internal/destructive routes & write methods (`attachments/trash`, `{id}/view`, `DELETE`, `restore`, `permanent`; `import/preview`, `confirm`, `file-note-revision`; `schedule/presets*` and `POST`/`PATCH`/`DELETE` on `entries`/`reminders`; `settings` `PUT`s), plus `groups.<name>: false` and global `enabled: false` (`tools == []`).
+  - Delete all 8 `phase0_*` JSON files once replacement coverage is verified (`bun_schema_snapshot.json` was retired in `WP-2-B2`, and `bun_page_responses.json` / `phase0_pages_{openapi,ai_tools}.json` in `WP-2-B3`).
+  - Explicitly **keep** `diagnostics-parity.json`, `error-catalog.json`, `parser-corpus-reference.json`, and `pages-wire-parity.json` untouched.
+- **Justified DTO export & parity (existing `ts-rs` + `contract_export.rs` pipeline):**
+  - Derive `ts_rs::TS` on the 9 serialized Schedule wire DTOs in `src-tauri/src/features/schedule/models.rs` (`RecurrenceKind`, `PeriodNotificationPrefs`, `ReminderNotificationPrefs`, `ScheduleEntry`, `Reminder`, `PeriodTemplate`, `ReminderTemplate`, `SchedulePresetData`, `SchedulePreset`), using `#[ts(optional)]` where `#[serde(default)]` applies so generated `.ts` types match exact wire JSON optionality.
+  - Keep `EXPORTED_TYPES`, `export_all_to`, and `exported_ts_preserves_serde_and_esm_invariants` in `src-tauri/tests/contract_export.rs` in sync for the 9 Schedule types (no `bigint`, `camelCase`, `.js` ESM imports).
+  - Re-export the 9 generated Schedule types from `src/shared/contracts/schedule.ts` (keep frontend-only `CalendarEvent` and non-serialized `PresetApplyMode`/`PresetSource` handwritten).
+  - Add `tests/contracts-schedule-parity.test.ts` with compile-time `AssertBidirectional` checks aligned with `src/shared/schemas/schedule.ts` (accounting for Zod `.default(...)` `z.input` vs `z.infer` optionality and `SCHEDULE_COLORS` vs `string | null`), plus a lightweight Bun test pinning `API_ERROR_CODES` (`src/shared/contracts/errors.ts`) to `src-tauri/tests/fixtures/error-catalog.json`.
+  - **Explicit non-goals (do NOT export):** storage/DB internals (`structure_version`, repo row structs, restore journal internals, rate-limit state) and ad-hoc attachments/import/settings/backup JSON payloads that have no `src/shared/contracts/*.ts` file.
+- **Reconcile `docs/API_ROUTE_INVENTORY.md` & remove dead `503` annotation:**
+  - Fix all 5 stale spots in `docs/API_ROUTE_INVENTORY.md`: add `GET /api/pages/tree` (deliberately untagged), update §3 totals (`Pages = 21`, `Total = 77` = `76` explicit + `1` fallback, `45` undocumented), update §8 `GET /api/pages` and `GET /api/pages/trash` to reflect `PageSummary` (`content` omitted, `preview` included), add `preview` to §8 `Page` wire shape, and update §19 (`45` undocumented, listing `GET /api/pages/tree`).
+  - Remove the unreachable `503` ("Attachments unavailable") `utoipa::path` response annotation from `GET /api/attachments/{id}/markdown` (`src-tauri/src/features/attachments/routes/markdown.rs`) and remove the corresponding legacy mismatch notes in `docs/API_ROUTE_INVENTORY.md` (§11 and §20).
+- **Verification & Exit Gates:**
+  - Confirm `rg phase0_ src-tauri scripts .github` returns 0 matches.
+  - Run `bun run check:contracts`, `bun test`, `bun run typecheck`, `bun scripts/verify-docs.ts`, `bun scripts/ci/check-file-sizes.ts`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml --locked`, and full Windows CI (`-f full_verification=true`).
+  - **Constraints:** Zero new crates/dependencies, zero migrations, zero file-size limit bumps, and zero working-tree drift from `contract_export`.
 
 ---
 
