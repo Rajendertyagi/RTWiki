@@ -48,18 +48,58 @@ export function createAppQueryClient(): QueryClient {
 export const appQueryClient = createAppQueryClient()
 
 /**
+ * Tracks the highest known server `version` per page ID observed from summary
+ * snapshots (`reconcileDocumentCacheWithSummaries`) for each `QueryClient`.
+ * Prevents a slow initial `GET /api/pages/:id` started before a tree refresh
+ * from populating the cache with stale content once it resolves.
+ */
+const knownSummaryVersionsByClient = new WeakMap<QueryClient, Map<string, number>>()
+
+function getKnownSummaryVersions(client: QueryClient): Map<string, number> {
+  let map = knownSummaryVersionsByClient.get(client)
+  if (!map) {
+    map = new Map<string, number>()
+    knownSummaryVersionsByClient.set(client, map)
+  }
+  return map
+}
+
+function recordKnownSummaryVersion(client: QueryClient, id: string, version: number): void {
+  const map = getKnownSummaryVersions(client)
+  const prev = map.get(id)
+  if (prev === undefined || version > prev) {
+    map.set(id, version)
+  }
+}
+
+/** @internal Test helper to clear tracked summary versions between cases. */
+export function __resetKnownSummaryVersionsForTests(client: QueryClient = appQueryClient): void {
+  knownSummaryVersionsByClient.get(client)?.clear()
+}
+
+/**
  * Shared `queryOptions` for loading a single full `PageDocument` by ID.
  * Guards against stale background responses overwriting a newer cached
- * document version.
+ * document version or settling behind a newer tree summary snapshot.
  */
 export function pageDocumentQueryOptions(id: string, client: QueryClient = appQueryClient) {
   return queryOptions<PageDocument>({
     queryKey: pageQueryKeys.document(id),
     queryFn: async ({ signal }) => {
       const startGen = getLifecycleGeneration()
-      const fetched = await api.getPage(id, signal)
+      let fetched = await api.getPage(id, signal)
       if (getLifecycleGeneration() !== startGen) {
         assertRestoreFenceOpen(startGen)
+      }
+      const knownVersion = knownSummaryVersionsByClient.get(client)?.get(id)
+      if (knownVersion !== undefined && fetched.version < knownVersion) {
+        const latest = await api.getPage(id, signal)
+        if (getLifecycleGeneration() !== startGen) {
+          assertRestoreFenceOpen(startGen)
+        }
+        if (latest.version >= fetched.version) {
+          fetched = latest
+        }
       }
       const existing = client.getQueryData<PageDocument>(pageQueryKeys.document(id))
       if (existing && existing.version > fetched.version) {
@@ -94,13 +134,15 @@ export function setPageDocumentCache(
 
 /** Removes a deleted/trashed `PageDocument` from the TanStack Query cache. */
 export function removePageDocumentCache(client: QueryClient, id: string): void {
+  knownSummaryVersionsByClient.get(client)?.delete(id)
   client.removeQueries({ queryKey: pageQueryKeys.document(id), exact: true })
 }
 
 /**
- * Reconciles cached `PageDocument` entries against a fresh list/tree summary
- * snapshot so includes, snippets, and exports never serve outdated content for
- * pages whose server version advanced (or were removed from an unfiltered tree).
+ * Reconciles cached and in-flight `PageDocument` queries against a fresh
+ * list/tree summary snapshot so includes, snippets, and exports never serve
+ * outdated content for pages whose server version advanced (or were removed
+ * from an unfiltered tree).
  */
 export function reconcileDocumentCacheWithSummaries(
   client: QueryClient,
@@ -110,23 +152,37 @@ export function reconcileDocumentCacheWithSummaries(
   const summaryById = new Map<string, PageSummary>()
   for (const summary of summaries) {
     summaryById.set(summary.id, summary)
+    recordKnownSummaryVersion(client, summary.id, summary.version)
+  }
+  if (options.isUnfiltered) {
+    const known = knownSummaryVersionsByClient.get(client)
+    if (known) {
+      for (const id of known.keys()) {
+        if (!summaryById.has(id)) {
+          known.delete(id)
+        }
+      }
+    }
   }
   const cachedEntries = client.getQueryCache().findAll({
     queryKey: pageQueryKeys.documents()
   })
   for (const entry of cachedEntries) {
     const doc = entry.state.data as PageDocument | undefined
-    if (!doc || typeof doc.id !== 'string') continue
-    const summary = summaryById.get(doc.id)
+    const keyId = typeof entry.queryKey[2] === 'string' ? entry.queryKey[2] : undefined
+    const id = doc?.id ?? keyId
+    if (!id) continue
+    const summary = summaryById.get(id)
     if (!summary) {
       if (options.isUnfiltered) {
-        client.removeQueries({ queryKey: pageQueryKeys.document(doc.id), exact: true })
+        void client.cancelQueries({ queryKey: pageQueryKeys.document(id), exact: true })
+        client.removeQueries({ queryKey: pageQueryKeys.document(id), exact: true })
       }
       continue
     }
-    if (summary.version > doc.version) {
+    if (!doc || summary.version > doc.version) {
       void client.invalidateQueries({
-        queryKey: pageQueryKeys.document(doc.id),
+        queryKey: pageQueryKeys.document(id),
         exact: true
       })
     }
@@ -136,6 +192,7 @@ export function reconcileDocumentCacheWithSummaries(
 // Cancel in-flight queries and wipe cached documents/observed versions whenever
 // database restoration begins or completes.
 onLifecycleReset(() => {
+  knownSummaryVersionsByClient.get(appQueryClient)?.clear()
   void appQueryClient.cancelQueries()
   appQueryClient.clear()
   api.resetObservedPageVersions()

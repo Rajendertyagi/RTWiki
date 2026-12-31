@@ -182,6 +182,38 @@ export function mergeInsertedPageSummaries(
   return [...summaries, ...current.filter((p) => !incomingIds.has(p.id))]
 }
 
+export interface LoadOwnerState {
+  seq: number
+  mutationEpoch: number
+  controller: AbortController | null
+  debounceTimer: ReturnType<typeof setTimeout> | null
+}
+
+export function cancelLoadOwner(owner: LoadOwnerState): void {
+  if (owner.debounceTimer !== null) {
+    clearTimeout(owner.debounceTimer)
+    owner.debounceTimer = null
+  }
+  owner.controller?.abort()
+  owner.controller = null
+}
+
+export function resolveRelativeMoveTarget(
+  pages: readonly PageSummary[],
+  id: string,
+  delta: number
+): { parentId: string | null; target: number } | null {
+  const page = pages.find((p) => p.id === id)
+  if (!page) return null
+  const siblings = pages
+    .filter((p) => (p.parentId ?? null) === (page.parentId ?? null))
+    .sort((a, b) => a.position - b.position)
+  const index = siblings.findIndex((p) => p.id === id)
+  const target = Math.min(Math.max(index + delta, 0), siblings.length - 1)
+  if (target === index) return null
+  return { parentId: page.parentId, target }
+}
+
 /**
  * Merges a server summary/tree snapshot with existing local summaries without
  * allowing an older response to overwrite a strictly newer local version.

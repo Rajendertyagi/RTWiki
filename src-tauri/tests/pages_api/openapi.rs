@@ -249,7 +249,10 @@ async fn ai_manifest_pages_group_matches_contract() {
   for tool in &rust_tools {
     let obj = tool.as_object().expect("tool object");
     let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
-    assert_eq!(actual_keys, expected_tool_keys, "unexpected keys on {tool:?}");
+    assert_eq!(
+      actual_keys, expected_tool_keys,
+      "unexpected keys on {tool:?}"
+    );
     let path = tool["path"].as_str().expect("path");
     let method = tool["method"].as_str().expect("method");
     let description = tool["description"].as_str().expect("description");
@@ -260,7 +263,9 @@ async fn ai_manifest_pages_group_matches_contract() {
     let params = tool["parameters"].as_array().expect("parameters array");
     if path.contains("{id}") {
       assert!(
-        params.iter().any(|p| p["name"] == json!("id") && p["in"] == json!("path") && p["required"] == json!(true)),
+        params.iter().any(|p| p["name"] == json!("id")
+          && p["in"] == json!("path")
+          && p["required"] == json!(true)),
         "AI tool {method} {path} must expose required path param `id`"
       );
     }

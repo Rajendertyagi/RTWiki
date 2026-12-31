@@ -29,6 +29,8 @@ import {
 import {
   applyMoveToSummaryList,
   arrangeOptimisticMove,
+  cancelLoadOwner,
+  type LoadOwnerState,
   type MutationStatus,
   mergeInsertedPageSummaries,
   mergeSummariesPreservingNewer,
@@ -37,6 +39,7 @@ import {
   reconcileSelectedDocument,
   recordMainEditorMissingConflict,
   recordMainEditorVersionConflict,
+  resolveRelativeMoveTarget,
   updateSummaryListFromDocument
 } from './pages-controller-reconcile.js'
 
@@ -67,12 +70,12 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   }, [])
 
   const mountedRef = useRef(true)
-  const loadOwnerRef = useRef<{
-    seq: number
-    mutationEpoch: number
-    controller: AbortController | null
-    debounceTimer: ReturnType<typeof setTimeout> | null
-  }>({ seq: 0, mutationEpoch: 0, controller: null, debounceTimer: null })
+  const loadOwnerRef = useRef<LoadOwnerState>({
+    seq: 0,
+    mutationEpoch: 0,
+    controller: null,
+    debounceTimer: null
+  })
   const mutationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pagesRef = useRef<PageSummary[]>([])
   pagesRef.current = pages
@@ -91,31 +94,21 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     queryClient
   )
 
-  useEffect(() => {
-    const unsubscribe = onLifecycleReset(() => {
-      const owner = loadOwnerRef.current
-      if (owner.debounceTimer !== null) {
-        clearTimeout(owner.debounceTimer)
-        owner.debounceTimer = null
-      }
-      owner.seq += 1
-      owner.controller?.abort()
-      owner.controller = null
-    })
-    return unsubscribe
-  }, [])
+  useEffect(
+    () =>
+      onLifecycleReset(() => {
+        const owner = loadOwnerRef.current
+        owner.seq += 1
+        cancelLoadOwner(owner)
+      }),
+    []
+  )
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      const owner = loadOwnerRef.current
-      if (owner.debounceTimer !== null) {
-        clearTimeout(owner.debounceTimer)
-        owner.debounceTimer = null
-      }
-      owner.controller?.abort()
-      owner.controller = null
+      cancelLoadOwner(loadOwnerRef.current)
       if (mutationTimeoutRef.current !== null) {
         clearTimeout(mutationTimeoutRef.current)
         mutationTimeoutRef.current = null
@@ -126,12 +119,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   const beginLoad = useCallback(
     (query: string | undefined, opts?: { debounceMs?: number }): void => {
       const owner = loadOwnerRef.current
-      if (owner.debounceTimer !== null) {
-        clearTimeout(owner.debounceTimer)
-        owner.debounceTimer = null
-      }
-      owner.controller?.abort()
-      owner.controller = null
+      cancelLoadOwner(owner)
       const seq = ++owner.seq
       setLoading(true)
       setError(null)
@@ -214,20 +202,8 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   useEffect(() => {
     const trimmed = searchQuery.trim()
-    if (!trimmed) {
-      beginLoad(undefined)
-    } else {
-      beginLoad(trimmed, { debounceMs: SEARCH_DEBOUNCE_MS })
-    }
-    return () => {
-      const owner = loadOwnerRef.current
-      if (owner.debounceTimer !== null) {
-        clearTimeout(owner.debounceTimer)
-        owner.debounceTimer = null
-      }
-      owner.controller?.abort()
-      owner.controller = null
-    }
+    beginLoad(trimmed || undefined, trimmed ? { debounceMs: SEARCH_DEBOUNCE_MS } : undefined)
+    return () => cancelLoadOwner(loadOwnerRef.current)
   }, [searchQuery, beginLoad])
 
   // Hydrate selectedPage from the shared TanStack Query document cache without
@@ -244,19 +220,29 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     )
   }, [selectedPageId, selectedPageQuery.data])
 
-  useEffect(() => {
-    const err = selectedPageQuery.error
-    if (!selectedPageId || !err) return
-    if (err instanceof ApiError && err.status === 404) {
-      const current = selectedPageRef.current
-      if (current && current.id === selectedPageId && isSelectedPageDirtyRef.current?.()) {
-        recordMainEditorMissingConflict(selectedPageId, current.version, current.pageType)
+  const handleMissingSelected = useCallback(
+    (pageId: string, version: number, pageType: PageDocument['pageType']) => {
+      if (isSelectedPageDirtyRef.current?.()) {
+        recordMainEditorMissingConflict(pageId, version, pageType)
       } else {
         setSelectedPageId(null)
         setSelectedPage(null)
       }
+    },
+    []
+  )
+
+  useEffect(() => {
+    const err = selectedPageQuery.error
+    if (!selectedPageId || !err || !(err instanceof ApiError) || err.status !== 404) return
+    const current = selectedPageRef.current
+    if (current && current.id === selectedPageId) {
+      handleMissingSelected(selectedPageId, current.version, current.pageType)
+    } else {
+      setSelectedPageId(null)
+      setSelectedPage(null)
     }
-  }, [selectedPageId, selectedPageQuery.error])
+  }, [selectedPageId, selectedPageQuery.error, handleMissingSelected])
 
   useEffect(() => {
     if (!selectedPage) return
@@ -279,11 +265,8 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       }
       return
     }
-    // Never treat absence from filtered search results or an in-flight load as deletion.
     if (searchQuery.trim() !== '' || loading) return
-    const targetId = selectedPage.id
-    const targetVersion = selectedPage.version
-    const targetType = selectedPage.pageType
+    const { id: targetId, version: targetVersion, pageType: targetType } = selectedPage
     const startGen = getLifecycleGeneration()
     void queryClient
       .fetchQuery({ ...pageDocumentQueryOptions(targetId, queryClient), staleTime: 0 })
@@ -298,15 +281,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         if (!mountedRef.current || getLifecycleGeneration() !== startGen) return
         if (selectedPageRef.current?.id !== targetId) return
         if (err instanceof ApiError && err.status === 404) {
-          if (isSelectedPageDirtyRef.current?.()) {
-            recordMainEditorMissingConflict(targetId, targetVersion, targetType)
-          } else {
-            setSelectedPageId(null)
-            setSelectedPage(null)
-          }
+          handleMissingSelected(targetId, targetVersion, targetType)
         }
       })
-  }, [pages, selectedPage, searchQuery, loading, queryClient])
+  }, [pages, selectedPage, searchQuery, loading, queryClient, handleMissingSelected])
 
   const selectPage = useCallback(
     (id: string | null) => {
@@ -330,14 +308,21 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   }, [beginLoad])
 
   const scheduleReset = useCallback(() => {
-    if (mutationTimeoutRef.current) {
-      clearTimeout(mutationTimeoutRef.current)
-    }
+    if (mutationTimeoutRef.current) clearTimeout(mutationTimeoutRef.current)
     mutationTimeoutRef.current = setTimeout(() => {
       setMutationStatus('idle')
       setMutationError(null)
     }, 2000)
   }, [])
+
+  const reportMutationError = useCallback(
+    (err: unknown, fallback: string, reset = true): void => {
+      setMutationStatus('error')
+      setMutationError(err instanceof Error ? err.message : fallback)
+      if (reset) scheduleReset()
+    },
+    [scheduleReset]
+  )
 
   /**
    * Applies an authoritative move reconciliation to local state: the moved
@@ -377,45 +362,34 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
-        scheduleReset()
+        reportMutationError(err, UI_TEXT.errorMovingPage)
         return false
       }
     },
-    [applyMoveReconciliation, scheduleReset]
+    [applyMoveReconciliation, reportMutationError]
   )
 
   /** Reorders a page among its own siblings by a relative step. */
   const moveRelative = useCallback(
     async (id: string, delta: number): Promise<boolean> => {
-      const currentPages = pagesRef.current
-      const page = currentPages.find((p) => p.id === id)
-      if (!page) return false
-      const siblings = currentPages
-        .filter((p) => (p.parentId ?? null) === (page.parentId ?? null))
-        .sort((a, b) => a.position - b.position)
-      const index = siblings.findIndex((p) => p.id === id)
-      const target = Math.min(Math.max(index + delta, 0), siblings.length - 1)
-      if (target === index) return false
+      const move = resolveRelativeMoveTarget(pagesRef.current, id, delta)
+      if (!move) return false
       const startGen = getLifecycleGeneration()
       try {
         const result = await api.movePage(id, {
-          newParentId: page.parentId,
-          newPosition: target
+          newParentId: move.parentId,
+          newPosition: move.target
         })
         if (getLifecycleGeneration() !== startGen) return false
         applyMoveReconciliation(result, startGen)
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
-        scheduleReset()
+        reportMutationError(err, UI_TEXT.errorMovingPage)
         return false
       }
     },
-    [applyMoveReconciliation, scheduleReset]
+    [applyMoveReconciliation, reportMutationError]
   )
 
   const moveToPosition = useCallback(
@@ -434,13 +408,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
         if (rollback) setPages(rollback)
-        setMutationStatus('error')
-        setMutationError(err instanceof Error ? err.message : UI_TEXT.errorMovingPage)
-        scheduleReset()
+        reportMutationError(err, UI_TEXT.errorMovingPage)
         return false
       }
     },
-    [applyMoveReconciliation, scheduleReset]
+    [applyMoveReconciliation, reportMutationError]
   )
 
   const movePagesBatch = useCallback(
@@ -457,15 +429,12 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        const message = err instanceof Error ? err.message : UI_TEXT.errorMovingPages
-        setMutationStatus('error')
-        setMutationError(message)
-        scheduleReset()
+        reportMutationError(err, UI_TEXT.errorMovingPages)
         refreshPages()
         return false
       }
     },
-    [refreshPages, scheduleReset]
+    [refreshPages, reportMutationError, scheduleReset]
   )
 
   /** Creates an untitled child under an existing parent and opens it. */
@@ -497,12 +466,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         setSelectedPage(page)
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return
-        const message = err instanceof Error ? err.message : 'Failed to create page'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to create page', false)
       }
     },
-    [flushGate, queryClient]
+    [flushGate, queryClient, reportMutationError]
   )
 
   const createSiblingAfter = useCallback(
@@ -536,12 +503,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         setSelectedPage(reconciliation.page)
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return
-        const message = err instanceof Error ? err.message : 'Failed to create page'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to create page', false)
       }
     },
-    [applyMoveReconciliation, flushGate, queryClient]
+    [applyMoveReconciliation, flushGate, queryClient, reportMutationError]
   )
 
   const createPage = useCallback(
@@ -669,16 +634,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return updated
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
-        const message = err instanceof Error ? err.message : 'Failed to update page identity'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to update page identity', false)
         if (expectedVersion !== undefined && err instanceof api.PageVersionConflictError) {
           throw err
         }
         return null
       }
     },
-    [applyServerPage, scheduleReset]
+    [applyServerPage, reportMutationError, scheduleReset]
   )
 
   const savePageFlags = useCallback(
@@ -702,17 +665,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        const message = err instanceof Error ? err.message : 'Failed to update page flags'
-        setMutationStatus('error')
-        setMutationError(message)
-        scheduleReset()
+        reportMutationError(err, 'Failed to update page flags')
         if (expectedVersion !== undefined && err instanceof api.PageVersionConflictError) {
           refreshPages()
         }
         return false
       }
     },
-    [applyServerPage, refreshPages, scheduleReset]
+    [applyServerPage, refreshPages, reportMutationError, scheduleReset]
   )
 
   const renamePage = useCallback(
@@ -737,16 +697,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return updated
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
-        const message = err instanceof Error ? err.message : 'Failed to rename page'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to rename page', false)
         if (expectedVersion !== undefined && err instanceof api.PageVersionConflictError) {
           throw err
         }
         return null
       }
     },
-    [applyServerPage, scheduleReset]
+    [applyServerPage, reportMutationError, scheduleReset]
   )
 
   const duplicatePage = useCallback(
@@ -784,13 +742,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return page
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
-        const message = err instanceof Error ? err.message : 'Failed to duplicate page'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to duplicate page', false)
         return null
       }
     },
-    [refreshPages, scheduleReset, flushGate, queryClient]
+    [refreshPages, reportMutationError, scheduleReset, flushGate, queryClient]
   )
 
   const deletePage = useCallback(
@@ -812,13 +768,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        const message = err instanceof Error ? err.message : 'Failed to delete page'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to delete page', false)
         return false
       }
     },
-    [refreshPages, scheduleReset, queryClient]
+    [refreshPages, reportMutationError, scheduleReset, queryClient]
   )
 
   const deletePages = useCallback(
@@ -842,14 +796,12 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return trashedIds
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
-        const message = err instanceof Error ? err.message : 'Failed to delete pages'
-        setMutationStatus('error')
-        setMutationError(message)
+        reportMutationError(err, 'Failed to delete pages', false)
         refreshPages()
         return null
       }
     },
-    [refreshPages, scheduleReset, queryClient]
+    [refreshPages, reportMutationError, scheduleReset, queryClient]
   )
 
   const selectedPageLoading =

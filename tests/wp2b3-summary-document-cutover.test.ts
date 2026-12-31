@@ -25,6 +25,7 @@ import {
 import * as api from '../src/web/services/pages-api.js'
 import { __resetConflictsForTests, getConflictRecord } from '../src/web/services/pages-conflict.js'
 import {
+  __resetKnownSummaryVersionsForTests,
   appQueryClient,
   pageDocumentQueryOptions,
   pageQueryKeys,
@@ -85,6 +86,7 @@ function deferred<T>(): Deferred<T> {
 
 beforeEach(() => {
   __resetLifecycleFenceForTests()
+  __resetKnownSummaryVersionsForTests(appQueryClient)
   api.__resetPageVersionsForTests()
   __resetConflictsForTests()
   appQueryClient.clear()
@@ -655,5 +657,41 @@ describe('WP-2-B4 audit regressions', () => {
     const sorted = sortPagesByRecentlyUpdated(input)
     expect(sorted.map((p) => p.id)).toEqual([id2, id3, id1])
     expect(input.map((p) => p.id)).toEqual([id1, id2, id3])
+  })
+
+  it('refetches when a pending initial document fetch resolves older than a newer tree summary', async () => {
+    const pageId = '44000000-0000-4000-8000-000000000001'
+    const docV1 = makeDoc(pageId, { version: 1, content: 'Stale v1 body' })
+    const docV2 = makeDoc(pageId, { version: 2, content: 'Fresh v2 body' })
+    const firstFetch = deferred<Response>()
+    let fetchCalls = 0
+
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input) === `/api/pages/${pageId}`) {
+        fetchCalls += 1
+        if (fetchCalls === 1) return firstFetch.promise
+        return Promise.resolve(jsonResponse({ page: docV2 }))
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as typeof fetch
+
+    // Start initial document fetch before any data is cached.
+    const pendingDoc = appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId, appQueryClient))
+
+    // While the initial fetch is still pending, a newer tree snapshot arrives with version 2.
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV2)], {
+      isUnfiltered: true
+    })
+
+    // Now the older v1 response arrives late; queryFn must detect v1 < known v2 and refetch v2.
+    firstFetch.resolve(jsonResponse({ page: docV1 }))
+    const settled = await pendingDoc
+
+    expect(fetchCalls).toBe(2)
+    expect(settled.version).toBe(2)
+    expect(settled.content).toBe('Fresh v2 body')
+    expect(appQueryClient.getQueryData<PageDocument>(pageQueryKeys.document(pageId))?.version).toBe(
+      2
+    )
   })
 })

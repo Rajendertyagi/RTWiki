@@ -64,7 +64,10 @@ async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
     by_name["getApiPagesByIdAttachments"]["path"],
     json!("/api/pages/{id}/attachments")
   );
-  assert_eq!(by_name["getApiPagesByIdAttachments"]["method"], json!("GET"));
+  assert_eq!(
+    by_name["getApiPagesByIdAttachments"]["method"],
+    json!("GET")
+  );
 
   // Field-level contract checks for diagram and page-attachment AI tools.
   for name in [
@@ -75,7 +78,10 @@ async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
   ] {
     let tool = &by_name[name];
     let description = tool["description"].as_str().expect("description");
-    assert!(!description.trim().is_empty(), "{name} description must be non-empty");
+    assert!(
+      !description.trim().is_empty(),
+      "{name} description must be non-empty"
+    );
     let params = tool["parameters"].as_array().expect("parameters array");
     assert!(
       params.iter().any(|p| {
@@ -88,7 +94,9 @@ async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
     "getApiPagesByIdDiagramsByIndex",
     "patchApiPagesByIdDiagramsByIndex",
   ] {
-    let params = by_name[name]["parameters"].as_array().expect("parameters array");
+    let params = by_name[name]["parameters"]
+      .as_array()
+      .expect("parameters array");
     assert!(
       params.iter().any(|p| {
         p["name"] == json!("index") && p["in"] == json!("path") && p["required"] == json!(true)
@@ -100,7 +108,8 @@ async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
   assert!(by_name["getApiPagesByIdDiagramsByIndex"]["requestBody"].is_null());
   assert!(by_name["getApiPagesByIdAttachments"]["requestBody"].is_null());
   assert!(
-    by_name["patchApiPagesByIdDiagramsByIndex"]["requestBody"]["content"]["application/json"]["schema"]
+    by_name["patchApiPagesByIdDiagramsByIndex"]["requestBody"]["content"]["application/json"]
+      ["schema"]
       .is_object(),
     "patchApiPagesByIdDiagramsByIndex must declare JSON requestBody schema"
   );

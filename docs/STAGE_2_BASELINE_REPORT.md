@@ -248,7 +248,47 @@ Measured on commit `82b8472` (`cargo test --release --locked --manifest-path src
 
 *(Raw WP-2-B4 release timings — 1k: backlinks-200 min `1.898` / p50 `1.975` / p95 `2.266` / max `2.425` ms; backlinks-980 min `4.700` / p50 `5.136` / p95 `5.793` / max `6.290` ms, `sum=2900`; list_pages min `63.456` / p50 `69.927` / p95 `77.512` / max `77.512` ms; get_page min `0.008` / p50 `0.008` / p95 `0.011` / max `0.019` ms. 5k: backlinks-200 min `14.239` / p50 `14.904` / p95 `16.147` / max `16.517` ms; backlinks-4880 min `71.339` / p50 `74.145` / p95 `76.995` / max `80.561` ms, `sum=14400`; list_pages min `1581.010` / p50 `1601.101` / p95 `1628.433` / max `1628.433` ms; get_page min `0.004` / p50 `0.004` / p95 `0.005` / max `0.015` ms.)*
 
-### 7.2 Live Browser & Desktop Startup / RAM Status
+### 7.2 Live Browser Initial Load, Wire Payload, First-Tree Render & Document-Open Comparison (`scripts/measure-stage2-baseline.ts`)
 
-- **WP-2-B0 reference (from §1 / §6.4):** Cold startup median `3,250 ms` (Shell `9.28 MiB`, WebView2 `137.46 MiB`, Combined `146.92 MiB`); Warm startup median `3,014 ms` (Shell `9.63 MiB`, WebView2 `138.45 MiB`, Combined `148.08 MiB`); Browser 1k first-tree P50 `1,019.08 ms` / `20` reqs / `2,326,658` B; Browser 5k first-tree P50 `7,820.74 ms` / `98` reqs / `11,591,025` B.
-- **WP-2-B4 live browser & desktop smoke pairs:** Pending fresh release `src-tauri/target/release/rtwiki.exe` rebuild after these audit fixes; execute `bun scripts/measure-stage2-baseline.ts` and the 5-pair cold/warm desktop smoke script once rebuilt to fill in the remaining browser render/doc-open and startup/RAM cells.
+Measured in headless Chromium (`1440x900`) against fresh release `src-tauri/target/release/rtwiki.exe` (`32,344,576` bytes) + `build/web` on the exact same 1k and 5k corpora used in §6.4:
+
+| Tier | Metric | WP-2-B0 | WP-2-B4 | Delta |
+|---|---|---:|---:|---:|
+| 1k (`980` living) | Initial page requests | 20 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-95.0%** (`0` list calls) |
+| 1k (`980` living) | Total initial wire bytes | 2,326,658 B (`2.22 MiB`) | **418,677 B (`0.40 MiB`)** | **-82.0%** |
+| 1k (`980` living) | First-tree render P50 / P95 (n=5) | 1,019.08 / 1,274.86 ms | **821.51 / 1,172.47 ms** | **-19.4% P50** |
+| 1k (`980` living) | Document-open P50 / P95 (n=20) | 100.39 / 119.17 ms | **296.24 / 317.62 ms** (`min 83.93 / max 319.88`) | +195.85 ms P50* |
+| 5k (`4,880` living) | Initial page requests | 98 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-99.0%** (`0` list calls) |
+| 5k (`4,880` living) | Total initial wire bytes | 11,591,025 B (`11.05 MiB`) | **2,089,913 B (`1.99 MiB`)** | **-82.0%** |
+| 5k (`4,880` living) | First-tree render P50 / P95 (n=5) | 7,820.74 / 8,539.85 ms | **2,818.78 / 3,187.60 ms** | **2.77x faster (-64.0% P50)** |
+| 5k (`4,880` living) | Document-open P50 / P95 (n=20) | 91.26 / 105.67 ms | **1,340.57 / 1,551.26 ms** (`min 87.33 / max 1,567.97`) | +1,249.31 ms P50* |
+
+*\*Document-open latency now includes on-demand `GET /api/pages/:id` hydration plus React re-render of the non-virtualized sidebar/dashboard tree on selection; tree virtualization is scheduled in Stage 3.*
+
+#### Raw WP-2-B4 Browser Observations
+
+- **1k first-tree render (`ms`, 5 fresh contexts):** `1172.47`, `821.51`, `809.87`, `1127.61`, `809.20` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `418,677` wire bytes).
+- **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `313.69`, `316.51`, `283.04`, `296.24`, `310.46`, `303.05`, `289.33`, `259.39`, `287.91`, `287.50`, `298.35`, `278.93`, `282.42`, `279.03`, `319.88`, `314.91`, `294.42`, `317.62`, `296.89`, `83.93`.
+- **5k first-tree render (`ms`, 5 fresh contexts):** `2625.40`, `2829.60`, `3187.60`, `2818.78`, `2555.83` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `2,089,913` wire bytes).
+- **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `1409.06`, `1254.71`, `1551.26`, `1266.22`, `1310.47`, `1235.09`, `1349.41`, `1234.17`, `1413.24`, `1340.57`, `1335.21`, `1342.20`, `1394.41`, `1249.37`, `1400.81`, `1297.75`, `1567.97`, `1529.24`, `1274.48`, `87.33`.
+
+### 7.3 Packaged Windows Desktop Startup & RAM Comparison (5 Cold/Warm Pairs)
+
+Executed via `scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1` against an isolated temp directory outside the repository (`5/5` runs `DESKTOP SMOKE TEST PASSED`, release `rtwiki.exe` `32,344,576` bytes):
+
+| Metric | WP-2-B0 Cold Median (§3) | WP-2-B4 Cold Median (Range) | WP-2-B0 Warm Median (§3) | WP-2-B4 Warm Median (Range) |
+|---|---|---|---|---|
+| `time_to_health_ms` | 3,439 ms (`3,364–3,476`) | **3,323 ms** (`3,313–3,465 ms`) | 3,021 ms (`3,020–3,117`) | **3,026 ms** (`3,012–3,036 ms`) |
+| Shell Private WS (`MiB`) | 9.30 MiB (`9.20–10.51`) | **9.43 MiB** (`9.39–10.20 MiB`) | 9.49 MiB (`8.54–9.67`) | **9.41 MiB** (`9.38–9.48 MiB`) |
+| WebView2 Private WS (`MiB`) | 137.75 MiB (`137.38–138.88`) | **138.45 MiB** (`137.91–139.18 MiB`) | 137.83 MiB (`2.83*–142.80`) | **139.41 MiB** (`138.29–143.77 MiB`) |
+| Combined Private WS (`MiB`) | 147.05 MiB (`146.58–149.39`) | **147.88 MiB** (`147.34–149.38 MiB`) | 147.40 MiB (`11.38*–152.47`) | **148.82 MiB** (`147.77–153.18 MiB`) |
+
+#### Raw WP-2-B4 Desktop Smoke Observations
+
+| Pair | Cold Health (ms) | Cold Shell (MiB) | Cold WebView2 (MiB, procs) | Cold Combined (MiB) | Warm Health (ms) | Warm Shell (MiB) | Warm WebView2 (MiB, procs) | Warm Combined (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3,365 | 10.20 | 139.18 (6) | 149.38 | 3,013 | 9.41 | 143.77 (6) | 153.18 |
+| 2 | 3,313 | 9.49 | 138.21 (6) | 147.70 | 3,012 | 9.48 | 138.29 (6) | 147.77 |
+| 3 | 3,465 | 9.42 | 138.45 (6) | 147.88 | 3,036 | 9.41 | 139.41 (6) | 148.82 |
+| 4 | 3,323 | 9.39 | 138.90 (6) | 148.29 | 3,034 | 9.48 | 138.63 (6) | 148.12 |
+| 5 | 3,321 | 9.43 | 137.91 (6) | 147.34 | 3,026 | 9.38 | 141.13 (6) | 150.51 |
