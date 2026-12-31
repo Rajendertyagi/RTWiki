@@ -25,6 +25,7 @@ import { ApiError } from '../../services/http.js'
 import { getConflictRecord, recordConflict } from '../../services/pages-conflict.js'
 import {
   appQueryClient,
+  isPageDocumentCurrent,
   pageDocumentQueryOptions,
   pageQueryKeys
 } from '../../services/query-client.js'
@@ -139,7 +140,12 @@ export function QuickEditDialog({
   const opGenRef = useRef(0)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
 
-  const livePage = pageQuery.data?.id === currentId ? pageQuery.data : null
+  const livePage =
+    pageQuery.data?.id === currentId &&
+    !pageQuery.isError &&
+    isPageDocumentCurrent(queryClient, pageQuery.data)
+      ? pageQuery.data
+      : null
 
   if (adoptedSnapshot !== null && adoptedSnapshot.id === currentId) {
     const prev = lastSnapshotRef.current

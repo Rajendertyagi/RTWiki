@@ -1150,5 +1150,170 @@ describe('WP-2-B4 audit regressions', () => {
         container.remove()
       }
     })
+
+    it('rejects stale setPageDocumentCache against knownSummaryVersions and never hydrates stale cached docs into main editor or QuickEditDialog on retry exhaustion', async () => {
+      const React = await import('react')
+      domReact = React
+      const { act } = React as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      const { createRoot } = await import('react-dom/client')
+      const { MantineProvider } = await import('@mantine/core')
+      const { QuickEditDialog } = await import('../src/web/features/workspace/quick-edit-dialog.js')
+
+      const idS = '56000000-0000-4000-8000-000000000001'
+      const idEmpty = '56000000-0000-4000-8000-000000000002'
+      const docSV1 = makeDoc(idS, {
+        version: 1,
+        title: 'Stale Page',
+        content: JSON.stringify({ markdown: 'STALE_V1_BODY' })
+      })
+      const docSV2 = makeDoc(idS, {
+        version: 2,
+        title: 'Stale Page',
+        content: JSON.stringify({ markdown: 'FRESH_V2_BODY' })
+      })
+      const docEmptyV1 = makeDoc(idEmpty, { version: 1, title: 'Empty Cache Page' })
+      const docEmptyV2 = makeDoc(idEmpty, { version: 2, title: 'Empty Cache Page' })
+
+      // 1. Empty cache + knownSummaryVersions at v2 -> setPageDocumentCache(v1) must be rejected.
+      reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docEmptyV2)], {
+        isUnfiltered: false
+      })
+      expect(setPageDocumentCache(appQueryClient, docEmptyV1)).toBe(false)
+      expect(appQueryClient.getQueryData(pageQueryKeys.document(idEmpty))).toBeUndefined()
+      expect(setPageDocumentCache(appQueryClient, docEmptyV2)).toBe(true)
+
+      // 2. Previously populated cache at v1, tree advances to v2, GET /api/pages/:id keeps returning stale v1.
+      setPageDocumentCache(appQueryClient, docSV1)
+      let getCalls = 0
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/pages/tree') {
+          return Promise.resolve(
+            jsonResponse({
+              pages: [pageDocumentToSummary(docSV2)],
+              total: 1
+            })
+          )
+        }
+        if (url === `/api/pages/${idS}`) {
+          getCalls += 1
+          return Promise.resolve(jsonResponse({ page: docSV1 }))
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }) as typeof fetch
+
+      const latestCtrlRef: { current: PagesController | null } = { current: null }
+      const observedPairs: Array<{ selectedId: string | null; pageId: string | null }> = []
+      const container = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(container)
+      const root = createRoot(container)
+      try {
+        await act(async () => {
+          root.render(
+            React.createElement(
+              MantineProvider,
+              null,
+              React.createElement(
+                QueryClientProvider,
+                { client: appQueryClient },
+                React.createElement(AppGateHarness, {
+                  isDirtyRef: { current: false },
+                  onController: (ctrl) => {
+                    latestCtrlRef.current = ctrl
+                  },
+                  onObservePair: (selectedId, pageId) => {
+                    observedPairs.push({ selectedId, pageId })
+                  },
+                  onDashboardMount: () => {}
+                })
+              )
+            )
+          )
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 30))
+        })
+
+        // Select previously cached stale page -> must NEVER hydrate v1 into selectedPage.
+        await act(async () => {
+          latestCtrlRef.current?.selectPage(idS)
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 60))
+        })
+
+        expect(getCalls).toBe(1 + MAX_STALE_DOCUMENT_RETRIES)
+        expect(latestCtrlRef.current?.selectedPage).toBeNull()
+        expect(latestCtrlRef.current?.selectedPageError).toContain('stale version 1')
+        for (const pair of observedPairs) {
+          if (pair.selectedId === idS) {
+            expect(pair.pageId).toBeNull()
+          }
+        }
+
+        // 3. QuickEditDialog opening the same stale-cached page must NOT mount stale v1 PageWorkspace;
+        // it must surface quick-edit-load-error instead.
+        const prevRaf = globalThis.requestAnimationFrame
+        const prevCancelRaf = globalThis.cancelAnimationFrame
+        globalThis.requestAnimationFrame =
+          prevRaf ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as never)
+        globalThis.cancelAnimationFrame =
+          prevCancelRaf ?? ((id: number) => clearTimeout(id as never))
+        const qeContainer = dom.window.document.createElement('div')
+        dom.window.document.body.appendChild(qeContainer)
+        const qeRoot = createRoot(qeContainer)
+        try {
+          await act(async () => {
+            qeRoot.render(
+              React.createElement(
+                MantineProvider,
+                null,
+                React.createElement(
+                  QueryClientProvider,
+                  { client: appQueryClient },
+                  React.createElement(QuickEditDialog, {
+                    initialStack: [idS],
+                    pages: [pageDocumentToSummary(docSV2)],
+                    linkablePages: [pageDocumentToSummary(docSV2)],
+                    onClose: () => {},
+                    onSaveContent: async () => docSV2,
+                    onPageReplaced: () => {},
+                    onRenamePage: async () => docSV2,
+                    onSaveIdentity: async () => docSV2,
+                    onDeleteRequest: () => {},
+                    onDuplicate: () => {},
+                    refreshPages: () => {},
+                    mainPageId: null,
+                    onOpenInTab: async () => true
+                  })
+                )
+              )
+            )
+          })
+          await act(async () => {
+            await new Promise<void>((r) => setTimeout(r, 60))
+          })
+
+          expect(
+            dom.window.document.querySelector('[data-testid="quick-edit-load-error"]')
+          ).not.toBeNull()
+          expect(dom.window.document.body.textContent ?? '').not.toContain('STALE_V1_BODY')
+        } finally {
+          await act(async () => {
+            qeRoot.unmount()
+          })
+          qeContainer.remove()
+          globalThis.requestAnimationFrame = prevRaf
+          globalThis.cancelAnimationFrame = prevCancelRaf
+        }
+      } finally {
+        await act(async () => {
+          root.unmount()
+        })
+        container.remove()
+      }
+    })
   })
 })

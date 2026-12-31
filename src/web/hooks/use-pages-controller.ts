@@ -190,13 +190,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       onRestoreFenceReleased(() => {
         if (!mountedRef.current) return
         beginLoad(searchQueryRef.current.trim() || undefined)
-        const activeId = selectedPageIdRef.current
-        if (activeId) {
-          void queryClient.invalidateQueries({
-            queryKey: pageQueryKeys.document(activeId),
-            exact: true
-          })
-        }
+        void queryClient.invalidateQueries({
+          queryKey: pageQueryKeys.documents(),
+          refetchType: 'active'
+        })
       }),
     [beginLoad, queryClient]
   )
@@ -207,19 +204,26 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     return () => cancelLoadOwner(loadOwnerRef.current)
   }, [searchQuery, beginLoad])
 
+  const queryDoc =
+    selectedPageId !== null &&
+    selectedPageQuery.data?.id === selectedPageId &&
+    !selectedPageQuery.isError &&
+    isPageDocumentCurrent(queryClient, selectedPageQuery.data)
+      ? selectedPageQuery.data
+      : null
+
   // Hydrate selectedPage from the shared TanStack Query document cache without
   // ever overwriting unsaved edits in the main editor.
   useEffect(() => {
-    const data = selectedPageQuery.data
-    if (!selectedPageId || !data || data.id !== selectedPageId) return
+    if (!queryDoc) return
     setSelectedPage((prev) =>
-      reconcileSelectedDocument(prev, data, {
+      reconcileSelectedDocument(prev, queryDoc, {
         allowHydrateFromNull: true,
         isDirty: Boolean(isSelectedPageDirtyRef.current?.()),
         recordVersionConflict: true
       })
     )
-  }, [selectedPageId, selectedPageQuery.data])
+  }, [queryDoc])
 
   const handleMissingSelected = useCallback(
     (pageId: string, version: number, pageType: PageDocument['pageType']) => {
@@ -806,13 +810,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [refreshPages, reportMutationError, scheduleReset, queryClient]
   )
 
-  const queryDoc =
-    selectedPageId !== null &&
-    selectedPageQuery.data?.id === selectedPageId &&
-    !selectedPageQuery.isError &&
-    isPageDocumentCurrent(queryClient, selectedPageQuery.data)
-      ? selectedPageQuery.data
-      : null
   const effectiveSelectedPage =
     selectedPageId === null
       ? null

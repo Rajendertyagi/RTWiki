@@ -193,6 +193,9 @@ export function setPageDocumentCache(
   if (expectedLifecycleGen !== undefined && getLifecycleGeneration() !== expectedLifecycleGen) {
     return false
   }
+  if (!isPageDocumentCurrent(client, doc)) {
+    return false
+  }
   const key = pageQueryKeys.document(doc.id)
   const existing = client.getQueryData<PageDocument>(key)
   if (existing && doc.version < existing.version) {
