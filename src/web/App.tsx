@@ -1137,7 +1137,7 @@ export function App(): JSX.Element {
         utilityRail={
           <UtilityRail
             activeHome={
-              controller.selectedPage === null && !settingsOpen && !calendarOpen && !trashOpen
+              controller.selectedPageId === null && !settingsOpen && !calendarOpen && !trashOpen
             }
             onHome={handleHome}
             onSearchFocus={handleSearchFocus}
@@ -1337,23 +1337,25 @@ export function App(): JSX.Element {
                 return created ? { id: created.id } : null
               }}
             />
-          ) : controller.selectedPageLoading ? (
-            <Stack align="center" justify="center" flex={1} py="xl" data-testid="page-loading">
-              <Loader size="sm" />
-              <Text size="sm" c="dimmed">
-                {UI_TEXT.loadingPages}
-              </Text>
-            </Stack>
-          ) : controller.selectedPageError ? (
-            <Alert
-              icon={<IconAlertCircle size={16} />}
-              color="red"
-              variant="light"
-              title={UI_TEXT.errorTitle}
-              data-testid="page-load-error"
-            >
-              {controller.selectedPageError}
-            </Alert>
+          ) : controller.selectedPageId !== null ? (
+            controller.selectedPageError ? (
+              <Alert
+                icon={<IconAlertCircle size={16} />}
+                color="red"
+                variant="light"
+                title={UI_TEXT.errorTitle}
+                data-testid="page-load-error"
+              >
+                {controller.selectedPageError}
+              </Alert>
+            ) : (
+              <Stack align="center" justify="center" flex={1} py="xl" data-testid="page-loading">
+                <Loader size="sm" />
+                <Text size="sm" c="dimmed">
+                  {UI_TEXT.loadingPages}
+                </Text>
+              </Stack>
+            )
           ) : (
             <Dashboard
               pages={controller.pages}

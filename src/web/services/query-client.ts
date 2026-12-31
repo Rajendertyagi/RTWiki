@@ -72,6 +72,70 @@ function recordKnownSummaryVersion(client: QueryClient, id: string, version: num
   }
 }
 
+/**
+ * Maximum TanStack Query retries when `GET /api/pages/:id` resolves with a
+ * document version older than the latest known summary snapshot.
+ */
+export const MAX_STALE_DOCUMENT_RETRIES = 3
+
+/**
+ * Thrown by `pageDocumentQueryOptions.queryFn` when a fetched document is
+ * older than the latest known server summary version so TanStack Query's
+ * native bounded retry mechanism re-fetches instead of caching stale content.
+ */
+export class StaleDocumentVersionError extends Error {
+  readonly pageId: string
+  readonly receivedVersion: number
+  readonly knownVersion: number
+  readonly lifecycleGeneration: number
+
+  constructor(
+    pageId: string,
+    receivedVersion: number,
+    knownVersion: number,
+    lifecycleGeneration: number
+  ) {
+    super(
+      `Page ${pageId} returned stale version ${receivedVersion} behind known version ${knownVersion}`
+    )
+    this.name = 'StaleDocumentVersionError'
+    this.pageId = pageId
+    this.receivedVersion = receivedVersion
+    this.knownVersion = knownVersion
+    this.lifecycleGeneration = lifecycleGeneration
+  }
+}
+
+/**
+ * Preserves the initial lifecycle generation across all TanStack Query retry
+ * attempts of a single query execution (TanStack Query v5 reuses the same
+ * `AbortSignal` across retries of one execution and creates a fresh signal for
+ * subsequent refetches).
+ */
+const fetchLifecycleGenBySignal = new WeakMap<AbortSignal, number>()
+
+function resolveFetchLifecycleGeneration(signal: AbortSignal): number {
+  let startGen = fetchLifecycleGenBySignal.get(signal)
+  if (startGen === undefined) {
+    startGen = getLifecycleGeneration()
+    fetchLifecycleGenBySignal.set(signal, startGen)
+  }
+  return startGen
+}
+
+/**
+ * Returns true when `doc` satisfies the latest known summary version tracked
+ * for `client` (or no summary version has been recorded yet).
+ */
+export function isPageDocumentCurrent(
+  client: QueryClient,
+  doc: PageDocument | undefined
+): doc is PageDocument {
+  if (!doc) return false
+  const knownVersion = knownSummaryVersionsByClient.get(client)?.get(doc.id)
+  return knownVersion === undefined || doc.version >= knownVersion
+}
+
 /** @internal Test helper to clear tracked summary versions between cases. */
 export function __resetKnownSummaryVersionsForTests(client: QueryClient = appQueryClient): void {
   knownSummaryVersionsByClient.get(client)?.clear()
@@ -79,29 +143,35 @@ export function __resetKnownSummaryVersionsForTests(client: QueryClient = appQue
 
 /**
  * Shared `queryOptions` for loading a single full `PageDocument` by ID.
- * Guards against stale background responses overwriting a newer cached
- * document version or settling behind a newer tree summary snapshot.
+ * Uses TanStack Query's native bounded retry + AbortSignal cancellation so
+ * stale responses behind a newer tree summary snapshot are never accepted or
+ * cached, and lifecycle generation is preserved across all retry attempts.
  */
 export function pageDocumentQueryOptions(id: string, client: QueryClient = appQueryClient) {
   return queryOptions<PageDocument>({
     queryKey: pageQueryKeys.document(id),
+    retry: (failureCount, error) =>
+      error instanceof StaleDocumentVersionError &&
+      error.lifecycleGeneration === getLifecycleGeneration() &&
+      failureCount < MAX_STALE_DOCUMENT_RETRIES,
+    retryDelay: 0,
     queryFn: async ({ signal }) => {
-      const startGen = getLifecycleGeneration()
-      let fetched = await api.getPage(id, signal)
+      const startGen = resolveFetchLifecycleGeneration(signal)
+      if (getLifecycleGeneration() !== startGen) {
+        assertRestoreFenceOpen(startGen)
+      }
+      const fetched = await api.getPage(id, signal)
       if (getLifecycleGeneration() !== startGen) {
         assertRestoreFenceOpen(startGen)
       }
       const knownVersion = knownSummaryVersionsByClient.get(client)?.get(id)
-      if (knownVersion !== undefined && fetched.version < knownVersion) {
-        const latest = await api.getPage(id, signal)
-        if (getLifecycleGeneration() !== startGen) {
-          assertRestoreFenceOpen(startGen)
-        }
-        if (latest.version >= fetched.version) {
-          fetched = latest
-        }
-      }
       const existing = client.getQueryData<PageDocument>(pageQueryKeys.document(id))
+      if (knownVersion !== undefined && fetched.version < knownVersion) {
+        if (existing && existing.version >= knownVersion) {
+          return existing
+        }
+        throw new StaleDocumentVersionError(id, fetched.version, knownVersion, startGen)
+      }
       if (existing && existing.version > fetched.version) {
         return existing
       }

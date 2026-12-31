@@ -27,11 +27,15 @@ import { __resetConflictsForTests, getConflictRecord } from '../src/web/services
 import {
   __resetKnownSummaryVersionsForTests,
   appQueryClient,
+  isPageDocumentCurrent,
+  MAX_STALE_DOCUMENT_RETRIES,
   pageDocumentQueryOptions,
   pageQueryKeys,
   reconcileDocumentCacheWithSummaries,
+  StaleDocumentVersionError,
   setPageDocumentCache
 } from '../src/web/services/query-client.js'
+import { exportMarkdownPageById } from '../src/web/util/file-download.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 const realFetch = globalThis.fetch
@@ -421,6 +425,69 @@ function SnippetHarness({
   return React.createElement('div', null, content ?? '')
 }
 
+function StaleConsumerHarness({
+  summary,
+  pageId,
+  useMdIncludes,
+  renderMd,
+  onReport
+}: {
+  summary: PageSummary
+  pageId: string
+  useMdIncludes: typeof import('../src/web/features/markdown/use-markdown-include-documents.js').useMarkdownIncludeDocuments
+  renderMd: typeof import('../src/web/features/markdown/markdown-render.js').renderMarkdownWithBuiltOptions
+  onReport: (snippet: string | undefined, html: string) => void
+}): JSX.Element | null {
+  const React = domReact
+  if (!React) throw new Error('React not loaded')
+  const snippets = useSnippetDocuments([summary], 'markdown')
+  const snippetContent = snippets.find((p) => p.id === pageId)?.content
+  const mdIncludes = useMdIncludes([summary], 'host-page')
+  mdIncludes.resetRenderTracking()
+  const renderedHtml = renderMd(`:::include\n[[${pageId}]]\n:::`, mdIncludes.markdownOptions)
+  onReport(snippetContent, renderedHtml)
+  React.useEffect(() => {
+    mdIncludes.syncReferencedIncludes()
+  })
+  return null
+}
+
+function MockDashboard({ onMount }: { onMount: () => void }): JSX.Element {
+  const React = domReact
+  if (!React) throw new Error('React not loaded')
+  React.useEffect(() => {
+    onMount()
+  }, [onMount])
+  return React.createElement('div', { 'data-testid': 'mock-dashboard' })
+}
+
+function AppGateHarness({
+  isDirtyRef,
+  onController,
+  onObservePair,
+  onDashboardMount
+}: {
+  isDirtyRef: { current: boolean }
+  onController: (ctrl: PagesController) => void
+  onObservePair: (selectedId: string | null, pageId: string | null) => void
+  onDashboardMount: () => void
+}): JSX.Element {
+  const React = domReact
+  if (!React) throw new Error('React not loaded')
+  const ctrl = usePagesController({ isSelectedPageDirty: () => isDirtyRef.current })
+  onController(ctrl)
+  onObservePair(ctrl.selectedPageId, ctrl.selectedPage?.id ?? null)
+  if (ctrl.selectedPage) {
+    return React.createElement('div', { 'data-testid': 'mock-workspace' }, ctrl.selectedPage.id)
+  }
+  if (ctrl.selectedPageId !== null) {
+    return React.createElement('div', {
+      'data-testid': ctrl.selectedPageError ? 'mock-error' : 'mock-loading'
+    })
+  }
+  return React.createElement(MockDashboard, { onMount: onDashboardMount })
+}
+
 describe('WP-2-B3: Sidebar mutation dirty protection & useSnippetDocuments (DOM)', () => {
   const globals = globalThis as unknown as Record<string, unknown>
   let dom: ReturnType<typeof sharedDom>
@@ -693,5 +760,395 @@ describe('WP-2-B4 audit regressions', () => {
     expect(appQueryClient.getQueryData<PageDocument>(pageQueryKeys.document(pageId))?.version).toBe(
       2
     )
+  })
+
+  it('retries past a still-stale second fetch and converges across successive version advances (v1 -> v2 -> v3)', async () => {
+    const pageId = '44000000-0000-4000-8000-000000000002'
+    const docV1 = makeDoc(pageId, { version: 1, content: 'Stale v1' })
+    const docV2 = makeDoc(pageId, { version: 2, content: 'Intermediate v2' })
+    const docV3 = makeDoc(pageId, { version: 3, content: 'Latest v3' })
+    const firstFetch = deferred<Response>()
+    const secondFetch = deferred<Response>()
+    let fetchCalls = 0
+
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input) === `/api/pages/${pageId}`) {
+        fetchCalls += 1
+        if (fetchCalls === 1) return firstFetch.promise
+        if (fetchCalls === 2) return secondFetch.promise
+        return Promise.resolve(jsonResponse({ page: docV3 }))
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as typeof fetch
+
+    const pendingDoc = appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId, appQueryClient))
+
+    // Tree advances to v2 while attempt 1 is in flight.
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV2)], {
+      isUnfiltered: true
+    })
+    firstFetch.resolve(jsonResponse({ page: docV1 }))
+
+    // Wait for retry attempt 2 to start, then advance tree again to v3 while attempt 2 is in flight.
+    await new Promise<void>((r) => setTimeout(r, 10))
+    expect(fetchCalls).toBe(2)
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV3)], {
+      isUnfiltered: true
+    })
+    // Attempt 2 returns v2 (older than latest known v3) -> must NOT be accepted!
+    secondFetch.resolve(jsonResponse({ page: docV2 }))
+
+    const settled = await pendingDoc
+    expect(fetchCalls).toBe(3)
+    expect(settled.version).toBe(3)
+    expect(settled.content).toBe('Latest v3')
+    expect(appQueryClient.getQueryData<PageDocument>(pageQueryKeys.document(pageId))?.version).toBe(
+      3
+    )
+  })
+
+  it('bounds stale retries on an initially empty cache and never populates stale content', async () => {
+    const pageId = '44000000-0000-4000-8000-000000000003'
+    const docV1 = makeDoc(pageId, { version: 1, content: 'Always stale v1' })
+    const docV2 = makeDoc(pageId, { version: 2, content: 'Known v2' })
+    let fetchCalls = 0
+
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV2)], {
+      isUnfiltered: true
+    })
+
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input) === `/api/pages/${pageId}`) {
+        fetchCalls += 1
+        return Promise.resolve(jsonResponse({ page: docV1 }))
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as typeof fetch
+
+    await expect(
+      appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId, appQueryClient))
+    ).rejects.toBeInstanceOf(StaleDocumentVersionError)
+
+    expect(fetchCalls).toBe(1 + MAX_STALE_DOCUMENT_RETRIES)
+    expect(appQueryClient.getQueryData(pageQueryKeys.document(pageId))).toBeUndefined()
+  })
+
+  it('halts retries immediately on query cancellation and lifecycle generation bump', async () => {
+    const pageId = '44000000-0000-4000-8000-000000000004'
+    const docV1 = makeDoc(pageId, { version: 1 })
+    const docV2 = makeDoc(pageId, { version: 2 })
+    const attempt1 = deferred<Response>()
+    let fetchCalls = 0
+
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV2)], {
+      isUnfiltered: true
+    })
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === `/api/pages/${pageId}`) {
+        fetchCalls += 1
+        if (fetchCalls === 1) {
+          return new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            )
+            void attempt1.promise.then(resolve, reject)
+          })
+        }
+        return Promise.resolve(jsonResponse({ page: docV1 }))
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as typeof fetch
+
+    const pending = appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId, appQueryClient))
+    await appQueryClient.cancelQueries({ queryKey: pageQueryKeys.document(pageId), exact: true })
+    await expect(pending).rejects.toThrow()
+    expect(fetchCalls).toBe(1)
+    expect(appQueryClient.getQueryData(pageQueryKeys.document(pageId))).toBeUndefined()
+
+    // Lifecycle generation bump mid-retry: attempt 1 returns stale v1, restore bumps generation
+    // before retry fires -> must not retry or populate cache.
+    const pageId2 = '44000000-0000-4000-8000-000000000005'
+    const doc2V1 = makeDoc(pageId2, { version: 1 })
+    const doc2V2 = makeDoc(pageId2, { version: 2 })
+    const genAttempt1 = deferred<Response>()
+    let genCalls = 0
+
+    reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(doc2V2)], {
+      isUnfiltered: true
+    })
+
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      if (String(input) === `/api/pages/${pageId2}`) {
+        genCalls += 1
+        if (genCalls === 1) return genAttempt1.promise
+        return Promise.resolve(jsonResponse({ page: doc2V2 }))
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as typeof fetch
+
+    const genPending = appQueryClient.fetchQuery(pageDocumentQueryOptions(pageId2, appQueryClient))
+    beginRestoreFence()
+    completeRestoreFence()
+    genAttempt1.resolve(jsonResponse({ page: doc2V1 }))
+    await expect(genPending).rejects.toThrow()
+    expect(genCalls).toBe(1)
+    expect(appQueryClient.getQueryData(pageQueryKeys.document(pageId2))).toBeUndefined()
+  })
+
+  describe('WP-2-B4 DOM regressions', () => {
+    const globals = globalThis as unknown as Record<string, unknown>
+    let dom: ReturnType<typeof sharedDom>
+    const realEvent = globals.Event
+    const realMouseEvent = globals.MouseEvent
+    const realNavigator = globals.navigator
+    const realActEnv = globals.IS_REACT_ACT_ENVIRONMENT
+    const realConsoleError = console.error
+
+    beforeAll(() => {
+      dom = sharedDom()
+      globals.Event = dom.window.Event
+      globals.MouseEvent = dom.window.MouseEvent
+      globals.navigator = dom.window.navigator
+      globals.IS_REACT_ACT_ENVIRONMENT = true
+      console.error = () => {}
+    })
+
+    afterAll(() => {
+      globals.Event = realEvent
+      globals.MouseEvent = realMouseEvent
+      globals.navigator = realNavigator
+      globals.IS_REACT_ACT_ENVIRONMENT = realActEnv
+      console.error = realConsoleError
+    })
+
+    it('previously populated cache with exhausted retries never serves stale content to exports, snippets, or markdown includes', async () => {
+      const React = await import('react')
+      domReact = React
+      const { useMarkdownIncludeDocuments } = await import(
+        '../src/web/features/markdown/use-markdown-include-documents.js'
+      )
+      const { renderMarkdownWithBuiltOptions } = await import(
+        '../src/web/features/markdown/markdown-render.js'
+      )
+      const { act } = React as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      const { createRoot } = await import('react-dom/client')
+
+      const pageId = '44000000-0000-4000-8000-000000000006'
+      const docV1 = makeDoc(pageId, {
+        version: 1,
+        title: 'Shared Target',
+        pageType: 'markdown',
+        isSnippet: true,
+        content: JSON.stringify({ markdown: 'Stale v1 body' })
+      })
+      const docV2Summary = pageDocumentToSummary(
+        makeDoc(pageId, {
+          version: 2,
+          title: 'Shared Target',
+          pageType: 'markdown',
+          isSnippet: true,
+          content: JSON.stringify({ markdown: 'Fresh v2 body' })
+        })
+      )
+
+      // Populate cache with v1 first, then advance summary to v2.
+      setPageDocumentCache(appQueryClient, docV1)
+      reconcileDocumentCacheWithSummaries(appQueryClient, [docV2Summary], { isUnfiltered: true })
+      expect(isPageDocumentCurrent(appQueryClient, docV1)).toBe(false)
+
+      // Server persistently returns stale v1 across all bounded retries.
+      let fetchCalls = 0
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        if (String(input) === `/api/pages/${pageId}`) {
+          fetchCalls += 1
+          return Promise.resolve(jsonResponse({ page: docV1 }))
+        }
+        throw new Error(`unexpected fetch: ${String(input)}`)
+      }) as typeof fetch
+
+      // 1. Export rejects rather than downloading stale v1.
+      await expect(exportMarkdownPageById(pageId, 'Untitled')).rejects.toBeInstanceOf(
+        StaleDocumentVersionError
+      )
+      expect(fetchCalls).toBe(1 + MAX_STALE_DOCUMENT_RETRIES)
+
+      // 2. Snippets & Markdown includes never treat stale cached v1 as current after exhausted retries.
+      let snippetContent: string | undefined = 'sentinel'
+      let renderedIncludeHtml = ''
+
+      const container = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(container)
+      const root = createRoot(container)
+      try {
+        await act(async () => {
+          root.render(
+            React.createElement(
+              QueryClientProvider,
+              { client: appQueryClient },
+              React.createElement(StaleConsumerHarness, {
+                summary: docV2Summary,
+                pageId,
+                useMdIncludes: useMarkdownIncludeDocuments,
+                renderMd: renderMarkdownWithBuiltOptions,
+                onReport: (snippet, html) => {
+                  snippetContent = snippet
+                  renderedIncludeHtml = html
+                }
+              })
+            )
+          )
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 30))
+        })
+
+        expect(snippetContent).toBeUndefined()
+        expect(renderedIncludeHtml).not.toContain('Stale v1 body')
+        expect(renderedIncludeHtml).toContain('rtwiki-include--error')
+      } finally {
+        await act(async () => {
+          root.unmount()
+        })
+        container.remove()
+      }
+    })
+
+    it('never mounts Dashboard during uncached document transitions, never exposes previous doc as new selection, and protects dirty drafts', async () => {
+      const React = await import('react')
+      domReact = React
+      const { act } = React as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      const { createRoot } = await import('react-dom/client')
+
+      const idA = '55000000-0000-4000-8000-000000000001'
+      const idB = '55000000-0000-4000-8000-000000000002'
+      const docA = makeDoc(idA, { version: 1, title: 'Page A', content: 'Body A' })
+      const docBV1 = makeDoc(idB, { version: 1, title: 'Page B', content: 'Body B v1' })
+      const docBV2 = makeDoc(idB, { version: 2, title: 'Page B', content: 'Body B v2' })
+      const fetchA = deferred<Response>()
+      const fetchB = deferred<Response>()
+      let bCalls = 0
+      const isDirtyRef = { current: false }
+
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/pages/tree') {
+          return Promise.resolve(
+            jsonResponse({
+              pages: [pageDocumentToSummary(docA), pageDocumentToSummary(docBV1)],
+              total: 2
+            })
+          )
+        }
+        if (url === `/api/pages/${idA}`) return fetchA.promise
+        if (url === `/api/pages/${idB}`) {
+          bCalls += 1
+          return bCalls === 1 ? fetchB.promise : Promise.resolve(jsonResponse({ page: docBV2 }))
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }) as typeof fetch
+
+      const latestCtrlRef: { current: PagesController | null } = { current: null }
+      let dashboardMountCount = 0
+      const observedPairs: Array<{ selectedId: string | null; pageId: string | null }> = []
+
+      const onDashboardMount = () => {
+        dashboardMountCount += 1
+      }
+
+      const container = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(container)
+      const root = createRoot(container)
+      try {
+        await act(async () => {
+          root.render(
+            React.createElement(
+              QueryClientProvider,
+              { client: appQueryClient },
+              React.createElement(AppGateHarness, {
+                isDirtyRef,
+                onController: (ctrl) => {
+                  latestCtrlRef.current = ctrl
+                },
+                onObservePair: (selectedId, pageId) => {
+                  observedPairs.push({ selectedId, pageId })
+                },
+                onDashboardMount
+              })
+            )
+          )
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 20))
+        })
+        // Initial landing on Dashboard (no page selected).
+        expect(dashboardMountCount).toBe(1)
+
+        // Open uncached Page A -> Dashboard must NOT remount while loading or resolving.
+        await act(async () => {
+          latestCtrlRef.current?.selectPage(idA)
+        })
+        expect(dashboardMountCount).toBe(1)
+        expect(latestCtrlRef.current?.selectedPage).toBeNull()
+        expect(latestCtrlRef.current?.selectedPageLoading).toBe(true)
+
+        await act(async () => {
+          fetchA.resolve(jsonResponse({ page: docA }))
+          await new Promise<void>((r) => setTimeout(r, 20))
+        })
+        expect(dashboardMountCount).toBe(1)
+        expect(latestCtrlRef.current?.selectedPage?.id).toBe(idA)
+
+        // Switch from Page A to uncached Page B -> Dashboard must NOT mount, and Page A must NEVER
+        // be exposed as selectedPage while selectedPageId === idB.
+        observedPairs.length = 0
+        await act(async () => {
+          latestCtrlRef.current?.selectPage(idB)
+        })
+        expect(dashboardMountCount).toBe(1)
+        expect(latestCtrlRef.current?.selectedPage).toBeNull()
+
+        await act(async () => {
+          fetchB.resolve(jsonResponse({ page: docBV1 }))
+          await new Promise<void>((r) => setTimeout(r, 20))
+        })
+        expect(dashboardMountCount).toBe(1)
+        expect(latestCtrlRef.current?.selectedPage?.id).toBe(idB)
+        expect(latestCtrlRef.current?.selectedPage?.version).toBe(1)
+        for (const pair of observedPairs) {
+          if (pair.selectedId === idB) {
+            expect(pair.pageId).not.toBe(idA)
+          }
+        }
+
+        // Dirty draft protection: mark Page B dirty, advance server to v2 -> selectedPage stays v1
+        // and main-editor version conflict is recorded.
+        isDirtyRef.current = true
+        await act(async () => {
+          reconcileDocumentCacheWithSummaries(
+            appQueryClient,
+            [pageDocumentToSummary(docA), pageDocumentToSummary(docBV2)],
+            { isUnfiltered: true }
+          )
+          await appQueryClient.refetchQueries({
+            queryKey: pageQueryKeys.document(idB),
+            exact: true
+          })
+          await new Promise<void>((r) => setTimeout(r, 20))
+        })
+        expect(latestCtrlRef.current?.selectedPage?.version).toBe(1)
+        expect(latestCtrlRef.current?.selectedPage?.content).toBe('Body B v1')
+        expect(getConflictRecord(idB, 'main')?.serverVersion).toBe(2)
+      } finally {
+        await act(async () => {
+          root.unmount()
+        })
+        container.remove()
+      }
+    })
   })
 })

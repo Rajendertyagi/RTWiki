@@ -20,6 +20,7 @@ import type { MoveReconciliation } from '../services/pages-api.js'
 import * as api from '../services/pages-api.js'
 import {
   appQueryClient,
+  isPageDocumentCurrent,
   pageDocumentQueryOptions,
   pageQueryKeys,
   reconcileDocumentCacheWithSummaries,
@@ -295,9 +296,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       }
       setSelectedPageId(id)
       const cached = queryClient.getQueryData<PageDocument>(pageQueryKeys.document(id))
+      const freshCached = isPageDocumentCurrent(queryClient, cached) ? cached : null
       setSelectedPage((prev) => {
         if (prev !== null && prev.id === id) return prev
-        return cached ?? null
+        return freshCached
       })
     },
     [queryClient]
@@ -804,21 +806,33 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [refreshPages, reportMutationError, scheduleReset, queryClient]
   )
 
-  const selectedPageLoading =
+  const queryDoc =
     selectedPageId !== null &&
-    (selectedPage === null || selectedPage.id !== selectedPageId) &&
-    selectedPageQuery.isPending
+    selectedPageQuery.data?.id === selectedPageId &&
+    !selectedPageQuery.isError &&
+    isPageDocumentCurrent(queryClient, selectedPageQuery.data)
+      ? selectedPageQuery.data
+      : null
+  const effectiveSelectedPage =
+    selectedPageId === null
+      ? null
+      : selectedPage !== null && selectedPage.id === selectedPageId
+        ? selectedPage
+        : queryDoc
+  selectedPageRef.current = effectiveSelectedPage
   const selectedPageError =
     selectedPageId !== null &&
-    (selectedPage === null || selectedPage.id !== selectedPageId) &&
+    effectiveSelectedPage === null &&
     selectedPageQuery.error instanceof Error
       ? selectedPageQuery.error.message
       : null
+  const selectedPageLoading =
+    selectedPageId !== null && effectiveSelectedPage === null && selectedPageError === null
 
   return {
     pages,
     selectedPageId,
-    selectedPage,
+    selectedPage: effectiveSelectedPage,
     selectedPageLoading,
     selectedPageError,
     loading,

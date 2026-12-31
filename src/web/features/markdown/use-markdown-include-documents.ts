@@ -2,7 +2,11 @@ import { parseMarkdownPageContent } from '@rtwiki/shared/schemas/markdown-conten
 import { QueryClientContext, useQueries } from '@tanstack/react-query'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../services/http.js'
-import { appQueryClient, pageDocumentQueryOptions } from '../../services/query-client.js'
+import {
+  appQueryClient,
+  isPageDocumentCurrent,
+  pageDocumentQueryOptions
+} from '../../services/query-client.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 import type { MarkdownIncludeLookupResult } from './markdown-include.js'
 
@@ -51,7 +55,8 @@ export function useMarkdownIncludeDocuments(
   const includeQuerySignature = idsToFetch
     .map((id, idx) => {
       const q = includeQueries[idx]
-      return `${id}:${q?.status ?? 'pending'}:${q?.data?.version ?? ''}:${q?.errorUpdatedAt ?? 0}`
+      const current = isPageDocumentCurrent(queryClient, q?.data) ? '1' : '0'
+      return `${id}:${q?.status ?? 'pending'}:${q?.data?.version ?? ''}:${current}:${q?.errorUpdatedAt ?? 0}`
     })
     .join('|')
 
@@ -70,6 +75,8 @@ export function useMarkdownIncludeDocuments(
         } else {
           map.set(id, { status: 'error' })
         }
+      } else if (!isPageDocumentCurrent(queryClient, query.data)) {
+        map.set(id, { status: 'loading' })
       } else {
         const parsedContent = parseMarkdownPageContent(query.data.content)
         map.set(

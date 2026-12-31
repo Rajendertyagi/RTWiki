@@ -1,6 +1,10 @@
 import { QueryClientContext, useQueries } from '@tanstack/react-query'
 import { useContext, useMemo } from 'react'
-import { appQueryClient, pageDocumentQueryOptions } from '../../services/query-client.js'
+import {
+  appQueryClient,
+  isPageDocumentCurrent,
+  pageDocumentQueryOptions
+} from '../../services/query-client.js'
 import type { LinkablePage } from '../rich-editor/wiki-link.js'
 
 /**
@@ -42,13 +46,14 @@ export function useSnippetDocuments(
     if (missingSnippetIds.length === 0) return pages as LinkablePage[]
     const contentById = new Map<string, string>()
     for (let i = 0; i < missingSnippetIds.length; i += 1) {
-      const doc = queries[i]?.data
-      if (doc) contentById.set(missingSnippetIds[i], doc.content)
+      const query = queries[i]
+      if (!query || query.isError || !isPageDocumentCurrent(queryClient, query.data)) continue
+      contentById.set(missingSnippetIds[i], query.data.content)
     }
     if (contentById.size === 0) return pages as LinkablePage[]
     return pages.map((page) => {
       const content = contentById.get(page.id)
       return content !== undefined ? { ...page, content } : page
     })
-  }, [pages, missingSnippetIds, queries])
+  }, [pages, missingSnippetIds, queries, queryClient])
 }

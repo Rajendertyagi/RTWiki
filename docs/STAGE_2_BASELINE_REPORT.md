@@ -250,27 +250,25 @@ Measured on commit `82b8472` (`cargo test --release --locked --manifest-path src
 
 ### 7.2 Live Browser Initial Load, Wire Payload, First-Tree Render & Document-Open Comparison (`scripts/measure-stage2-baseline.ts`)
 
-Measured in headless Chromium (`1440x900`) against fresh release `src-tauri/target/release/rtwiki.exe` (`32,344,576` bytes) + `build/web` on the exact same 1k and 5k corpora used in §6.4:
+Measured in headless Chromium (`1440x900`, `2026-12-31T05:25:53Z`) against fresh release `src-tauri/target/release/rtwiki.exe` (`32,344,576` bytes) + `build/web` (with synchronous `effectiveSelectedPage` resolution and explicit `<Dashboard>` gating) on the exact same 1k and 5k corpora used in §6.4:
 
 | Tier | Metric | WP-2-B0 | WP-2-B4 | Delta |
 |---|---|---:|---:|---:|
 | 1k (`980` living) | Initial page requests | 20 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-95.0%** (`0` list calls) |
 | 1k (`980` living) | Total initial wire bytes | 2,326,658 B (`2.22 MiB`) | **418,677 B (`0.40 MiB`)** | **-82.0%** |
-| 1k (`980` living) | First-tree render P50 / P95 (n=5) | 1,019.08 / 1,274.86 ms | **821.51 / 1,172.47 ms** | **-19.4% P50** |
-| 1k (`980` living) | Document-open P50 / P95 (n=20) | 100.39 / 119.17 ms | **296.24 / 317.62 ms** (`min 83.93 / max 319.88`) | +195.85 ms P50* |
+| 1k (`980` living) | First-tree render P50 / P95 (n=5) | 1,019.08 / 1,274.86 ms | **1,037.21 / 1,175.04 ms** | **+1.8% P50 / -7.8% P95** |
+| 1k (`980` living) | Document-open P50 / P95 (n=20) | 100.39 / 119.17 ms | **111.19 / 138.66 ms** (`min 89.94 / max 141.58`) | +10.80 ms P50 (on-demand `GET /api/pages/:id`) |
 | 5k (`4,880` living) | Initial page requests | 98 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-99.0%** (`0` list calls) |
 | 5k (`4,880` living) | Total initial wire bytes | 11,591,025 B (`11.05 MiB`) | **2,089,913 B (`1.99 MiB`)** | **-82.0%** |
-| 5k (`4,880` living) | First-tree render P50 / P95 (n=5) | 7,820.74 / 8,539.85 ms | **2,818.78 / 3,187.60 ms** | **2.77x faster (-64.0% P50)** |
-| 5k (`4,880` living) | Document-open P50 / P95 (n=20) | 91.26 / 105.67 ms | **1,340.57 / 1,551.26 ms** (`min 87.33 / max 1,567.97`) | +1,249.31 ms P50* |
-
-*\*Document-open latency now includes on-demand `GET /api/pages/:id` hydration plus React re-render of the non-virtualized sidebar/dashboard tree on selection; tree virtualization is scheduled in Stage 3.*
+| 5k (`4,880` living) | First-tree render P50 / P95 (n=5) | 7,820.74 / 8,539.85 ms | **3,189.73 / 3,229.18 ms** | **2.45x faster (-59.2% P50)** |
+| 5k (`4,880` living) | Document-open P50 / P95 (n=20) | 91.26 / 105.67 ms | **117.31 / 159.78 ms** (`min 93.10 / max 173.37`) | +26.05 ms P50 (on-demand `GET /api/pages/:id`; down from `1,340.57 ms` prior to fixing the transient `<Dashboard>` mount) |
 
 #### Raw WP-2-B4 Browser Observations
 
-- **1k first-tree render (`ms`, 5 fresh contexts):** `1172.47`, `821.51`, `809.87`, `1127.61`, `809.20` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `418,677` wire bytes).
-- **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `313.69`, `316.51`, `283.04`, `296.24`, `310.46`, `303.05`, `289.33`, `259.39`, `287.91`, `287.50`, `298.35`, `278.93`, `282.42`, `279.03`, `319.88`, `314.91`, `294.42`, `317.62`, `296.89`, `83.93`.
-- **5k first-tree render (`ms`, 5 fresh contexts):** `2625.40`, `2829.60`, `3187.60`, `2818.78`, `2555.83` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `2,089,913` wire bytes).
-- **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `1409.06`, `1254.71`, `1551.26`, `1266.22`, `1310.47`, `1235.09`, `1349.41`, `1234.17`, `1413.24`, `1340.57`, `1335.21`, `1342.20`, `1394.41`, `1249.37`, `1400.81`, `1297.75`, `1567.97`, `1529.24`, `1274.48`, `87.33`.
+- **1k first-tree render (`ms`, 5 fresh contexts):** `1166.96`, `984.35`, `1175.04`, `900.40`, `1037.21` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `418,677` wire bytes).
+- **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `124.53`, `132.69`, `103.12`, `127.99`, `92.82`, `100.17`, `138.66`, `110.58`, `141.58`, `111.19`, `97.91`, `127.71`, `107.61`, `89.94`, `103.43`, `120.80`, `128.75`, `100.62`, `114.35`, `96.01`.
+- **5k first-tree render (`ms`, 5 fresh contexts):** `3189.73`, `3029.11`, `3086.44`, `3229.18`, `3191.18` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `2,089,913` wire bytes).
+- **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `132.60`, `113.14`, `98.80`, `114.75`, `96.16`, `114.63`, `136.47`, `128.22`, `93.10`, `93.99`, `173.37`, `137.18`, `111.46`, `159.78`, `131.18`, `113.46`, `126.48`, `117.31`, `138.81`, `98.62`.
 
 ### 7.3 Packaged Windows Desktop Startup & RAM Comparison (5 Cold/Warm Pairs)
 

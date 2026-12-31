@@ -10,6 +10,7 @@ import { LAYOUT, UI_TEXT } from '../../../config/index.js'
 import { ApiError } from '../../../services/http.js'
 import {
   appQueryClient,
+  isPageDocumentCurrent,
   pageDocumentQueryOptions,
   pageQueryKeys
 } from '../../../services/query-client.js'
@@ -103,8 +104,10 @@ export function IncludeBlockRender({
         seenMissing.add(id)
         idsToFetch.push(id)
       }
+      const cachedDoc = queryClient.getQueryData<PageDocument>(pageQueryKeys.document(id))
       const knownContent =
-        page.content ?? queryClient.getQueryData<PageDocument>(pageQueryKeys.document(id))?.content
+        page.content ??
+        (isPageDocumentCurrent(queryClient, cachedDoc) ? cachedDoc.content : undefined)
       if (page.pageType === 'rich' && knownContent !== undefined) {
         for (const nestedId of extractNestedIncludeTargets(knownContent)) {
           walk(nestedId, [...ancestors, id], depth + 1)
@@ -178,6 +181,9 @@ export function IncludeBlockRender({
                 return null
               }
               return { ...page, loadState: 'error' }
+            }
+            if (!isPageDocumentCurrent(queryClient, query.data)) {
+              return { ...page, loadState: 'loading' }
             }
             return { ...page, content: query.data.content, loadState: 'ready' }
           })
