@@ -700,4 +700,38 @@ describe('pages-api write concurrency', () => {
     expect(api.isPageConflicted(id)).toBe(true)
     __resetConflictsForTests()
   })
+  it('settles cleanly on unchanged-version 200 OK no-op save and keeps baseline version usable', async () => {
+    const id = '10000000-0000-0000-0000-000000000012'
+    let patchCount = 0
+    responder = (call) => {
+      if (call.method === 'GET') {
+        return jsonResponse(200, { page: makePage(id, { version: 4, content: 'same body' }) })
+      }
+      if (call.method === 'PATCH') {
+        patchCount += 1
+        const body = call.body as { content?: string; version?: number }
+        if (patchCount === 1) {
+          // Server returns unchanged version 4 on no-op write.
+          return jsonResponse(200, {
+            page: makePage(id, { version: 4, content: body.content ?? 'same body' })
+          })
+        }
+        return jsonResponse(200, {
+          page: makePage(id, { version: 5, content: body.content ?? 'updated' })
+        })
+      }
+      return jsonResponse(404, { error: 'unexpected' })
+    }
+
+    const loaded = await api.getPage(id)
+    expect(loaded.version).toBe(4)
+
+    const noopSaved = await api.updatePage(id, { content: 'same body' })
+    expect(noopSaved.version).toBe(4)
+    expect(api.isPageConflicted(id)).toBe(false)
+
+    const nextSaved = await api.updatePage(id, { content: 'real edit' })
+    expect(nextSaved.version).toBe(5)
+    expect((calls.at(-1)?.body as { version?: number })?.version).toBe(4)
+  })
 })

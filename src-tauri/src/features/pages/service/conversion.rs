@@ -222,23 +222,21 @@ pub async fn convert_page(
         None,
         None,
       )?;
-      let updated = repo::update_page_core(
-        c,
-        &id,
-        &UpdatePageCoreFields {
-          page_type: Some(input.target_type),
-          content: Some(built.content.clone()),
-          search_content: Some(search_content),
-          version: input.expected_version,
-          ..Default::default()
-        },
-      )?;
-      let Some(updated) = updated else {
-        // Bun commits the captured revision and returns null here; the
-        // branch is unreachable on the serialized connection (the page
-        // and its version were just checked), preserved for shape.
-        return Ok(None);
+      let fields = UpdatePageCoreFields {
+        page_type: Some(input.target_type),
+        content: Some(built.content.clone()),
+        search_content: Some(search_content),
+        version: input.expected_version,
+        ..Default::default()
       };
+      let plan = repo::plan_page_update_core(
+        c,
+        &existing,
+        &fields,
+        repo::SearchPlanStrategy::<fn(&mut Connection, PageType, &str) -> PageResult<String>>::RepoDirect,
+        false,
+      )?;
+      let updated = repo::execute_page_update_plan_core(c, &existing, &plan)?;
       log_operation_core(
         c,
         OperationKind::PageUpdate,

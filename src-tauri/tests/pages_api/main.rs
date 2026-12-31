@@ -18,6 +18,7 @@ mod errors;
 mod openapi;
 mod recovery;
 mod trash;
+mod wp2c;
 
 use axum::http::{Method, StatusCode};
 use common::TextResponse as Response;

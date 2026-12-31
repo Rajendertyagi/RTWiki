@@ -56,6 +56,7 @@ use uuid::Uuid;
 mod common;
 mod hierarchy;
 mod links;
+mod page_update;
 mod pages_crud;
 mod restore;
 mod revisions;
@@ -72,11 +73,11 @@ pub use links::{
   list_backlinks, list_backlinks_core, list_outgoing_link_targets, list_outgoing_link_targets_core,
   list_outgoing_links, list_outgoing_links_core, replace_outgoing_links_core,
 };
+pub use page_update::{update_page, update_page_core, UpdatePageCoreFields};
 pub use pages_crud::{
   create_page, create_page_core, duplicate_page, duplicate_page_core, get_page, get_page_core,
   get_page_or_throw, get_page_or_throw_core, next_child_position, next_child_position_core,
-  reindex_page_search, reindex_page_search_core, update_page, update_page_core, CreatePageCoreArgs,
-  UpdatePageCoreFields,
+  reindex_page_search, reindex_page_search_core, CreatePageCoreArgs,
 };
 pub use restore::{
   permanently_delete_page, permanently_delete_page_core, restore_living_page_core, restore_page,
@@ -96,6 +97,10 @@ pub use trash::{
 };
 
 pub(crate) use common::{now_iso, run, with_immediate_tx};
+pub(crate) use page_update::{
+  execute_page_update_plan_core, plan_page_update_core, PageUpdatePlan, SearchIndexAction,
+  SearchPlanStrategy,
+};
 pub(crate) use pages_crud::get_page_including_trashed;
 
 use common::{

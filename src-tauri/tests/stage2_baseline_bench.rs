@@ -16,7 +16,9 @@ mod common;
 
 use common::{test_logger, TempDir};
 use rtwiki_lib::core::db::DbWorker;
-use rtwiki_lib::features::pages::models::{ListPagesOptions, PageType};
+use rtwiki_lib::features::pages::models::{
+  CreatePageInput, ListPagesOptions, NoteIcon, PageType, UpdatePageInput,
+};
 use rtwiki_lib::features::pages::preview::extract_page_preview_text;
 use rtwiki_lib::features::pages::{repo, service};
 use rusqlite::{params, Connection, ToSql};
@@ -393,4 +395,191 @@ async fn seed_stage2_baseline_corpora() {
       links
     );
   }
+}
+
+#[tokio::test]
+#[ignore = "WP-2-C write-reduction benchmark; run explicitly in release mode"]
+async fn wp2c_write_reduction_benchmarks() {
+  let temp = TempDir::new();
+  let db_path = temp.join("wp2c_bench.sqlite");
+  let worker = DbWorker::start(db_path, test_logger())
+    .await
+    .expect("start wp2c bench worker");
+
+  let target = service::create_page(
+    &worker,
+    &CreatePageInput {
+      title: "Link Target".to_string(),
+      page_type: PageType::Markdown,
+      content: String::new(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("create target");
+
+  // ~100 KB Rich document with internal links so JSON parsing, search extraction,
+  // preview extraction, and link extraction are realistically exercised.
+  let para_text = "RTWiki WP-2-C write-reduction benchmark paragraph with searchable prose and architecture context. ".repeat(10);
+  let mut blocks = Vec::with_capacity(110);
+  for i in 0..110 {
+    if i % 25 == 0 {
+      blocks.push(serde_json::json!({
+        "type": "paragraph",
+        "content": [
+          { "type": "text", "text": format!("Section {i}: {para_text}"), "styles": {} },
+          {
+            "type": "link",
+            "href": format!("#/page/{}", target.id),
+            "content": [{ "type": "text", "text": "Link Target", "styles": {} }]
+          }
+        ]
+      }));
+    } else {
+      blocks.push(serde_json::json!({
+        "type": "paragraph",
+        "content": [{ "type": "text", "text": format!("Block {i}: {para_text}"), "styles": {} }]
+      }));
+    }
+  }
+  let large_content = serde_json::to_string(&blocks).expect("serialize large rich doc");
+  let mut page = service::create_page(
+    &worker,
+    &CreatePageInput {
+      title: "Large Bench Page".to_string(),
+      page_type: PageType::Rich,
+      content: large_content.clone(),
+      parent_id: None,
+      icon: None,
+      color: None,
+      template_id: None,
+      is_template: None,
+      is_snippet: None,
+    },
+  )
+  .await
+  .expect("create large page");
+
+  async fn total_changes(worker: &DbWorker) -> u64 {
+    worker
+      .submit(|conn: &mut Connection| Ok(conn.total_changes()))
+      .await
+      .expect("total_changes")
+  }
+
+  println!(
+    "=== WP-2-C Write-Reduction Benchmarks (rich doc_bytes={}) ===",
+    large_content.len()
+  );
+
+  // 1. Unchanged save (identical title + identical large content)
+  let mut unchanged_ms = Vec::with_capacity(20);
+  let c0 = total_changes(&worker).await;
+  for _ in 0..20 {
+    let t0 = Instant::now();
+    page = service::update_page(
+      &worker,
+      &page.id,
+      &UpdatePageInput {
+        title: Some(page.title.clone()),
+        content: Some(large_content.clone()),
+        version: page.version,
+        icon: None,
+        color: None,
+        is_template: None,
+        is_snippet: None,
+      },
+      None,
+    )
+    .await
+    .expect("unchanged update")
+    .expect("page exists");
+    unchanged_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+  }
+  let unchanged_writes = total_changes(&worker).await - c0;
+  println!(
+    "  {} | total_changes={} ({:.1}/save) version_after={}",
+    stats_line("unchanged save (title+large content)", &unchanged_ms),
+    unchanged_writes,
+    unchanged_writes as f64 / 20.0,
+    page.version
+  );
+
+  // 2. Metadata-only save on large page (alternating icon)
+  let mut meta_ms = Vec::with_capacity(20);
+  let c1 = total_changes(&worker).await;
+  for i in 0..20 {
+    let icon = if i % 2 == 0 {
+      Some(Some(NoteIcon::Book))
+    } else {
+      Some(Some(NoteIcon::Code))
+    };
+    let t0 = Instant::now();
+    page = service::update_page(
+      &worker,
+      &page.id,
+      &UpdatePageInput {
+        title: None,
+        content: None,
+        version: page.version,
+        icon,
+        color: None,
+        is_template: None,
+        is_snippet: None,
+      },
+      None,
+    )
+    .await
+    .expect("metadata update")
+    .expect("page exists");
+    meta_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+  }
+  let meta_writes = total_changes(&worker).await - c1;
+  println!(
+    "  {} | total_changes={} ({:.1}/save) version_after={}",
+    stats_line("metadata-only save (large page)", &meta_ms),
+    meta_writes,
+    meta_writes as f64 / 20.0,
+    page.version
+  );
+
+  // 3. Mixed title + unchanged large-content save
+  let mut mixed_ms = Vec::with_capacity(20);
+  let c2 = total_changes(&worker).await;
+  for i in 0..20 {
+    let t0 = Instant::now();
+    page = service::update_page(
+      &worker,
+      &page.id,
+      &UpdatePageInput {
+        title: Some(format!("Large Bench Page v{i}")),
+        content: Some(large_content.clone()),
+        version: page.version,
+        icon: None,
+        color: None,
+        is_template: None,
+        is_snippet: None,
+      },
+      None,
+    )
+    .await
+    .expect("mixed update")
+    .expect("page exists");
+    mixed_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+  }
+  let mixed_writes = total_changes(&worker).await - c2;
+  println!(
+    "  {} | total_changes={} ({:.1}/save) version_after={}",
+    stats_line("mixed title + unchanged large content", &mixed_ms),
+    mixed_writes,
+    mixed_writes as f64 / 20.0,
+    page.version
+  );
+
+  worker.close(Duration::from_secs(10)).await;
 }

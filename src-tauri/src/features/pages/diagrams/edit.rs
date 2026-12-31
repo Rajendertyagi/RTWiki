@@ -46,11 +46,14 @@ pub fn update_diagram_source(
       if index >= parsed.blocks.len() {
         return Err(PageError::DiagramNotFound);
       }
+      let target = &parsed.blocks[index];
+      let target_language = language.unwrap_or(target.language);
+      if target.source == source && target.language == target_language {
+        return Ok(content.to_string());
+      }
       let mut updated = parsed.blocks.clone();
       updated[index].source = source.to_string();
-      if let Some(language) = language {
-        updated[index].language = language;
-      }
+      updated[index].language = target_language;
       let serialized = serialize_visual_page_blocks(&updated);
       // Revalidate exactly as Bun does before returning the new content.
       parse_visual_page_content(&serialized).map_err(PageError::DiagramMalformed)?;
@@ -76,6 +79,7 @@ pub fn update_diagram_source(
         return Err(PageError::DiagramMalformed(error));
       }
       let mut found = false;
+      let mut unchanged = false;
       {
         let blocks = data.as_array_mut().expect("array checked above");
         walk_diagram_blocks(blocks, &mut |block, diagram_index| {
@@ -85,6 +89,22 @@ pub fn update_diagram_source(
           let Some(obj) = block.as_object_mut() else {
             return true;
           };
+          let current_source = obj
+            .get("content")
+            .map(|c| plain_content_to_string(c, 0))
+            .unwrap_or_default();
+          let current_language = normalize_language(
+            obj
+              .get("props")
+              .and_then(Value::as_object)
+              .and_then(|p| p.get("language")),
+          );
+          let language_unchanged = language.is_none_or(|req| req == current_language);
+          if current_source == source && language_unchanged {
+            found = true;
+            unchanged = true;
+            return false;
+          }
           // A bare-string content stays a string; a `PlainContent[]`
           // becomes a single text node. Every other prop is preserved.
           let content_is_array = obj.get("content").map(Value::is_array).unwrap_or(false);
@@ -123,6 +143,10 @@ pub fn update_diagram_source(
       if !found {
         release_stored_json(data);
         return Err(PageError::DiagramNotFound);
+      }
+      if unchanged {
+        release_stored_json(data);
+        return Ok(content.to_string());
       }
       let serialized = serde_json::to_string(&data).unwrap_or_default();
       release_stored_json(data);

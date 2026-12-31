@@ -19,7 +19,7 @@ const DIAGRAM_BLOCK_TYPE: &str = "diagram";
 /// taken verbatim and a bare string is already plain content. Depth is
 /// capped so hostile stored JSON cannot exhaust the stack through
 /// nested inline arrays.
-fn plain_content_to_string(content: &Value, depth: usize) -> String {
+pub(super) fn plain_content_to_string(content: &Value, depth: usize) -> String {
   if let Some(s) = content.as_str() {
     return s.to_string();
   }

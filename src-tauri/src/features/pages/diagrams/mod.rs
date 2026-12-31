@@ -41,5 +41,5 @@ pub use visual_page::{
   MAX_SAFE_INTEGER, MAX_VISUAL_PAGE_BLOCKS,
 };
 
-use extraction::walk_diagram_blocks;
+use extraction::{plain_content_to_string, walk_diagram_blocks};
 use visual_page::normalize_language;

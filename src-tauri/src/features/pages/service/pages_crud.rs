@@ -154,74 +154,74 @@ pub async fn update_page(
       let Some(existing) = repo::get_page_core(c, &id)? else {
         return Ok(None);
       };
-      if input.is_noop() {
-        return Ok(Some(existing));
+      if existing.version != input.version {
+        return Err(PageError::VersionConflict {
+          expected: input.version,
+          actual: existing.version,
+        });
       }
-      let (search_content, existing_search) = match &input.content {
-        Some(content) => {
-          validate_replacement_content(&existing.page_type, content)?;
-          (
-            search_content_for_page_core(c, &existing.page_type, content)?,
-            search_content_for_page_core(c, &existing.page_type, &existing.content)?,
-          )
-        }
-        // Title/identity-only update: the new search value IS the
-        // current one, so compute it once and reuse it for the
-        // revision capture instead of running extraction twice.
-        None => {
-          let current = search_content_for_page_core(c, &existing.page_type, &existing.content)?;
-          (current.clone(), current)
-        }
+      if let Some(content) = &input.content {
+        validate_replacement_content(&existing.page_type, content)?;
+      }
+
+      let fields = UpdatePageCoreFields {
+        title: input.title.clone(),
+        content: input.content.clone(),
+        page_type: None,
+        search_content: None,
+        icon: input.icon,
+        color: input.color,
+        is_template: input.is_template,
+        is_snippet: input.is_snippet,
+        version: input.version,
       };
-      let before_revision_id = capture_revision_core(
+      let plan = repo::plan_page_update_core(
         c,
         &existing,
-        &existing_search,
-        RevisionCaptureKind::BeforeUpdate,
-        resolved_actor,
-        None,
-        None,
+        &fields,
+        repo::SearchPlanStrategy::ServiceExtract(
+          |conn: &mut Connection, page_type: PageType, content: &str| {
+            search_content_for_page_core(conn, &page_type, content)
+          },
+        ),
+        true,
       )?;
-      let updated = repo::update_page_core(
-        c,
-        &id,
-        &UpdatePageCoreFields {
-          title: input.title.clone(),
-          content: input.content.clone(),
-          page_type: None,
-          search_content: Some(search_content),
-          icon: input.icon,
-          color: input.color,
-          is_template: input.is_template,
-          is_snippet: input.is_snippet,
-          version: input.version,
-        },
-      )?;
-      // Maintain the internal-link index on every content write.
-      // Non-rich page types cannot carry wiki links, so their outgoing
-      // set is cleared.
-      let Some(updated) = updated else {
-        // Unreachable under BEGIN IMMEDIATE: the row and its version were
-        // just read on this connection. Bun commits the captured revision
-        // and returns null here; preserved for shape, with no operation row.
-        return Ok(None);
-      };
-      if let Some(content) = &input.content {
-        let links = if existing.page_type == PageType::Rich {
-          extract_page_links(content)
-        } else {
-          Vec::new()
-        };
-        repo::replace_outgoing_links_core(c, &id, &links)?;
+
+      match &plan {
+        repo::PageUpdatePlan::Noop => Ok(Some(existing)),
+        repo::PageUpdatePlan::RepairDerived(_) => {
+          let repaired = repo::execute_page_update_plan_core(c, &existing, &plan)?;
+          Ok(Some(repaired))
+        }
+        repo::PageUpdatePlan::Mutate(mutation) => {
+          let existing_search = if mutation.content.is_none() {
+            match &mutation.search_index {
+              repo::SearchIndexAction::Upsert { content, .. } => content.clone(),
+              _ => search_content_for_page_core(c, &existing.page_type, &existing.content)?,
+            }
+          } else {
+            search_content_for_page_core(c, &existing.page_type, &existing.content)?
+          };
+          let before_revision_id = capture_revision_core(
+            c,
+            &existing,
+            &existing_search,
+            RevisionCaptureKind::BeforeUpdate,
+            resolved_actor,
+            None,
+            None,
+          )?;
+          let updated = repo::execute_page_update_plan_core(c, &existing, &plan)?;
+          log_operation_core(
+            c,
+            OperationKind::PageUpdate,
+            Some(&id),
+            Some(&before_revision_id),
+            resolved_actor,
+          )?;
+          Ok(Some(updated))
+        }
       }
-      log_operation_core(
-        c,
-        OperationKind::PageUpdate,
-        Some(&id),
-        Some(&before_revision_id),
-        resolved_actor,
-      )?;
-      Ok(Some(updated))
     })
   })
   .await
