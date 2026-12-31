@@ -185,29 +185,53 @@ pub(crate) async fn assert_openapi_group(router: &axum::Router, spec: &GroupMani
       "response status keys mismatch for {} {}",
       expected.method, expected.path
     );
+    for (status, response) in responses {
+      let desc = response["description"].as_str().unwrap_or("");
+      assert!(
+        !desc.trim().is_empty(),
+        "{} {} response `{status}` must declare a non-empty description",
+        expected.method,
+        expected.path
+      );
+    }
 
-    for param in expected.params {
+    if expected.params.is_empty() {
+      assert!(
+        op.get("parameters")
+          .is_none_or(|v| { v.is_null() || v.as_array().is_some_and(Vec::is_empty) }),
+        "{} {} must not declare unexpected parameters",
+        expected.method,
+        expected.path
+      );
+    } else {
       let params = op["parameters"].as_array().unwrap_or_else(|| {
         panic!(
           "{} {} must declare parameters array",
           expected.method, expected.path
         )
       });
-      assert!(
-        params.iter().any(|p| {
-          p["name"] == json!(param.name)
-            && p["in"] == json!(param.location)
-            && p["required"] == json!(param.required)
-            && p["schema"]["type"] == json!(param.schema_type)
-        }),
-        "{} {} must declare {} parameter `{}` (required={}, type={})",
+      assert_eq!(
+        params.len(),
+        expected.params.len(),
+        "parameter count mismatch for {} {}",
         expected.method,
-        expected.path,
-        param.location,
-        param.name,
-        param.required,
-        param.schema_type
+        expected.path
       );
+      for (actual, param) in params.iter().zip(expected.params.iter()) {
+        assert!(
+          actual["name"] == json!(param.name)
+            && actual["in"] == json!(param.location)
+            && actual["required"] == json!(param.required)
+            && actual["schema"]["type"] == json!(param.schema_type),
+          "{} {} parameter mismatch: expected {} `{}` (required={}, type={}), got {actual}",
+          expected.method,
+          expected.path,
+          param.location,
+          param.name,
+          param.required,
+          param.schema_type
+        );
+      }
     }
 
     match expected.request_body_content_type {
@@ -313,7 +337,7 @@ pub(crate) async fn assert_ai_tools_group(
     spec.group_name
   );
 
-  let actual_triples: BTreeSet<(&str, &str, &str)> = group_tools
+  let actual_triples: Vec<(&str, &str, &str)> = group_tools
     .iter()
     .map(|t| {
       (
@@ -323,14 +347,14 @@ pub(crate) async fn assert_ai_tools_group(
       )
     })
     .collect();
-  let expected_triples: BTreeSet<(&str, &str, &str)> = spec
+  let expected_triples: Vec<(&str, &str, &str)> = spec
     .operations
     .iter()
     .map(|op| (op.operation_id, op.method, op.path))
     .collect();
   assert_eq!(
     actual_triples, expected_triples,
-    "AI tool operation set mismatch for group `{}`",
+    "AI tool operation order and set mismatch for group `{}`",
     spec.group_name
   );
 
@@ -367,16 +391,22 @@ pub(crate) async fn assert_ai_tools_group(
       .find(|op| op.operation_id == name)
       .unwrap_or_else(|| panic!("unexpected tool {name}"));
     let params = tool["parameters"].as_array().expect("parameters array");
-    for param in expected.params {
+    assert_eq!(
+      params.len(),
+      expected.params.len(),
+      "AI tool {method} {path} parameter count mismatch"
+    );
+    for (actual, param) in params.iter().zip(expected.params.iter()) {
       assert!(
-        params.iter().any(|p| {
-          p["name"] == json!(param.name)
-            && p["in"] == json!(param.location)
-            && p["required"] == json!(param.required)
-        }),
-        "AI tool {method} {path} must expose {} param `{}`",
+        actual["name"] == json!(param.name)
+          && actual["in"] == json!(param.location)
+          && actual["required"] == json!(param.required)
+          && actual["schema"]["type"] == json!(param.schema_type),
+        "AI tool {method} {path} param mismatch: expected {} `{}` (required={}, type={}), got {actual}",
         param.location,
-        param.name
+        param.name,
+        param.required,
+        param.schema_type
       );
     }
     match expected.request_body_content_type {

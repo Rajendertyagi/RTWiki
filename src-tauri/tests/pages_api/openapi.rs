@@ -4,6 +4,39 @@ use super::common::manifest::{
 };
 use super::*;
 
+const PAGES_LIST_PARAMS: &[ExpectedParam] = &[
+  ExpectedParam {
+    name: "q",
+    location: "query",
+    required: false,
+    schema_type: "string",
+  },
+  ExpectedParam {
+    name: "limit",
+    location: "query",
+    required: false,
+    schema_type: "integer",
+  },
+  ExpectedParam {
+    name: "offset",
+    location: "query",
+    required: false,
+    schema_type: "integer",
+  },
+  ExpectedParam {
+    name: "template",
+    location: "query",
+    required: false,
+    schema_type: "string",
+  },
+  ExpectedParam {
+    name: "snippet",
+    location: "query",
+    required: false,
+    schema_type: "string",
+  },
+];
+
 const PAGES_SPEC: GroupManifestSpec = GroupManifestSpec {
   group_name: "pages",
   path_prefix: "/api/pages",
@@ -27,7 +60,7 @@ const PAGES_SPEC: GroupManifestSpec = GroupManifestSpec {
       operation_id: "getApiPages",
       method: "GET",
       path: "/api/pages",
-      params: &[],
+      params: PAGES_LIST_PARAMS,
       request_body_content_type: None,
       response_statuses: &["200", "400"],
     },
@@ -80,20 +113,20 @@ const PAGES_SPEC: GroupManifestSpec = GroupManifestSpec {
       response_statuses: &["200", "404"],
     },
     ExpectedOperation {
-      operation_id: "patchApiPagesById",
-      method: "PATCH",
-      path: "/api/pages/{id}",
-      params: &[PATH_ID_PARAM],
-      request_body_content_type: Some("application/json"),
-      response_statuses: &["200", "400"],
-    },
-    ExpectedOperation {
       operation_id: "deleteApiPagesById",
       method: "DELETE",
       path: "/api/pages/{id}",
       params: &[PATH_ID_PARAM],
       request_body_content_type: None,
       response_statuses: &["200", "404"],
+    },
+    ExpectedOperation {
+      operation_id: "patchApiPagesById",
+      method: "PATCH",
+      path: "/api/pages/{id}",
+      params: &[PATH_ID_PARAM],
+      request_body_content_type: Some("application/json"),
+      response_statuses: &["200", "400"],
     },
     ExpectedOperation {
       operation_id: "getApiPagesByIdAttachments",
