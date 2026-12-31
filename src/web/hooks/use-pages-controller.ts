@@ -41,6 +41,8 @@ import {
   recordMainEditorMissingConflict,
   recordMainEditorVersionConflict,
   resolveRelativeMoveTarget,
+  resolveSelectedPageView,
+  shouldRetainSelectedDocument,
   updateSummaryListFromDocument
 } from './pages-controller-reconcile.js'
 
@@ -239,15 +241,29 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   useEffect(() => {
     const err = selectedPageQuery.error
-    if (!selectedPageId || !err || !(err instanceof ApiError) || err.status !== 404) return
-    const current = selectedPageRef.current
-    if (current && current.id === selectedPageId) {
-      handleMissingSelected(selectedPageId, current.version, current.pageType)
-    } else {
-      setSelectedPageId(null)
-      setSelectedPage(null)
+    if (!selectedPageId || !err) return
+    if (err instanceof ApiError && err.status === 404) {
+      const current = selectedPageRef.current
+      if (current && current.id === selectedPageId) {
+        handleMissingSelected(selectedPageId, current.version, current.pageType)
+      } else {
+        setSelectedPageId(null)
+        setSelectedPage(null)
+      }
+      return
     }
-  }, [selectedPageId, selectedPageQuery.error, handleMissingSelected])
+    setSelectedPage((prev) =>
+      shouldRetainSelectedDocument(
+        prev,
+        selectedPageId,
+        true,
+        Boolean(isSelectedPageDirtyRef.current?.()),
+        isPageDocumentCurrent(queryClient, prev ?? undefined)
+      )
+        ? prev
+        : null
+    )
+  }, [selectedPageId, selectedPageQuery.error, handleMissingSelected, queryClient])
 
   useEffect(() => {
     if (!selectedPage) return
@@ -340,14 +356,16 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return
       }
       loadOwnerRef.current.mutationEpoch += 1
-      setPageDocumentCache(queryClient, result.page, expectedLifecycleGen)
+      const accepted = setPageDocumentCache(queryClient, result.page, expectedLifecycleGen)
       setPages((prev) => applyMoveToSummaryList(prev, result))
-      setSelectedPage((prev) =>
-        reconcileSelectedDocument(prev, result.page, {
-          allowHydrateFromNull: false,
-          isDirty: Boolean(isSelectedPageDirtyRef.current?.())
-        })
-      )
+      if (accepted) {
+        setSelectedPage((prev) =>
+          reconcileSelectedDocument(prev, result.page, {
+            allowHydrateFromNull: false,
+            isDirty: Boolean(isSelectedPageDirtyRef.current?.())
+          })
+        )
+      }
     },
     [queryClient]
   )
@@ -561,11 +579,8 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   const applyServerPage = useCallback(
     (page: PageDocument, source?: 'main' | 'quick-edit', expectedLifecycleGen?: number): void => {
-      if (expectedLifecycleGen !== undefined && getLifecycleGeneration() !== expectedLifecycleGen) {
-        return
-      }
+      if (!setPageDocumentCache(queryClient, page, expectedLifecycleGen)) return
       loadOwnerRef.current.mutationEpoch += 1
-      setPageDocumentCache(queryClient, page, expectedLifecycleGen)
       setPages((prev) => updateSummaryListFromDocument(prev, page))
       setSelectedPage((prev) =>
         reconcileSelectedDocument(prev, page, {
@@ -615,11 +630,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [applyServerPage]
   )
 
-  const savePageIdentity = useCallback(
+  const runPagePatch = useCallback(
     async (
       id: string,
-      icon: NoteIcon | null,
-      color: NoteColor | null,
+      patch: Parameters<typeof api.updatePage>[1],
+      fallbackError: string,
       expectedVersion?: number,
       source?: 'main' | 'quick-edit'
     ): Promise<PageDocument | null> => {
@@ -629,9 +644,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       try {
         const updated = await api.updatePage(
           id,
-          expectedVersion !== undefined
-            ? { icon, color, version: expectedVersion }
-            : { icon, color }
+          expectedVersion !== undefined ? { ...patch, version: expectedVersion } : patch
         )
         if (getLifecycleGeneration() !== startGen) return null
         applyServerPage(updated, source, startGen)
@@ -640,7 +653,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return updated
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
-        reportMutationError(err, 'Failed to update page identity', false)
+        reportMutationError(err, fallbackError, false)
         if (expectedVersion !== undefined && err instanceof api.PageVersionConflictError) {
           throw err
         }
@@ -648,6 +661,18 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       }
     },
     [applyServerPage, reportMutationError, scheduleReset]
+  )
+
+  const savePageIdentity = useCallback(
+    (
+      id: string,
+      icon: NoteIcon | null,
+      color: NoteColor | null,
+      expectedVersion?: number,
+      source?: 'main' | 'quick-edit'
+    ): Promise<PageDocument | null> =>
+      runPagePatch(id, { icon, color }, 'Failed to update page identity', expectedVersion, source),
+    [runPagePatch]
   )
 
   const savePageFlags = useCallback(
@@ -682,35 +707,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   const renamePage = useCallback(
-    async (
+    (
       id: string,
       title: string,
       expectedVersion?: number,
       source?: 'main' | 'quick-edit'
-    ): Promise<PageDocument | null> => {
-      const startGen = getLifecycleGeneration()
-      setMutationStatus('saving')
-      setMutationError(null)
-      try {
-        const updated = await api.updatePage(
-          id,
-          expectedVersion !== undefined ? { title, version: expectedVersion } : { title }
-        )
-        if (getLifecycleGeneration() !== startGen) return null
-        applyServerPage(updated, source, startGen)
-        setMutationStatus('saved')
-        scheduleReset()
-        return updated
-      } catch (err) {
-        if (getLifecycleGeneration() !== startGen) return null
-        reportMutationError(err, 'Failed to rename page', false)
-        if (expectedVersion !== undefined && err instanceof api.PageVersionConflictError) {
-          throw err
-        }
-        return null
-      }
-    },
-    [applyServerPage, reportMutationError, scheduleReset]
+    ): Promise<PageDocument | null> =>
+      runPagePatch(id, { title }, 'Failed to rename page', expectedVersion, source),
+    [runPagePatch]
   )
 
   const duplicatePage = useCallback(
@@ -810,21 +814,20 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     [refreshPages, reportMutationError, scheduleReset, queryClient]
   )
 
-  const effectiveSelectedPage =
-    selectedPageId === null
-      ? null
-      : selectedPage !== null && selectedPage.id === selectedPageId
-        ? selectedPage
-        : queryDoc
+  const {
+    selectedPage: effectiveSelectedPage,
+    selectedPageError,
+    selectedPageLoading
+  } = resolveSelectedPageView({
+    selectedPageId,
+    selectedPage,
+    queryDoc,
+    isError: selectedPageQuery.isError,
+    error: selectedPageQuery.error,
+    isDirty: Boolean(isSelectedPageDirtyRef.current?.()),
+    isCurrent: isPageDocumentCurrent(queryClient, selectedPage ?? undefined)
+  })
   selectedPageRef.current = effectiveSelectedPage
-  const selectedPageError =
-    selectedPageId !== null &&
-    effectiveSelectedPage === null &&
-    selectedPageQuery.error instanceof Error
-      ? selectedPageQuery.error.message
-      : null
-  const selectedPageLoading =
-    selectedPageId !== null && effectiveSelectedPage === null && selectedPageError === null
 
   return {
     pages,

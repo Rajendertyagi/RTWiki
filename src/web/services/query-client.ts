@@ -201,6 +201,7 @@ export function setPageDocumentCache(
   if (existing && doc.version < existing.version) {
     return false
   }
+  recordKnownSummaryVersion(client, doc.id, doc.version)
   client.setQueryData<PageDocument>(key, doc)
   return true
 }

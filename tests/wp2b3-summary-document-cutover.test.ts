@@ -1257,10 +1257,21 @@ describe('WP-2-B4 audit regressions', () => {
         // it must surface quick-edit-load-error instead.
         const prevRaf = globalThis.requestAnimationFrame
         const prevCancelRaf = globalThis.cancelAnimationFrame
+        const prevResizeObserver = globalThis.ResizeObserver
+        const prevGetComputedStyle = globalThis.getComputedStyle
         globalThis.requestAnimationFrame =
           prevRaf ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as never)
         globalThis.cancelAnimationFrame =
           prevCancelRaf ?? ((id: number) => clearTimeout(id as never))
+        globalThis.ResizeObserver =
+          prevResizeObserver ??
+          (class {
+            observe(): void {}
+            unobserve(): void {}
+            disconnect(): void {}
+          } as unknown as typeof ResizeObserver)
+        globalThis.getComputedStyle =
+          prevGetComputedStyle ?? dom.window.getComputedStyle.bind(dom.window)
         const qeContainer = dom.window.document.createElement('div')
         dom.window.document.body.appendChild(qeContainer)
         const qeRoot = createRoot(qeContainer)
@@ -1307,6 +1318,208 @@ describe('WP-2-B4 audit regressions', () => {
           qeContainer.remove()
           globalThis.requestAnimationFrame = prevRaf
           globalThis.cancelAnimationFrame = prevCancelRaf
+          globalThis.ResizeObserver = prevResizeObserver
+          globalThis.getComputedStyle = prevGetComputedStyle
+        }
+      } finally {
+        await act(async () => {
+          root.unmount()
+        })
+        container.remove()
+      }
+    })
+
+    it('evicts stale already-open clean editors on refresh failure, preserves dirty drafts, and rejects stale applyServerPage writes', async () => {
+      const React = await import('react')
+      domReact = React
+      const { act } = React as unknown as {
+        act: (cb: () => void | Promise<void>) => Promise<void>
+      }
+      const { createRoot } = await import('react-dom/client')
+      const { MantineProvider } = await import('@mantine/core')
+      const { QuickEditDialog } = await import('../src/web/features/workspace/quick-edit-dialog.js')
+
+      const idOpen = '57000000-0000-4000-8000-000000000001'
+      const docV1 = makeDoc(idOpen, {
+        version: 1,
+        title: 'Open Page',
+        content: JSON.stringify({ markdown: 'STALE_OPEN_V1' })
+      })
+      const docV2 = makeDoc(idOpen, {
+        version: 2,
+        title: 'Open Page v2',
+        content: JSON.stringify({ markdown: 'FRESH_OPEN_V2' })
+      })
+      let treeVersion = 1
+      let returnV2 = false
+      const isDirtyRef = { current: false }
+
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/pages/tree') {
+          const summary = pageDocumentToSummary(treeVersion === 1 ? docV1 : docV2)
+          return Promise.resolve(jsonResponse({ pages: [summary], total: 1 }))
+        }
+        if (url === `/api/pages/${idOpen}`) {
+          return Promise.resolve(jsonResponse({ page: returnV2 ? docV2 : docV1 }))
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }) as typeof fetch
+
+      const latestCtrlRef: { current: PagesController | null } = { current: null }
+      const container = dom.window.document.createElement('div')
+      dom.window.document.body.appendChild(container)
+      const root = createRoot(container)
+      try {
+        await act(async () => {
+          root.render(
+            React.createElement(
+              MantineProvider,
+              null,
+              React.createElement(
+                QueryClientProvider,
+                { client: appQueryClient },
+                React.createElement(AppGateHarness, {
+                  isDirtyRef,
+                  onController: (ctrl) => {
+                    latestCtrlRef.current = ctrl
+                  },
+                  onObservePair: () => {},
+                  onDashboardMount: () => {}
+                })
+              )
+            )
+          )
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 25))
+        })
+
+        // Open v1 cleanly in main editor.
+        await act(async () => {
+          latestCtrlRef.current?.selectPage(idOpen)
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 25))
+        })
+        expect(latestCtrlRef.current?.selectedPage?.version).toBe(1)
+
+        // Advance server tree to v2 while GET /api/pages/:id stays stuck on stale v1.
+        // Clean already-open main editor must evict stale v1 and surface selectedPageError.
+        treeVersion = 2
+        await act(async () => {
+          latestCtrlRef.current?.refreshPages()
+        })
+        await act(async () => {
+          await new Promise<void>((r) => setTimeout(r, 60))
+        })
+        expect(latestCtrlRef.current?.selectedPage).toBeNull()
+        expect(latestCtrlRef.current?.selectedPageError).toContain('stale version 1')
+
+        // applyServerPage must ignore stale v1 when knownSummaryVersions is v2,
+        // and settle cleanly when given current v2.
+        await act(async () => {
+          latestCtrlRef.current?.applyServerPage(docV1, 'main')
+        })
+        expect(latestCtrlRef.current?.selectedPage).toBeNull()
+        expect(latestCtrlRef.current?.pages[0]?.version).toBe(2)
+
+        returnV2 = true
+        await act(async () => {
+          await appQueryClient.refetchQueries({
+            queryKey: pageQueryKeys.document(idOpen),
+            exact: true
+          })
+          await new Promise<void>((r) => setTimeout(r, 25))
+        })
+        expect(latestCtrlRef.current?.selectedPage?.version).toBe(2)
+        await act(async () => {
+          latestCtrlRef.current?.applyServerPage(docV1, 'main')
+        })
+        expect(latestCtrlRef.current?.selectedPage?.version).toBe(2)
+        expect(latestCtrlRef.current?.selectedPage?.title).toBe('Open Page v2')
+
+        // Clean already-open QuickEditDialog at v2 -> tree advances to v3 while GET keeps returning v2
+        // -> QuickEditDialog must evict stale v2 and show quick-edit-load-error.
+        const docV3 = makeDoc(idOpen, {
+          version: 3,
+          title: 'Open Page v3',
+          content: JSON.stringify({ markdown: 'FRESH_OPEN_V3' })
+        })
+        const prevRaf = globalThis.requestAnimationFrame
+        const prevCancelRaf = globalThis.cancelAnimationFrame
+        const prevResizeObserver = globalThis.ResizeObserver
+        const prevGetComputedStyle = globalThis.getComputedStyle
+        globalThis.requestAnimationFrame =
+          prevRaf ?? ((cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as never)
+        globalThis.cancelAnimationFrame =
+          prevCancelRaf ?? ((id: number) => clearTimeout(id as never))
+        globalThis.ResizeObserver =
+          prevResizeObserver ??
+          (class {
+            observe(): void {}
+            unobserve(): void {}
+            disconnect(): void {}
+          } as unknown as typeof ResizeObserver)
+        globalThis.getComputedStyle =
+          prevGetComputedStyle ?? dom.window.getComputedStyle.bind(dom.window)
+        const qeContainer = dom.window.document.createElement('div')
+        dom.window.document.body.appendChild(qeContainer)
+        const qeRoot = createRoot(qeContainer)
+        try {
+          await act(async () => {
+            qeRoot.render(
+              React.createElement(
+                MantineProvider,
+                null,
+                React.createElement(
+                  QueryClientProvider,
+                  { client: appQueryClient },
+                  React.createElement(QuickEditDialog, {
+                    initialStack: [idOpen],
+                    pages: [pageDocumentToSummary(docV2)],
+                    linkablePages: [pageDocumentToSummary(docV2)],
+                    onClose: () => {},
+                    onSaveContent: async () => docV2,
+                    onPageReplaced: () => {},
+                    onRenamePage: async () => docV2,
+                    onSaveIdentity: async () => docV2,
+                    onDeleteRequest: () => {},
+                    onDuplicate: () => {},
+                    refreshPages: () => {},
+                    mainPageId: null,
+                    onOpenInTab: async () => true
+                  })
+                )
+              )
+            )
+          })
+          await act(async () => {
+            await new Promise<void>((r) => setTimeout(r, 30))
+          })
+          expect(
+            dom.window.document.querySelector('[data-testid="quick-edit-load-error"]')
+          ).toBeNull()
+
+          // Advance knownSummaryVersions to v3 while GET keeps returning v2 -> retries exhaust -> error shown.
+          await act(async () => {
+            reconcileDocumentCacheWithSummaries(appQueryClient, [pageDocumentToSummary(docV3)], {
+              isUnfiltered: false
+            })
+            await new Promise<void>((r) => setTimeout(r, 60))
+          })
+          expect(
+            dom.window.document.querySelector('[data-testid="quick-edit-load-error"]')
+          ).not.toBeNull()
+        } finally {
+          await act(async () => {
+            qeRoot.unmount()
+          })
+          qeContainer.remove()
+          globalThis.requestAnimationFrame = prevRaf
+          globalThis.cancelAnimationFrame = prevCancelRaf
+          globalThis.ResizeObserver = prevResizeObserver
+          globalThis.getComputedStyle = prevGetComputedStyle
         }
       } finally {
         await act(async () => {

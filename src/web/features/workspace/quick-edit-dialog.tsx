@@ -15,6 +15,10 @@ import { IconArrowLeft, IconArrowsMaximize } from '@tabler/icons-react'
 import { QueryClientContext, useQuery } from '@tanstack/react-query'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
+import {
+  recordEditorMissingConflict,
+  recordEditorVersionConflict
+} from '../../hooks/pages-controller-reconcile.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
 import {
   isCloseQuiesced,
@@ -22,7 +26,6 @@ import {
   type SurfaceSettlementSnapshot
 } from '../../services/close-quiesce.js'
 import { ApiError } from '../../services/http.js'
-import { getConflictRecord, recordConflict } from '../../services/pages-conflict.js'
 import {
   appQueryClient,
   isPageDocumentCurrent,
@@ -147,7 +150,11 @@ export function QuickEditDialog({
       ? pageQuery.data
       : null
 
-  if (adoptedSnapshot !== null && adoptedSnapshot.id === currentId) {
+  if (
+    adoptedSnapshot !== null &&
+    adoptedSnapshot.id === currentId &&
+    isPageDocumentCurrent(queryClient, adoptedSnapshot)
+  ) {
     const prev = lastSnapshotRef.current
     if (
       prev === null ||
@@ -165,6 +172,14 @@ export function QuickEditDialog({
       lastSnapshotRef.current = livePage
     }
   }
+  if (
+    lastSnapshotRef.current?.id === currentId &&
+    pageQuery.isError &&
+    !isDirtyRef.current &&
+    !isPageDocumentCurrent(queryClient, lastSnapshotRef.current)
+  ) {
+    lastSnapshotRef.current = null
+  }
   // Keep the last snapshot mounted while dirty or if a refetch is in flight.
   const currentPage = lastSnapshotRef.current?.id === currentId ? lastSnapshotRef.current : livePage
 
@@ -178,20 +193,13 @@ export function QuickEditDialog({
     )
     if (externalVersion > currentPage.version) {
       if (isDirtyRef.current) {
-        const existing = getConflictRecord(currentPage.id, 'quick-edit')
-        if (!existing || existing.serverVersion !== externalVersion) {
-          recordConflict({
-            pageId: currentPage.id,
-            editorId: 'quick-edit',
-            actionKind: 'content',
-            offeredVersion: currentPage.version,
-            serverVersion: externalVersion,
-            localContent: null,
-            pageType: currentPage.pageType,
-            localRevision: 0,
-            message: 'This page was changed elsewhere, so your changes were not saved.'
-          })
-        }
+        recordEditorVersionConflict(
+          currentPage.id,
+          'quick-edit',
+          currentPage.version,
+          externalVersion,
+          currentPage.pageType
+        )
       } else if (liveSummary && liveSummary.version > currentPage.version) {
         void queryClient.invalidateQueries({
           queryKey: pageQueryKeys.document(currentId),
@@ -219,18 +227,7 @@ export function QuickEditDialog({
     if (err instanceof ApiError && err.status === 404) {
       const snap = lastSnapshotRef.current
       if (snap && snap.id === currentId && isDirtyRef.current) {
-        recordConflict({
-          pageId: currentId,
-          editorId: 'quick-edit',
-          actionKind: 'content',
-          offeredVersion: snap.version,
-          serverVersion: null,
-          localContent: null,
-          pageType: snap.pageType,
-          localRevision: 0,
-          serverMissing: true,
-          message: 'This page was deleted elsewhere. Your unsaved edits are still here.'
-        })
+        recordEditorMissingConflict(currentId, 'quick-edit', snap.version, snap.pageType)
       } else {
         onClose()
       }

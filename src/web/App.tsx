@@ -335,12 +335,16 @@ export function App(): JSX.Element {
   // Persist workspace metadata after every meaningful navigation change.
   // Defined after the comment above; mirrors for expansion writes live
   // with that state's declarations.
-  const selectedId = controller.selectedPage?.id ?? null
+  const selectedId = controller.selectedPageId
 
   // Any selection (tree click, dashboard card, create, duplicate) opens or
   // activates that page's tab. openInTabs deduplicates by page id.
   useEffect(() => {
-    const page = controller.selectedPage
+    const page =
+      controller.selectedPage ??
+      (controller.selectedPageId
+        ? (controller.pages.find((p) => p.id === controller.selectedPageId) ?? null)
+        : null)
     if (!page) return
     setOpenTabs((prev) => {
       const next = openInTabs(prev, page, UI_TEXT.untitledPage)
@@ -349,7 +353,7 @@ export function App(): JSX.Element {
       }
       return next
     })
-  }, [controller.selectedPage])
+  }, [controller.selectedPage, controller.selectedPageId, controller.pages])
 
   // Display-only parent chain for the open page (Workspace Hierarchy).
   // Kept as {id,title} pairs so the status-bar breadcrumb can navigate;
@@ -525,7 +529,7 @@ export function App(): JSX.Element {
   // flushQuietly — it is not duplicated here).
   useEffect(() => {
     const processPopState = (targetId: string | null): void => {
-      const currentId = controller.selectedPage?.id ?? null
+      const currentId = controller.selectedPageId
       if (targetId === currentId) {
         isPopstateRef.current = false
         return
@@ -947,7 +951,7 @@ export function App(): JSX.Element {
         quickEditStack?.[quickEditStack.length - 1] ??
         null
       const affectsEditor =
-        (controller.selectedPage !== null && targetIds.includes(controller.selectedPage.id)) ||
+        (controller.selectedPageId !== null && targetIds.includes(controller.selectedPageId)) ||
         (qeId !== null && targetIds.includes(qeId))
       if (affectsEditor && !(await flushQuietly())) {
         setDeleteTarget(null)
@@ -960,7 +964,7 @@ export function App(): JSX.Element {
           return
         }
         // Close tabs for exactly the pages the server trashed.
-        const activeId = controller.selectedPage?.id ?? null
+        const activeId = controller.selectedPageId
         const tabResult = closeManyInTabs(openTabs, trashedIds, activeId)
         setOpenTabs(tabResult.tabs)
         if (tabResult.activatePageId !== activeId) {
@@ -978,9 +982,9 @@ export function App(): JSX.Element {
         return
       }
       if (qeId === deleteTarget.id) setQuickEditStack(null)
-      const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPage?.id ?? null)
+      const tabResult = closeInTabs(openTabs, deleteTarget.id, controller.selectedPageId)
       setOpenTabs(tabResult.tabs)
-      if (tabResult.activatePageId !== (controller.selectedPage?.id ?? null)) {
+      if (tabResult.activatePageId !== controller.selectedPageId) {
         statusStore.clearEditorStatus()
         controller.selectPage(tabResult.activatePageId)
         syncHistory(tabResult.activatePageId, isPopstateRef.current, committedHistoryRef)
@@ -994,10 +998,10 @@ export function App(): JSX.Element {
 
   const handleTabClose = async (pageId: string): Promise<void> => {
     if (isCloseQuiesced()) return
-    const isActive = controller.selectedPage?.id === pageId
+    const isActive = controller.selectedPageId === pageId
     if (isActive && !(await flushQuietly())) return
     debugLog('navigation', 'nav_tab_closed', { pageId })
-    const result = closeInTabs(openTabs, pageId, controller.selectedPage?.id ?? null)
+    const result = closeInTabs(openTabs, pageId, controller.selectedPageId)
     setOpenTabs(result.tabs)
     if (isActive) {
       statusStore.clearEditorStatus()
@@ -1107,7 +1111,7 @@ export function App(): JSX.Element {
   const tabStripNode = (
     <TabStrip
       tabs={openTabs}
-      activePageId={controller.selectedPage?.id ?? null}
+      activePageId={controller.selectedPageId}
       onSelect={(id) => {
         debugLog('ui', 'ui_tab_select', { tabId: id ?? undefined })
         void handleSelectPage(id)
@@ -1302,13 +1306,13 @@ export function App(): JSX.Element {
               page={controller.selectedPage}
               linkablePages={linkablePages}
               onOpenPageLink={(id) => void handleSelectPage(id)}
-              onQuickEditPage={(id) => void openQuickEdit(id, controller.selectedPage?.id ?? null)}
+              onQuickEditPage={(id) => void openQuickEdit(id, controller.selectedPageId)}
               onSaveContent={(id, content, expectedVersion) =>
                 controller.savePageContent(id, content, expectedVersion, 'main')
               }
               onPageReplaced={controller.applyServerPage}
               onHistoryRestored={() => {
-                const id = controller.selectedPage?.id
+                const id = controller.selectedPageId
                 if (id) controller.selectPage(id)
                 controller.refreshPages()
               }}
@@ -1411,7 +1415,7 @@ export function App(): JSX.Element {
           onDeleteRequest={handleDeleteRequest}
           onDuplicate={(id) => void handleDuplicate(id)}
           refreshPages={controller.refreshPages}
-          mainPageId={controller.selectedPage?.id ?? null}
+          mainPageId={controller.selectedPageId}
           onOpenInTab={handleQuickEditOpenInTab}
           onCreatePage={async (title) => {
             const created = await controller.createPage(title, 'rich')

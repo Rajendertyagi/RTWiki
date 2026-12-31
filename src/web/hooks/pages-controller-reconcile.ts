@@ -232,17 +232,18 @@ export function mergeSummariesPreservingNewer(
     return existing && existing.version > item.version ? existing : item
   })
 }
-export function recordMainEditorVersionConflict(
+export function recordEditorVersionConflict(
   pageId: string,
+  editorId: 'main' | 'quick-edit',
   offeredVersion: number,
   serverVersion: number,
   pageType: PageDocument['pageType']
 ): void {
-  const existing = getConflictRecord(pageId, 'main')
+  const existing = getConflictRecord(pageId, editorId)
   if (!existing || existing.serverVersion !== serverVersion) {
     recordConflict({
       pageId,
-      editorId: 'main',
+      editorId,
       actionKind: 'content',
       offeredVersion,
       serverVersion,
@@ -254,14 +255,24 @@ export function recordMainEditorVersionConflict(
   }
 }
 
-export function recordMainEditorMissingConflict(
+export function recordMainEditorVersionConflict(
   pageId: string,
+  offeredVersion: number,
+  serverVersion: number,
+  pageType: PageDocument['pageType']
+): void {
+  recordEditorVersionConflict(pageId, 'main', offeredVersion, serverVersion, pageType)
+}
+
+export function recordEditorMissingConflict(
+  pageId: string,
+  editorId: 'main' | 'quick-edit',
   offeredVersion: number,
   pageType: PageDocument['pageType']
 ): void {
   recordConflict({
     pageId,
-    editorId: 'main',
+    editorId,
     actionKind: 'content',
     offeredVersion,
     serverVersion: null,
@@ -271,6 +282,58 @@ export function recordMainEditorMissingConflict(
     serverMissing: true,
     message: 'This page was deleted elsewhere. Your unsaved edits are still here.'
   })
+}
+
+export function recordMainEditorMissingConflict(
+  pageId: string,
+  offeredVersion: number,
+  pageType: PageDocument['pageType']
+): void {
+  recordEditorMissingConflict(pageId, 'main', offeredVersion, pageType)
+}
+
+export function shouldRetainSelectedDocument(
+  selectedPage: PageDocument | null,
+  selectedPageId: string | null,
+  isError: boolean,
+  isDirty: boolean,
+  isCurrent: boolean
+): boolean {
+  return (
+    selectedPage !== null &&
+    selectedPage.id === selectedPageId &&
+    (!isError || isDirty || isCurrent)
+  )
+}
+
+export function resolveSelectedPageView(args: {
+  selectedPageId: string | null
+  selectedPage: PageDocument | null
+  queryDoc: PageDocument | null
+  isError: boolean
+  error: unknown
+  isDirty: boolean
+  isCurrent: boolean
+}): {
+  selectedPage: PageDocument | null
+  selectedPageError: string | null
+  selectedPageLoading: boolean
+} {
+  const retain = shouldRetainSelectedDocument(
+    args.selectedPage,
+    args.selectedPageId,
+    args.isError,
+    args.isDirty,
+    args.isCurrent
+  )
+  const effective = args.selectedPageId === null ? null : retain ? args.selectedPage : args.queryDoc
+  const selectedPageError =
+    args.selectedPageId !== null && effective === null && args.error instanceof Error
+      ? args.error.message
+      : null
+  const selectedPageLoading =
+    args.selectedPageId !== null && effective === null && selectedPageError === null
+  return { selectedPage: effective, selectedPageError, selectedPageLoading }
 }
 
 export function reconcileSelectedDocument(

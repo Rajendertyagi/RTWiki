@@ -274,12 +274,12 @@ Measured in headless Chromium (`1440x900`, `2026-12-31T05:25:53Z`) against fresh
 
 Executed via `scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1` against an isolated temp directory outside the repository (`5/5` runs `DESKTOP SMOKE TEST PASSED`, release `rtwiki.exe` `32,344,576` bytes):
 
-| Metric | WP-2-B0 Cold Median (§3) | WP-2-B4 Cold Median (Range) | WP-2-B0 Warm Median (§3) | WP-2-B4 Warm Median (Range) |
+| Metric | WP-2-B0 Cold Median (§6.1) | WP-2-B4 Cold Median (Range) | WP-2-B0 Warm Median (§6.1) | WP-2-B4 Warm Median (Range) |
 |---|---|---|---|---|
-| `time_to_health_ms` | 3,439 ms (`3,364–3,476`) | **3,323 ms** (`3,313–3,465 ms`) | 3,021 ms (`3,020–3,117`) | **3,026 ms** (`3,012–3,036 ms`) |
-| Shell Private WS (`MiB`) | 9.30 MiB (`9.20–10.51`) | **9.43 MiB** (`9.39–10.20 MiB`) | 9.49 MiB (`8.54–9.67`) | **9.41 MiB** (`9.38–9.48 MiB`) |
-| WebView2 Private WS (`MiB`) | 137.75 MiB (`137.38–138.88`) | **138.45 MiB** (`137.91–139.18 MiB`) | 137.83 MiB (`2.83*–142.80`) | **139.41 MiB** (`138.29–143.77 MiB`) |
-| Combined Private WS (`MiB`) | 147.05 MiB (`146.58–149.39`) | **147.88 MiB** (`147.34–149.38 MiB`) | 147.40 MiB (`11.38*–152.47`) | **148.82 MiB** (`147.77–153.18 MiB`) |
+| `time_to_health_ms` | 3,250 ms (`3,233–3,291 ms`) | **3,323 ms** (`3,313–3,465 ms`) | 3,014 ms (`3,013–3,023 ms`) | **3,026 ms** (`3,012–3,036 ms`) |
+| Shell Private WS (`MiB`) | 9.28 MiB (`9.21–9.80 MiB`) | **9.43 MiB** (`9.39–10.20 MiB`) | 9.63 MiB (`9.34–9.78 MiB`) | **9.41 MiB** (`9.38–9.48 MiB`) |
+| WebView2 Private WS (`MiB`) | 137.46 MiB (`136.55–138.55 MiB`) | **138.45 MiB** (`137.91–139.18 MiB`) | 138.45 MiB (`136.73–141.94 MiB`) | **139.41 MiB** (`138.29–143.77 MiB`) |
+| Combined Private WS (`MiB`) | 146.92 MiB (`145.96–147.77 MiB`) | **147.88 MiB** (`147.34–149.38 MiB`) | 148.08 MiB (`146.37–151.71 MiB`) | **148.82 MiB** (`147.77–153.18 MiB`) |
 
 #### Raw WP-2-B4 Desktop Smoke Observations
 
