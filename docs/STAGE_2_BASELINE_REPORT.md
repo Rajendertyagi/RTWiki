@@ -290,3 +290,21 @@ Executed via `scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-deskto
 | 3 | 3,465 | 9.42 | 138.45 (6) | 147.88 | 3,036 | 9.41 | 139.41 (6) | 148.82 |
 | 4 | 3,323 | 9.39 | 138.90 (6) | 148.29 | 3,034 | 9.48 | 138.63 (6) | 148.12 |
 | 5 | 3,321 | 9.43 | 137.91 (6) | 147.34 | 3,026 | 9.38 | 141.13 (6) | 150.51 |
+
+---
+
+## 8. WP-2-C Write-Reduction Benchmarks
+
+Measured via the existing Stage 2 Rust benchmark harness (`src-tauri/tests/stage2_baseline_bench.rs`, test `wp2c_write_reduction_benchmarks`) on a `117,371`-byte Rich document containing internal links (`n = 20` saves per scenario):
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --locked --profile release-test --test stage2_baseline_bench wp2c_write_reduction_benchmarks -- --nocapture --include-ignored
+```
+
+| Scenario (`n = 20`, `117,371`-byte Rich doc) | Pre-WP-2-C Baseline | Initial WP-2-C (`b8310db`) | Hardened WP-2-C (`b332fe7`) | Post-Audit WP-2-C (`release-test`) | Delta vs. Pre-WP-2-C |
+|---|---|---|---|---|---|
+| Unchanged save (title + large content) | `p50 4.798 ms` / `p95 5.581 ms`, `139` changes (`7.0/save`), `version=21` | `p50 2.086 ms` / `p95 3.150 ms`, `0` changes (`0.0/save`), `version=1` | `p50 2.210 ms` / `p95 4.129 ms`, `0` changes (`0.0/save`), `version=1` | **`p50 2.254 ms` / `p95 2.753 ms`**, **`0` changes (`0.0/save`)**, `version=1` | **2.13x faster P50 (-53.0%), -100% SQLite writes** |
+| Metadata-only save (large page) | `p50 2.663 ms` / `p95 3.542 ms`, `100` changes (`5.0/save`), `version=41` | `p50 3.066 ms` / `p95 5.771 ms`, `79` changes (`4.0/save`), `version=21` | `p50 2.554 ms` / `p95 4.087 ms`, `79` changes (`4.0/save`), `version=21` | **`p50 2.518 ms` / `p95 3.144 ms`**, **`79` changes (`4.0/save`)**, `version=21` | **-5.4% P50, -21.0% total changes (`-1.0/save`, skips `search_index` / `page_links` / `page_preview`)** |
+| Mixed title + unchanged large content | `p50 4.755 ms` / `p95 7.233 ms`, `140` changes (`7.0/save`), `version=61` | `p50 4.641 ms` / `p95 6.381 ms`, `100` changes (`5.0/save`), `version=41` | `p50 3.815 ms` / `p95 7.465 ms`, `100` changes (`5.0/save`), `version=41` | **`p50 4.478 ms` / `p95 5.879 ms`**, **`100` changes (`5.0/save`)**, `version=41` | **-5.8% P50, -28.6% total changes (`-2.0/save`, verifies `search_index` on supplied content while skipping `page_links` / `page_preview`)** |
+
+*(Raw Post-Audit `release-test` timings — unchanged save: `min=1.947ms p50=2.254ms p95=2.753ms max=2.998ms | total_changes=0 (0.0/save) version_after=1`; metadata-only save: `min=2.199ms p50=2.518ms p95=3.144ms max=3.377ms | total_changes=79 (4.0/save) version_after=21`; mixed title + unchanged large content: `min=3.643ms p50=4.478ms p95=5.879ms max=12.942ms | total_changes=100 (5.0/save) version_after=41`.)*

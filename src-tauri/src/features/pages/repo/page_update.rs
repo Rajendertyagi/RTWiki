@@ -208,48 +208,70 @@ where
     None
   };
 
-  if !any_page_column_changed {
-    let search_index = if fields.content.is_some()
-      || fields.page_type.is_some()
-      || fields.search_content.is_some()
-    {
+  let content_or_type_changed = changed_content.is_some() || changed_page_type.is_some();
+  let search_index =
+    if fields.content.is_some() || fields.page_type.is_some() || fields.search_content.is_some() {
       let expected_content = match search_strategy {
         SearchPlanStrategy::ServiceExtract(extract) => Some(Cow::Owned(extract(
           conn,
-          existing.page_type,
-          &existing.content,
+          effective_type,
+          effective_content,
         )?)),
-        SearchPlanStrategy::RepoDirect => fields.search_content.as_deref().map(Cow::Borrowed),
-      };
-      if let Some(expected) = expected_content {
-        let current = query_search_index_row(conn, &existing.id)?;
-        if current.as_ref().map(|(t, c)| (t.as_str(), c.as_str()))
-          == Some((existing.title.as_str(), expected.as_ref()))
-        {
-          SearchIndexAction::None
-        } else {
-          SearchIndexAction::Upsert {
-            title: &existing.title,
-            content: expected,
+        SearchPlanStrategy::RepoDirect => {
+          if let Some(explicit) = fields.search_content.as_deref() {
+            Some(Cow::Borrowed(explicit))
+          } else if content_or_type_changed {
+            Some(Cow::Borrowed(effective_content))
+          } else {
+            None
           }
         }
+      };
+      if let Some(expected) = expected_content {
+        match query_search_index_row(conn, &existing.id)? {
+          Some((stored_title, stored_content))
+            if stored_title == effective_title && stored_content == expected.as_ref() =>
+          {
+            SearchIndexAction::None
+          }
+          Some((_, stored_content)) if stored_content == expected.as_ref() => {
+            SearchIndexAction::UpdateTitleOnly {
+              title: effective_title,
+            }
+          }
+          _ => SearchIndexAction::Upsert {
+            title: effective_title,
+            content: expected,
+          },
+        }
       } else {
+        // Repo-direct save with supplied-but-unchanged content/page_type and no explicit
+        // `search_content`: preserve extracted `search_index.content` while repairing
+        // a missing row or stale/changed title.
         plan_title_preserving_search(
           conn,
           existing,
-          &existing.title,
+          effective_title,
           SearchPlanStrategy::repo_direct(),
-          false,
+          changed_title.is_some(),
         )?
       }
     } else if fields.title.is_some() {
-      // Explicitly limited scope on unchanged title-only saves: check row
-      // existence and title match without re-extracting large document bodies.
-      plan_title_preserving_search(conn, existing, &existing.title, search_strategy, false)?
+      // Explicitly limited scope when only title (and optional metadata) is supplied:
+      // verify row existence and title match without re-extracting large document bodies.
+      plan_title_preserving_search(
+        conn,
+        existing,
+        effective_title,
+        search_strategy,
+        changed_title.is_some(),
+      )?
     } else {
+      // Pure metadata-only save (icon/color/is_template/is_snippet): search index untouched.
       SearchIndexAction::None
     };
 
+  if !any_page_column_changed {
     if preview_text.is_none() && search_index == SearchIndexAction::None && outgoing_links.is_none()
     {
       return Ok(PageUpdatePlan::Noop);
@@ -261,34 +283,6 @@ where
       outgoing_links,
     }));
   }
-
-  let search_index = if changed_content.is_some()
-    || changed_page_type.is_some()
-    || fields.search_content.is_some()
-  {
-    match search_strategy {
-      SearchPlanStrategy::ServiceExtract(extract) => SearchIndexAction::Upsert {
-        title: effective_title,
-        content: Cow::Owned(extract(conn, effective_type, effective_content)?),
-      },
-      SearchPlanStrategy::RepoDirect => SearchIndexAction::Upsert {
-        title: effective_title,
-        content: Cow::Borrowed(
-          fields
-            .search_content
-            .as_deref()
-            .unwrap_or(effective_content),
-        ),
-      },
-    }
-  } else if changed_title.is_some() {
-    // Preserve extracted `search_index.content` on title-only mutations;
-    // repair with full upsert only if the search row is missing.
-    plan_title_preserving_search(conn, existing, effective_title, search_strategy, true)?
-  } else {
-    // Metadata-only mutation (icon/color/is_template/is_snippet): search index untouched.
-    SearchIndexAction::None
-  };
   Ok(PageUpdatePlan::Mutate(PageMutationPlan {
     title: changed_title,
     content: changed_content,

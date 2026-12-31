@@ -64,11 +64,8 @@ pub(super) fn append_attachment_reference(
 ) -> String {
   let url = format!("/api/attachments/{attachment_id}");
   match parse_stored_json(stored_content) {
-    // A stored rich document is an array of blocks: append one paragraph
-    // block holding the reference and re-serialise. `parse_stored_json` is
-    // the iterative parser, so a document nested past serde_json's 128-level
-    // recursion limit still parses and is preserved, never corrupted by the
-    // raw-Markdown fallback below.
+    // Rich document (block array): append a paragraph link block via the
+    // iterative parser so deeply nested trees never hit serde_json's 128-level limit.
     Some(serde_json::Value::Array(mut blocks)) => {
       blocks.push(serde_json::json!({
           "type": "paragraph",
@@ -86,8 +83,7 @@ pub(super) fn append_attachment_reference(
       release_stored_json(document);
       rendered
     }
-    // Valid JSON that is not a block array (Markdown/HTML wrappers, a stray
-    // object): keep Bun's raw-text fallback, releasing the discarded parse.
+    // Non-array JSON (Markdown/HTML wrappers, etc.): keep raw-text fallback.
     Some(other) => {
       release_stored_json(other);
       format!("{stored_content}\n\n[{display_name}]({url})\n")
@@ -104,6 +100,38 @@ pub fn commit_prepared_import_core(
   conn: &mut rusqlite::Connection,
   prepared: &PreparedImport,
 ) -> Result<CommittedImport, CommitError> {
+  let attach_target = if let Some(attach) = &prepared.attach_to_page {
+    if !(1..=MAX_SAFE_JS_INT).contains(&attach.expected_version) {
+      return Err(CommitError::Validation(
+        "A page version is required: reload the page and try again".to_string(),
+      ));
+    }
+    let target = get_page_core(conn, &attach.page_id)
+      .map_err(map_commit_page_error)?
+      .ok_or_else(|| {
+        CommitError::Refused(IngestFailure::reject(
+          IngestRejectionReason::ParentNotFound,
+          404,
+          "Parent page not found",
+        ))
+      })?;
+    if !matches!(target.page_type, PageType::Rich | PageType::Markdown) {
+      return Err(CommitError::Validation(
+        "Attachments can only be added to notes and Markdown pages.".to_string(),
+      ));
+    }
+    if target.version != attach.expected_version {
+      return Err(CommitError::Refused(IngestFailure::reject(
+        IngestRejectionReason::VersionConflict,
+        409,
+        "That page changed since you opened it. Reload it and try again.",
+      )));
+    }
+    Some((attach, target))
+  } else {
+    None
+  };
+
   attachments_repo::insert_attachment_core(
     conn,
     &attachments_repo::NewAttachment {
@@ -175,33 +203,7 @@ pub fn commit_prepared_import_core(
     .map_err(|err| CommitError::Internal(page_error_from_attachment(err)))?;
   }
 
-  if let Some(attach) = &prepared.attach_to_page {
-    if !(1..=MAX_SAFE_JS_INT).contains(&attach.expected_version) {
-      return Err(CommitError::Validation(
-        "A page version is required: reload the page and try again".to_string(),
-      ));
-    }
-    let target = get_page_core(conn, &attach.page_id)
-      .map_err(map_commit_page_error)?
-      .ok_or_else(|| {
-        CommitError::Refused(IngestFailure::reject(
-          IngestRejectionReason::ParentNotFound,
-          404,
-          "Parent page not found",
-        ))
-      })?;
-    if !matches!(target.page_type, PageType::Rich | PageType::Markdown) {
-      return Err(CommitError::Validation(
-        "Attachments can only be added to notes and Markdown pages.".to_string(),
-      ));
-    }
-    if target.version != attach.expected_version {
-      return Err(CommitError::Refused(IngestFailure::reject(
-        IngestRejectionReason::VersionConflict,
-        409,
-        "That page changed since you opened it. Reload it and try again.",
-      )));
-    }
+  if let Some((attach, target)) = attach_target {
     let before_search_content =
       search_content_for_page_core(conn, &target.page_type, &target.content)
         .map_err(map_commit_page_error)?;
@@ -228,9 +230,14 @@ pub fn commit_prepared_import_core(
       version: attach.expected_version,
       ..Default::default()
     };
-    let s = SearchPlanStrategy::repo_direct();
-    let plan =
-      plan_page_update_core(conn, &target, &fields, s, false).map_err(map_commit_page_error)?;
+    let plan = plan_page_update_core(
+      conn,
+      &target,
+      &fields,
+      SearchPlanStrategy::repo_direct(),
+      false,
+    )
+    .map_err(map_commit_page_error)?;
     execute_page_update_plan_core(conn, &target, &plan).map_err(map_commit_page_error)?;
     log_operation_core(
       conn,
@@ -254,16 +261,11 @@ pub fn commit_prepared_import_core(
 pub(super) fn page_error_from_attachment(
   err: crate::features::attachments::models::AttachmentError,
 ) -> PageError {
-  match err {
-    crate::features::attachments::models::AttachmentError::Database(core) => {
-      PageError::Database(core)
-    }
-  }
+  let crate::features::attachments::models::AttachmentError::Database(core) = err;
+  PageError::Database(core)
 }
 
-/// `BEGIN IMMEDIATE`, run `f`, `COMMIT` on success, `ROLLBACK` on any
-/// failure or panic: the one shared helper in [`crate::core::db`], keeping
-/// the richer [`CommitError`] (refusal / validation / internal) intact.
+/// Shared `BEGIN IMMEDIATE` transaction wrapper preserving [`CommitError`].
 pub(super) fn with_commit_tx<T>(
   conn: &mut rusqlite::Connection,
   f: impl FnOnce(&mut rusqlite::Connection) -> Result<T, CommitError>,
@@ -271,8 +273,7 @@ pub(super) fn with_commit_tx<T>(
   crate::core::db::with_immediate_tx(conn, f)
 }
 
-/// Commits one prepared import in a single transaction
-/// (`commitPreparedImport`).
+/// Commits one prepared import in a single transaction (`commitPreparedImport`).
 pub async fn commit_prepared_import(
   worker: &DbWorker,
   prepared: PreparedImport,
@@ -287,9 +288,7 @@ pub async fn commit_prepared_import(
     .map_err(|err| CommitError::Internal(PageError::Database(err)))?
 }
 
-/// Commits every prepared import in ONE transaction
-/// (`commitPreparedImports`): the confirm path. Any failure rolls the whole
-/// set back, so no partial import is ever observable.
+/// Commits every prepared import atomically in one transaction (`commitPreparedImports`).
 pub async fn commit_prepared_imports(
   worker: &DbWorker,
   prepareds: Vec<PreparedImport>,
@@ -312,9 +311,7 @@ pub async fn commit_prepared_imports(
 mod tests {
   use super::*;
 
-  /// The shared helper's contract that the manual copy lacked: a panic
-  /// inside the commit closure rolls back and leaves the connection out of
-  /// the transaction, so the next job on the single writer still works.
+  /// A panic inside the commit closure rolls back and leaves the connection usable.
   #[test]
   fn a_panicking_commit_rolls_back_and_leaves_the_connection_usable() {
     let mut conn = rusqlite::Connection::open_in_memory().expect("open");
@@ -342,9 +339,7 @@ mod tests {
     assert_eq!(count, 1);
   }
 
-  // -------------------------------------------------------------------------
   // append_attachment_reference: stored-JSON parsing without depth corruption
-  // -------------------------------------------------------------------------
 
   /// A stored rich document (block array) nested `depth` levels through
   /// `children`, one block per level.

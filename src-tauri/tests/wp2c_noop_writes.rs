@@ -7,6 +7,10 @@ mod common;
 use common::{test_logger, TempDir};
 use rtwiki_lib::core::db::DbWorker;
 use rtwiki_lib::core::error::CoreError;
+use rtwiki_lib::features::import::models::{
+  AttachToPage, IngestRejectionReason, PreparedAttachment, PreparedImport,
+};
+use rtwiki_lib::features::import::pipeline::{commit_prepared_import_core, CommitError};
 use rtwiki_lib::features::pages::diagrams::{update_diagram_source, VisualPageDiagramLanguage};
 use rtwiki_lib::features::pages::models::{
   ConvertPageInput, CreatePageInput, NoteColor, NoteIcon, PageError, PageType, UpdatePageInput,
@@ -951,6 +955,210 @@ async fn title_and_metadata_mutations_preserve_extracted_search_and_repair_missi
     search_row(&worker, &page.id).await,
     Some(("Gamma".to_string(), "searchable plain text".to_string()))
   );
+
+  worker.close(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn mixed_save_with_supplied_unchanged_content_repairs_stale_search_and_preserves_repo_direct()
+{
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let page = service::create_page(
+    &worker,
+    &create_input("Alpha", PageType::Rich, &rich_doc("searchable plain text")),
+  )
+  .await
+  .expect("create");
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Alpha".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Corrupt search_index.content, then perform a mixed service save that mutates metadata
+  // while supplying the unchanged content: search_index must be repaired in the same tx.
+  let corrupt_id = page.id.clone();
+  worker
+    .submit(move |conn| {
+      conn.execute(
+        "UPDATE search_index SET content = 'corrupted stale text' WHERE page_id = ?1",
+        params![corrupt_id],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("corrupt search row");
+  let v2 = service::update_page(
+    &worker,
+    &page.id,
+    &UpdatePageInput {
+      title: None,
+      content: Some(page.content.clone()),
+      icon: Some(Some(NoteIcon::Book)),
+      color: None,
+      is_template: None,
+      is_snippet: None,
+      version: 1,
+    },
+    None,
+  )
+  .await
+  .expect("mixed metadata + unchanged content")
+  .expect("page");
+  assert_eq!(v2.version, 2);
+  assert_eq!(v2.icon, Some(NoteIcon::Book));
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Alpha".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Corrupt search_index.content again, then change title while supplying unchanged content:
+  // search_index must be repaired (both title and content).
+  let corrupt_id2 = page.id.clone();
+  worker
+    .submit(move |conn| {
+      conn.execute(
+        "UPDATE search_index SET content = 'corrupted again' WHERE page_id = ?1",
+        params![corrupt_id2],
+      )?;
+      Ok(())
+    })
+    .await
+    .expect("corrupt search row 2");
+  let v3 = service::update_page(
+    &worker,
+    &page.id,
+    &UpdatePageInput {
+      title: Some("Beta".to_string()),
+      content: Some(page.content.clone()),
+      icon: None,
+      color: None,
+      is_template: None,
+      is_snippet: None,
+      version: 2,
+    },
+    None,
+  )
+  .await
+  .expect("mixed title + unchanged content")
+  .expect("page");
+  assert_eq!(v3.version, 3);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Beta".to_string(), "searchable plain text".to_string()))
+  );
+
+  // Repo-direct mixed save with metadata change + supplied unchanged content (no search_content)
+  // must preserve extracted search_index.content and perform only 1 write (pages row).
+  let c0 = total_changes(&worker).await;
+  let v4 = repo::update_page(
+    &worker,
+    &page.id,
+    repo::UpdatePageCoreFields {
+      content: Some(page.content.clone()),
+      color: Some(Some(NoteColor::Blue)),
+      version: 3,
+      ..Default::default()
+    },
+  )
+  .await
+  .expect("repo mixed metadata + unchanged content")
+  .expect("page");
+  assert_eq!(v4.version, 4);
+  assert_eq!(total_changes(&worker).await - c0, 1);
+  assert_eq!(
+    search_row(&worker, &page.id).await,
+    Some(("Beta".to_string(), "searchable plain text".to_string()))
+  );
+
+  worker.close(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn commit_prepared_import_core_validates_target_and_version_before_inserting_attachment() {
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let page = service::create_page(
+    &worker,
+    &create_input(
+      "Target",
+      PageType::Markdown,
+      r##"{"version":1,"markdown":"# Hello\n"}"##,
+    ),
+  )
+  .await
+  .expect("create target page");
+
+  let make_prepared = |att_id: &str, target_id: &str, expected_version: i64| PreparedImport {
+    attachment: PreparedAttachment {
+      id: att_id.to_string(),
+      mime_type: "text/plain".to_string(),
+      byte_size: 5,
+      kind: "document".to_string(),
+      extracted_text: Some("hello".to_string()),
+      original_name: "note.txt".to_string(),
+      checksum: "deadbeef".to_string(),
+      data: bytes::Bytes::from_static(b"hello"),
+    },
+    page: None,
+    attach_to_page: Some(AttachToPage {
+      page_id: target_id.to_string(),
+      expected_version,
+    }),
+    detected_format: Some("txt".to_string()),
+    intent: None,
+    markdown: None,
+    images: Vec::new(),
+    provenance: None,
+    warnings: Vec::new(),
+    mime_type: "text/plain".to_string(),
+    byte_size: 5,
+  };
+
+  // Call commit_prepared_import_core directly (no rollback wrapper) so any premature
+  // insert_attachment_core write would remain visible in `attachments` and `total_changes()`.
+  let page_id = page.id.clone();
+  worker
+    .submit(move |conn| {
+      let before_stale = conn.total_changes();
+      let stale = make_prepared("att-stale", &page_id, 99);
+      match commit_prepared_import_core(conn, &stale) {
+        Err(CommitError::Refused(failure)) => {
+          assert_eq!(failure.status, 409);
+          assert_eq!(failure.reason, IngestRejectionReason::VersionConflict);
+        }
+        other => panic!("expected 409 VersionConflict, got {other:?}"),
+      }
+      assert_eq!(conn.total_changes(), before_stale);
+      let att_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM attachments WHERE id = 'att-stale'",
+        [],
+        |r| r.get(0),
+      )?;
+      assert_eq!(att_count, 0);
+
+      let before_missing = conn.total_changes();
+      let missing = make_prepared("att-missing", "non-existent-page-id", 1);
+      match commit_prepared_import_core(conn, &missing) {
+        Err(CommitError::Refused(failure)) => {
+          assert_eq!(failure.status, 404);
+          assert_eq!(failure.reason, IngestRejectionReason::ParentNotFound);
+        }
+        other => panic!("expected 404 ParentNotFound, got {other:?}"),
+      }
+      assert_eq!(conn.total_changes(), before_missing);
+      let missing_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM attachments WHERE id = 'att-missing'",
+        [],
+        |r| r.get(0),
+      )?;
+      assert_eq!(missing_count, 0);
+      Ok(())
+    })
+    .await
+    .expect("commit validation checks");
 
   worker.close(Duration::from_secs(5)).await;
 }
