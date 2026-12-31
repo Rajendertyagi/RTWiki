@@ -109,8 +109,8 @@ test('the [[ option list narrows as the query is typed', async ({ page, request 
   // off (the source filters titles itself).
   seq += 1
   const stamp = `${Date.now()}-${seq}`
-  const alphaTitle = `AlphaNarrow ${stamp}`
-  const betaTitle = `BetaNarrow ${stamp}`
+  const alphaTitle = `NarrowAlpha ${stamp}`
+  const betaTitle = `NarrowBeta ${stamp}`
   await seedMarkdownPage(request, alphaTitle, '# Alpha\n')
   await seedMarkdownPage(request, betaTitle, '# Beta\n')
   const sourceId = await seedMarkdownPage(request, `NarrowSource ${stamp}`, 'See: ')
@@ -118,7 +118,7 @@ test('the [[ option list narrows as the query is typed', async ({ page, request 
   await openMarkdownNoteInEdit(page, sourceId)
   await page.locator('.cm-content').click()
   await page.keyboard.press('End')
-  await page.keyboard.type('[[')
+  await page.keyboard.type('[[Narrow')
 
   const popup = page.locator('.cm-tooltip-autocomplete')
   await expect(popup).toBeVisible()

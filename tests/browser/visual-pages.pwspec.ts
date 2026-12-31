@@ -253,13 +253,18 @@ test.describe('dedicated diagram and mind map pages', () => {
     await expect
       .poll(
         async () => {
-          const res = await request.get('/api/pages')
+          const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
           const body = (await res.json()) as {
-            pages: Array<{ id: string; title: string; content: string }>
+            pages: Array<{ id: string; title: string }>
           }
           const found = body.pages.find((p) => p.title === title)
-          if (found?.content.includes('CUSTOMER')) pageId = found.id
-          return found?.content ?? ''
+          if (!found) return ''
+          const detailRes = await request.get(`/api/pages/${found.id}`)
+          if (!detailRes.ok()) return ''
+          const detail = (await detailRes.json()) as { page?: { content?: string } }
+          const content = detail.page?.content ?? ''
+          if (content.includes('CUSTOMER')) pageId = found.id
+          return content
         },
         { timeout: 15_000 }
       )
@@ -286,19 +291,22 @@ test.describe('dedicated diagram and mind map pages', () => {
       data: { title, pageType: 'diagram' }
     })
     expect(created.status()).toBe(201)
-    const body = (await (await request.get('/api/pages')).json()) as {
-      pages: Array<{ id: string; title: string; pageType: string; content: string }>
+    const body = (await (
+      await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
+    ).json()) as {
+      pages: Array<{ id: string; title: string; pageType: string }>
     }
-    const page1 = body.pages.find((p) => p.title === title)
-    expect(page1?.pageType).toBe('diagram')
-    expect(page1?.content).toContain('"type":"diagram"')
-    const dup = await request.post(`/api/pages/${page1?.id}/duplicate`)
+    const page1Summary = body.pages.find((p) => p.title === title)
+    expect(page1Summary?.pageType).toBe('diagram')
+    const detailRes = await request.get(`/api/pages/${page1Summary?.id}`)
+    expect(detailRes.ok()).toBe(true)
+    const page1 = ((await detailRes.json()) as { page: { id: string; content: string } }).page
+    expect(page1.content).toContain('"type":"diagram"')
+    const dup = await request.post(`/api/pages/${page1.id}/duplicate`)
     expect(dup.status()).toBe(201)
-    const after = (await (await request.get('/api/pages')).json()) as {
-      pages: Array<{ id: string; pageType: string }>
-    }
-    const copy = after.pages.find((p) => p.id !== page1?.id && p.pageType === 'diagram')
-    expect(copy).toBeTruthy()
+    const dupBody = (await dup.json()) as { page: { id: string; pageType: string } }
+    expect(dupBody.page.id).not.toBe(page1.id)
+    expect(dupBody.page.pageType).toBe('diagram')
   })
 
   test('search finds diagram pages by title but never indexes Mermaid source', async ({

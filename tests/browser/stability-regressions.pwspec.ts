@@ -457,9 +457,10 @@ test.describe('stability regressions', () => {
       // instead of sleeping a fixed 2.6s: the debounce plus three PATCHes can take
       // longer on a loaded runner, and a fixed sleep samples an arbitrary point.
       const storedContent = async (): Promise<string> => {
-        const res = await request.get('/api/pages')
-        const list = (await res.json()) as { pages: Array<{ id: string; content: string }> }
-        return list.pages.find((x) => x.id === p.id)?.content ?? ''
+        const res = await request.get(`/api/pages/${p.id}`)
+        if (!res.ok()) return ''
+        const body = (await res.json()) as { page?: { content?: string } }
+        return body.page?.content ?? ''
       }
       await expect.poll(storedContent, { timeout: 15_000 }).toContain(markerHtml)
       await expect.poll(storedContent, { timeout: 15_000 }).toContain(markerCss)

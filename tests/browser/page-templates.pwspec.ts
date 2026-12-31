@@ -59,8 +59,9 @@ async function getPage(request: APIRequestContext, id: string): Promise<ApiPage>
 async function findPageByTitle(request: APIRequestContext, title: string): Promise<ApiPage | null> {
   const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
   expect(res.ok()).toBe(true)
-  const body = (await res.json()) as { pages: ApiPage[] }
-  return body.pages.find((p) => p.title === title) ?? null
+  const body = (await res.json()) as { pages: Array<{ id: string; title: string }> }
+  const match = body.pages.find((p) => p.title === title)
+  return match ? getPage(request, match.id) : null
 }
 
 async function openDialog(page: Page): Promise<Locator> {

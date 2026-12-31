@@ -78,11 +78,16 @@ test.describe('Code Note language grammars', () => {
     await expect
       .poll(
         async () => {
-          const res = await request.get('/api/pages?limit=100')
+          const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
           const list = (await res.json()) as {
-            pages: Array<{ title: string; content: string }>
+            pages: Array<{ id: string; title: string }>
           }
-          return list.pages.find((p) => p.title === title)?.content ?? ''
+          const match = list.pages.find((p) => p.title === title)
+          if (!match) return ''
+          const detailRes = await request.get(`/api/pages/${match.id}`)
+          if (!detailRes.ok()) return ''
+          const detail = (await detailRes.json()) as { page?: { content?: string } }
+          return detail.page?.content ?? ''
         },
         { timeout: 20_000 }
       )

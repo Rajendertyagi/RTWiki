@@ -71,9 +71,10 @@ async function seedRich(
 }
 
 async function getStoredContent(request: APIRequestContext, id: string): Promise<string> {
-  const res = await request.get('/api/pages')
-  const body = (await res.json()) as { pages: Array<{ id: string; content: string }> }
-  return body.pages.find((p) => p.id === id)?.content ?? ''
+  const res = await request.get(`/api/pages/${id}`)
+  if (!res.ok()) return ''
+  const body = (await res.json()) as { page?: { content?: string } }
+  return body.page?.content ?? ''
 }
 
 async function openNote(page: Page, title: string): Promise<void> {
@@ -636,9 +637,11 @@ test.describe('diagram and mind map resizing', () => {
 
     const dup = await request.post(`/api/pages/${original.id}/duplicate`)
     expect(dup.status()).toBe(201)
-    const listRes = await request.get('/api/pages')
-    const body = (await listRes.json()) as { pages: Array<{ id: string; content: string }> }
-    const copy = body.pages.find((x) => x.id !== original.id && x.content.includes('"width":"700"'))
-    expect(copy?.content).toContain('"height":"450"')
+    const dupBody = (await dup.json()) as { page: { id: string; content?: string } }
+    const copyRes = await request.get(`/api/pages/${dupBody.page.id}`)
+    expect(copyRes.ok()).toBe(true)
+    const copy = ((await copyRes.json()) as { page: { content: string } }).page
+    expect(copy.content).toContain('"width":"700"')
+    expect(copy.content).toContain('"height":"450"')
   })
 })

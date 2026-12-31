@@ -30,9 +30,10 @@ async function seedRich(
 }
 
 async function getStoredContent(request: APIRequestContext, id: string): Promise<string> {
-  const res = await request.get('/api/pages')
-  const body = (await res.json()) as { pages: Array<{ id: string; content: string }> }
-  return body.pages.find((p) => p.id === id)?.content ?? ''
+  const res = await request.get(`/api/pages/${id}`)
+  if (!res.ok()) return ''
+  const body = (await res.json()) as { page?: { content?: string } }
+  return body.page?.content ?? ''
 }
 
 async function openNote(page: Page, title: string): Promise<void> {

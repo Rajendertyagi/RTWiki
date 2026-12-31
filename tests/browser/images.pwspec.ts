@@ -155,12 +155,16 @@ test.describe('images', () => {
     await expect
       .poll(
         async () => {
-          const res = await request.get('/api/pages')
+          const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
           const body = (await res.json()) as {
-            pages: Array<{ title: string; content: string }>
+            pages: Array<{ id: string; title: string }>
           }
           const page1 = body.pages.find((p) => p.title === title)
-          return page1 ? page1.content.includes(src as string) : false
+          if (!page1) return false
+          const detailRes = await request.get(`/api/pages/${page1.id}`)
+          if (!detailRes.ok()) return false
+          const detail = (await detailRes.json()) as { page?: { content?: string } }
+          return (detail.page?.content ?? '').includes(src as string)
         },
         { timeout: 20_000, message: 'the image URL must be persisted in the page document' }
       )

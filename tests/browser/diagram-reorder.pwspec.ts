@@ -162,10 +162,16 @@ async function fingerprints(page: Page): Promise<string[]> {
 /** The Mermaid keyword of each block, in stored order. */
 async function storedTokens(page: Page, title: string): Promise<string[]> {
   return page.evaluate(async (t) => {
-    const r = await fetch('/api/pages')
-    const b = (await r.json()) as { pages: Array<{ title: string; content?: string }> }
+    const r = await fetch(`/api/pages?q=${encodeURIComponent(t)}&limit=100`)
+    const b = (await r.json()) as { pages: Array<{ id: string; title: string }> }
     const p = b.pages.find((x) => x.title.startsWith(t))
-    const parsed = JSON.parse(p?.content ?? '{}') as { blocks?: Array<{ source: string }> }
+    if (!p) return []
+    const detailRes = await fetch(`/api/pages/${p.id}`)
+    if (!detailRes.ok) return []
+    const detail = (await detailRes.json()) as { page?: { content?: string } }
+    const parsed = JSON.parse(detail.page?.content ?? '{}') as {
+      blocks?: Array<{ source: string }>
+    }
     return (parsed.blocks ?? []).map((blk) => blk.source.trim().split(/\s+/)[0])
   }, title)
 }

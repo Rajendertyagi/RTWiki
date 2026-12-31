@@ -33,9 +33,10 @@ async function getStoredContent(
   request: APIRequestContext,
   id: string
 ): Promise<string | undefined> {
-  const res = await request.get('/api/pages')
-  const body = (await res.json()) as { pages: Array<{ id: string; content: string }> }
-  return body.pages.find((p) => p.id === id)?.content
+  const res = await request.get(`/api/pages/${id}`)
+  if (!res.ok()) return undefined
+  const body = (await res.json()) as { page?: { content?: string } }
+  return body.page?.content
 }
 
 /** Opens a Rich Note from the dashboard card. */
@@ -427,14 +428,16 @@ test.describe('visual knowledge blocks', () => {
     ])
     const res = await request.post(`/api/pages/${original.id}/duplicate`)
     expect(res.status()).toBe(201)
-    const listRes = await request.get('/api/pages')
-    const body = (await listRes.json()) as { pages: Array<{ id: string; content: string }> }
-    const copy = body.pages.find((x) => x.id !== original.id && x.content.includes('mathBlock'))
+    const dupBody = (await res.json()) as { page: { id: string } }
+    const copyRes = await request.get(`/api/pages/${dupBody.page.id}`)
+    expect(copyRes.ok()).toBe(true)
+    const copy = ((await copyRes.json()) as { page: { content: string } }).page
     expect(copy).toBeTruthy()
-    expect(copy?.content).toContain('a^2+b^2=c^2')
-    expect(copy?.content).toContain('X-->Y')
-    expect(copy?.content).toContain('"variant":"warning"')
-    expect(copy?.content).toContain('careful')
+    expect(copy.content).toContain('mathBlock')
+    expect(copy.content).toContain('a^2+b^2=c^2')
+    expect(copy.content).toContain('X-->Y')
+    expect(copy.content).toContain('"variant":"warning"')
+    expect(copy.content).toContain('careful')
   })
 
   test('rapid tab/page switching does not lose block changes', async ({ page, request }) => {

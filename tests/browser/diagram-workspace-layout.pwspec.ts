@@ -92,21 +92,24 @@ async function readSurface(
 /**
  * The stored content of the page whose title starts with `title`.
  *
- * Read from the list endpoint because that is where `content` lives: the
- * single-page route wraps its payload in `{ page }`, so reading `.content` off it
- * silently yields undefined and every assertion built on it passes or fails for
- * the wrong reason.
+ * Looks up the page id via `GET /api/pages` (summaries) and then fetches the
+ * full `PageDocument` from `GET /api/pages/:id`.
  */
 async function storedContent(request: APIRequestContext, title: string): Promise<string> {
-  const res = await request.get('/api/pages')
-  const body = (await res.json()) as { pages: Array<{ title: string; content?: string }> }
+  const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
+  const body = (await res.json()) as { pages: Array<{ id: string; title: string }> }
   const match = body.pages.find((candidate) => candidate.title.startsWith(title))
   expect(
     match,
     `no page titled like "${title}" in [${body.pages.map((p) => p.title).join(', ')}]`
   ).toBeDefined()
-  expect(typeof match?.content, `the stored content for "${title}" must be a string`).toBe('string')
-  return match?.content ?? ''
+  const detailRes = await request.get(`/api/pages/${match?.id}`)
+  expect(detailRes.ok(), `GET /api/pages/${match?.id} must succeed`).toBe(true)
+  const detail = (await detailRes.json()) as { page?: { content?: string } }
+  expect(typeof detail.page?.content, `the stored content for "${title}" must be a string`).toBe(
+    'string'
+  )
+  return detail.page?.content ?? ''
 }
 
 /** The stored block list, parsed. Fails loudly rather than throwing inside a poll. */
@@ -1168,19 +1171,17 @@ test.describe('Diagram page layout', () => {
     expect(res.status(), 'the seeded diagram page should be created').toBe(201)
     const seededId = ((await res.json()) as { page: { id: string } }).page.id
 
-    await page.route('**/api/pages**', async (route) => {
+    await page.route(`**/api/pages/${seededId}`, async (route) => {
       const req = route.request()
-      if (req.method() !== 'GET' || !req.url().includes('/api/pages?')) {
+      if (req.method() !== 'GET') {
         await route.continue()
         return
       }
       const upstream = await route.fetch()
       const body = (await upstream.json()) as {
-        pages?: Array<{ id: string; content?: string }>
+        page?: { id: string; content?: string }
       }
-      for (const candidate of body.pages ?? []) {
-        if (candidate.id === seededId) candidate.content = malformed
-      }
+      if (body.page?.id === seededId) body.page.content = malformed
       await route.fulfill({
         status: upstream.status(),
         contentType: 'application/json',

@@ -69,9 +69,13 @@ async function readStoredContent(
   request: APIRequestContext,
   title: string
 ): Promise<string | undefined> {
-  const res = await request.get('/api/pages')
-  const list = (await res.json()) as { pages: Array<{ title: string; content: string }> }
-  return list.pages.find((p) => p.title === title)?.content
+  const res = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
+  const list = (await res.json()) as { pages: Array<{ id: string; title: string }> }
+  const match = list.pages.find((p) => p.title === title)
+  if (!match) return undefined
+  const detail = await request.get(`/api/pages/${match.id}`)
+  if (!detail.ok()) return undefined
+  return ((await detail.json()) as { page?: { content?: string } }).page?.content
 }
 
 /**

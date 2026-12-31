@@ -783,12 +783,15 @@ test.describe('diagram block resize geometry', () => {
     await expect(container).toHaveAttribute('data-height', '')
 
     // And nothing reached the stored document either.
-    const list = await request.get('/api/pages')
-    const pages = ((await list.json()) as { pages: Array<{ title: string; content: string }> })
-      .pages
-    const stored = pages.find((p) => p.title === title)
+    const list = await request.get(`/api/pages?q=${encodeURIComponent(title)}&limit=100`)
+    const pages = ((await list.json()) as { pages: Array<{ id: string; title: string }> }).pages
+    const storedSummary = pages.find((p) => p.title === title)
+    expect(storedSummary).toBeDefined()
+    const detailRes = await request.get(`/api/pages/${storedSummary?.id}`)
+    expect(detailRes.ok()).toBe(true)
+    const stored = ((await detailRes.json()) as { page: { content: string } }).page
     const blocks = (
-      JSON.parse(stored?.content ?? '{}') as {
+      JSON.parse(stored.content) as {
         blocks?: Array<{ width?: string; height?: string }>
       }
     ).blocks

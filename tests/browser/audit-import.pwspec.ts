@@ -221,11 +221,14 @@ test.describe('Runtime audit — import', () => {
       timeout: 15_000
     })
     const list = (await (await request.get('/api/pages?limit=100')).json()) as {
-      pages: Array<{ id: string; title: string; pageType: string; content: string }>
+      pages: Array<{ id: string; title: string; pageType: string }>
     }
-    const imported = list.pages.find((p) => p.title === 'audit-code')
-    expect(imported?.pageType, 'I09: page type must be code').toBe('code')
-    expect(imported?.content ?? '', 'I09: language must be javascript').toContain(
+    const importedSummary = list.pages.find((p) => p.title === 'audit-code')
+    expect(importedSummary?.pageType, 'I09: page type must be code').toBe('code')
+    const detailRes = await request.get(`/api/pages/${importedSummary?.id}`)
+    expect(detailRes.ok(), 'I09: GET /api/pages/:id must succeed').toBe(true)
+    const imported = ((await detailRes.json()) as { page: { content: string } }).page
+    expect(imported.content, 'I09: language must be javascript').toContain(
       '"language":"javascript"'
     )
   })

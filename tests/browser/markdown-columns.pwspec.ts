@@ -528,9 +528,14 @@ test.describe(':::columns', () => {
         async () => {
           const res = await page.request.get(`/api/pages?q=${encodeURIComponent(title)}`)
           const body = (await res.json()) as {
-            pages: Array<{ id: string; content?: string }>
+            pages: Array<{ id: string; title: string }>
           }
-          return (body.pages[0]?.content ?? '').includes(':::columns')
+          const match = body.pages.find((p) => p.title === title) ?? body.pages[0]
+          if (!match) return false
+          const detailRes = await page.request.get(`/api/pages/${match.id}`)
+          if (!detailRes.ok()) return false
+          const detail = (await detailRes.json()) as { page?: { content?: string } }
+          return (detail.page?.content ?? '').includes(':::columns')
         },
         { timeout: 15_000, message: 'the typed directive must reach the server' }
       )
