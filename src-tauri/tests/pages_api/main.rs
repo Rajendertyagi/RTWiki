@@ -157,22 +157,6 @@ async fn create_ok(router: &axum::Router, body: Value) -> Value {
   json_body(&res)["page"].clone()
 }
 
-async fn seed_setting(worker: &DbWorker, key: &str, value: &str) {
-  let key = key.to_string();
-  let value = value.to_string();
-  worker
-    .submit(move |conn| {
-      conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        rusqlite::params![key, value],
-      )?;
-      Ok(())
-    })
-    .await
-    .expect("seed setting");
-}
-
 // ---------------------------------------------------------------------------
 // Create → get → list (search, pagination window, template/snippet)
 // ---------------------------------------------------------------------------

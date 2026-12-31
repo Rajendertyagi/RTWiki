@@ -4,6 +4,8 @@
 //! Included from integration tests with `mod common;`.
 #![allow(dead_code)]
 
+pub(crate) mod manifest;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

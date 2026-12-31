@@ -38,7 +38,6 @@ use std::sync::Arc;
     (status = 413, description = "Attachment too large"),
     (status = 415, description = "Not a convertible document"),
     (status = 422, description = "Not convertible (legacy, empty, encrypted or failed)"),
-    (status = 503, description = "Attachments unavailable"),
   )
 )]
 pub(crate) async fn get_attachment_markdown(

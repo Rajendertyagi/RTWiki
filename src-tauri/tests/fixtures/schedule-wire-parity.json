@@ -1,0 +1,161 @@
+{
+  "weeklyEntry": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "recurrenceKind": "weekly",
+    "title": "Algorithms Review",
+    "weekdays": [
+      1,
+      3,
+      5
+    ],
+    "date": null,
+    "startTime": "09:00",
+    "endTime": "10:30",
+    "linkedPageId": "11111111-1111-4111-8111-111111111111",
+    "category": "Study",
+    "color": "blue",
+    "notes": "Focus on graph traversal",
+    "notifications": {
+      "enabled": true,
+      "start": true,
+      "fiveMinBefore": true,
+      "customOffsets": []
+    },
+    "enabled": true,
+    "createdAt": "2026-12-30T10:00:00.000Z",
+    "updatedAt": "2026-12-30T10:00:00.000Z"
+  },
+  "oneoffEntry": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "recurrenceKind": "oneoff",
+    "title": "Exam Prep",
+    "weekdays": null,
+    "date": "2026-06-15",
+    "startTime": "14:00",
+    "endTime": "16:00",
+    "linkedPageId": null,
+    "category": null,
+    "color": null,
+    "notes": null,
+    "notifications": {
+      "enabled": true,
+      "start": false,
+      "fiveMinBefore": true,
+      "customOffsets": [
+        -15,
+        0
+      ]
+    },
+    "enabled": false,
+    "createdAt": "2026-12-30T10:00:00.000Z",
+    "updatedAt": "2026-12-30T10:00:00.000Z"
+  },
+  "reminderFull": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "title": "Submit lab report",
+    "dueDatetime": "2026-06-15T18:00",
+    "linkedPageId": "11111111-1111-4111-8111-111111111111",
+    "message": "Upload PDF before 6pm",
+    "notifications": {
+      "enabled": true,
+      "customOffsets": []
+    },
+    "enabled": true,
+    "createdAt": "2026-12-30T10:00:00.000Z",
+    "updatedAt": "2026-12-30T10:00:00.000Z"
+  },
+  "reminderMinimal": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "title": "Quick check-in",
+    "dueDatetime": "2026-06-16T09:30",
+    "linkedPageId": null,
+    "message": null,
+    "notifications": {
+      "enabled": false,
+      "customOffsets": [
+        -5
+      ]
+    },
+    "enabled": false,
+    "createdAt": "2026-12-30T10:00:00.000Z",
+    "updatedAt": "2026-12-30T10:00:00.000Z"
+  },
+  "presetOmittedNotifications": {
+    "id": "66666666-6666-4666-8666-666666666666",
+    "name": "Minimal Custom",
+    "data": {
+      "periods": [
+        {
+          "title": "Deep Work",
+          "recurrenceKind": "weekly",
+          "weekdays": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "date": null,
+          "startTime": "08:30",
+          "endTime": "11:00",
+          "category": null,
+          "color": null,
+          "notes": null,
+          "linkedPageId": null
+        }
+      ],
+      "reminders": [
+        {
+          "title": "Weekly retro",
+          "dueDatetime": "2026-06-19T17:00",
+          "linkedPageId": null,
+          "message": null
+        }
+      ]
+    },
+    "builtin": false,
+    "createdAt": "2026-12-30T10:00:00.000Z",
+    "updatedAt": "2026-12-30T10:00:00.000Z"
+  },
+  "presetBuiltinFull": {
+    "id": "builtin:study",
+    "name": "Study Week",
+    "data": {
+      "periods": [
+        {
+          "title": "Reading Block",
+          "recurrenceKind": "oneoff",
+          "weekdays": null,
+          "date": "2026-06-20",
+          "startTime": "10:00",
+          "endTime": "12:00",
+          "category": "Reading",
+          "color": "teal",
+          "notes": "Chapter 4",
+          "linkedPageId": "11111111-1111-4111-8111-111111111111",
+          "notifications": {
+            "enabled": true,
+            "start": true,
+            "fiveMinBefore": true,
+            "customOffsets": []
+          }
+        }
+      ],
+      "reminders": [
+        {
+          "title": "Quiz",
+          "dueDatetime": "2026-06-20T12:30",
+          "linkedPageId": "11111111-1111-4111-8111-111111111111",
+          "message": "Timed 30m",
+          "notifications": {
+            "enabled": true,
+            "customOffsets": []
+          }
+        }
+      ]
+    },
+    "builtin": true,
+    "createdAt": null,
+    "updatedAt": null
+  }
+}

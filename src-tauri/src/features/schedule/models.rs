@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use ts_rs::TS;
 
 /// Service-layer error type for the schedule slice. Bun raises
 /// `ScheduleValidationError` for preset-resolution failures (unknown
@@ -51,7 +52,7 @@ pub const SCHEDULE_COLORS: [&str; 12] = [
 
 /// Per-period notification choices (`PeriodNotificationPrefs`,
 /// `contracts/schedule.ts:4-12`). Stored as JSON on each entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodNotificationPrefs {
   pub enabled: bool,
@@ -75,7 +76,7 @@ pub fn default_period_notifications() -> PeriodNotificationPrefs {
 
 /// Per-reminder notification choices (`ReminderNotificationPrefs`,
 /// `contracts/schedule.ts:15-19`). Stored as JSON on each reminder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderNotificationPrefs {
   pub enabled: bool,
@@ -92,7 +93,7 @@ pub fn default_reminder_notifications() -> ReminderNotificationPrefs {
 }
 
 /// Recurrence kind (`RecurrenceKind`, `contracts/schedule.ts:1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum RecurrenceKind {
   #[serde(rename = "weekly")]
   Weekly,
@@ -123,7 +124,7 @@ impl RecurrenceKind {
 
 /// A recurring (weekly) or one-off (dated) study period
 /// (`ScheduleEntry`, `contracts/schedule.ts:22-42`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleEntry {
   pub id: String,
@@ -148,7 +149,7 @@ pub struct ScheduleEntry {
 }
 
 /// A one-off reminder (`Reminder`, `contracts/schedule.ts:45-56`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Reminder {
   pub id: String,
@@ -167,7 +168,7 @@ pub struct Reminder {
 /// `contracts/schedule.ts:59-71`). The optional fields are optional
 /// in the stored JSON too: a template read from a preset row may omit
 /// them, and applying it then takes the defaults, as Bun does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodTemplate {
   pub title: String,
@@ -179,35 +180,43 @@ pub struct PeriodTemplate {
   pub start_time: String,
   pub end_time: String,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub category: Option<String>,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub color: Option<String>,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub notes: Option<String>,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub linked_page_id: Option<String>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[ts(optional)]
   pub notifications: Option<PeriodNotificationPrefs>,
 }
 
 /// Template reminder carried inside a preset (`ReminderTemplate`,
 /// `contracts/schedule.ts:74-80`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderTemplate {
   pub title: String,
   pub due_datetime: String,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub linked_page_id: Option<String>,
   #[serde(default)]
+  #[ts(optional = nullable)]
   pub message: Option<String>,
-  #[serde(default)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[ts(optional)]
   pub notifications: Option<ReminderNotificationPrefs>,
 }
 
 /// The payload of a preset (`SchedulePresetData`,
 /// `contracts/schedule.ts:82-85`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SchedulePresetData {
   pub periods: Vec<PeriodTemplate>,
   pub reminders: Vec<ReminderTemplate>,
@@ -227,7 +236,7 @@ impl Default for SchedulePresetData {
 /// A preset: either a built-in read-only constant or a user-created
 /// one (`SchedulePreset`, `contracts/schedule.ts:88-95`). Built-ins
 /// carry null timestamps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SchedulePreset {
   pub id: String,

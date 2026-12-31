@@ -1,3 +1,7 @@
+use super::common::manifest::{
+  assert_ai_tools_group, assert_openapi_group, ExpectedOperation, ExpectedParam, GroupManifestSpec,
+  PATH_ID_PARAM,
+};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -82,102 +86,92 @@ async fn upload_markdown_and_import_routes_are_mounted() {
 }
 
 // ---------------------------------------------------------------------------
-// OpenAPI + AI manifest parity (attachments group)
+// OpenAPI + AI manifest contract (attachments group)
 // ---------------------------------------------------------------------------
 
-const ATTACHMENTS_OPENAPI_FIXTURE: &str =
-  include_str!("../fixtures/phase0_attachments_openapi.json");
+const ATTACHMENTS_LIST_PARAMS: &[ExpectedParam] = &[
+  ExpectedParam {
+    name: "limit",
+    location: "query",
+    required: false,
+    schema_type: "integer",
+  },
+  ExpectedParam {
+    name: "offset",
+    location: "query",
+    required: false,
+    schema_type: "integer",
+  },
+];
 
-const ATTACHMENTS_TOOLS_FIXTURE: &str =
-  include_str!("../fixtures/phase0_attachments_ai_tools.json");
+const ATTACHMENTS_SPEC: GroupManifestSpec = GroupManifestSpec {
+  group_name: "attachments",
+  path_prefix: "/api/attachments",
+  expected_paths: &[
+    "/api/attachments",
+    "/api/attachments/{id}",
+    "/api/attachments/{id}/text",
+    "/api/attachments/{id}/markdown",
+  ],
+  operations: &[
+    ExpectedOperation {
+      operation_id: "getApiAttachments",
+      method: "GET",
+      path: "/api/attachments",
+      params: ATTACHMENTS_LIST_PARAMS,
+      request_body_content_type: None,
+      response_statuses: &["200", "400"],
+    },
+    ExpectedOperation {
+      operation_id: "postApiAttachments",
+      method: "POST",
+      path: "/api/attachments",
+      params: &[],
+      request_body_content_type: Some("multipart/form-data"),
+      response_statuses: &["201", "415"],
+    },
+    ExpectedOperation {
+      operation_id: "getApiAttachmentsById",
+      method: "GET",
+      path: "/api/attachments/{id}",
+      params: &[PATH_ID_PARAM],
+      request_body_content_type: None,
+      response_statuses: &["200", "404"],
+    },
+    ExpectedOperation {
+      operation_id: "getApiAttachmentsByIdText",
+      method: "GET",
+      path: "/api/attachments/{id}/text",
+      params: &[PATH_ID_PARAM],
+      request_body_content_type: None,
+      response_statuses: &["200", "404"],
+    },
+    ExpectedOperation {
+      operation_id: "getApiAttachmentsByIdMarkdown",
+      method: "GET",
+      path: "/api/attachments/{id}/markdown",
+      params: &[PATH_ID_PARAM],
+      request_body_content_type: None,
+      response_statuses: &["200", "404", "413", "415", "422"],
+    },
+  ],
+  absent_paths: &[
+    "/api/attachments/trash",
+    "/api/attachments/{id}/view",
+    "/api/attachments/{id}/restore",
+    "/api/attachments/{id}/permanent",
+  ],
+  absent_methods: &[("/api/attachments/{id}", "delete")],
+};
 
 #[tokio::test]
-async fn openapi_attachment_paths_match_phase0_capture() {
+async fn openapi_attachment_paths_and_exclusions_match_contract() {
   let fx = make_fixture();
-  let res = get(&fx.router, "/openapi.json").await;
-  assert_eq!(res.status, StatusCode::OK);
-  let spec = json_body(&res);
-  let rust_paths = spec["paths"].as_object().expect("paths");
-
-  let fixture: Value = serde_json::from_str(ATTACHMENTS_OPENAPI_FIXTURE).expect("fixture parses");
-  let bun_paths = fixture["paths"].as_object().expect("fixture paths");
-  assert_eq!(
-    bun_paths.len(),
-    4,
-    "fixture covers every documented attachment path"
-  );
-  for (path, bun_item) in bun_paths {
-    let rust_item = rust_paths
-      .get(path)
-      .unwrap_or_else(|| panic!("Rust spec must contain {path}: {rust_paths:?}"));
-    assert_eq!(rust_item, bun_item, "operation mismatch for {path}");
-  }
+  assert_openapi_group(&fx.router, &ATTACHMENTS_SPEC).await;
 }
 
 #[tokio::test]
-async fn ai_manifest_attachments_group_matches_phase0_capture() {
+async fn ai_manifest_attachments_group_matches_contract() {
   let fx = make_fixture();
-  seed_setting(
-    &fx.worker,
-    "ai.tools",
-    r#"{"enabled":true,"groups":{"pages":true,"attachments":true,"schedule":true,"settings":true,"import":true}}"#,
-  )
-  .await;
-  let res = get(&fx.router, "/api/ai/tools").await;
-  assert_eq!(
-    res.status,
-    StatusCode::OK,
-    "{}",
-    String::from_utf8_lossy(&res.body)
-  );
-  let body = json_body(&res);
-  assert_eq!(body["enabled"], json!(true));
-
-  let rust_tools: Vec<Value> = body["tools"]
-    .as_array()
-    .expect("tools")
-    .iter()
-    .filter(|tool| {
-      tool["path"]
-        .as_str()
-        .is_some_and(|path| path.starts_with("/api/attachments"))
-    })
-    .cloned()
-    .collect();
-
-  let fixture: Value = serde_json::from_str(ATTACHMENTS_TOOLS_FIXTURE).expect("fixture parses");
-  let bun_tools: Vec<Value> = fixture["tools"].as_array().expect("fixture tools").clone();
-  assert_eq!(
-    bun_tools.len(),
-    5,
-    "every documented ai-safe attachment operation"
-  );
-
-  // Tool equality is set-based within a path because utoipa emits
-  // get before post while the capture lists post first; path order is
-  // asserted separately and must match the capture.
-  let key = |tool: &Value| {
-    (
-      tool["path"].as_str().unwrap_or("").to_string(),
-      tool["method"].as_str().unwrap_or("").to_string(),
-    )
-  };
-  let mut rust_sorted = rust_tools.clone();
-  rust_sorted.sort_by_key(key);
-  let mut bun_sorted = bun_tools.clone();
-  bun_sorted.sort_by_key(key);
-  assert_eq!(rust_sorted, bun_sorted);
-
-  let unique_paths = |tools: &[Value]| {
-    let mut paths: Vec<String> = Vec::new();
-    for tool in tools {
-      let path = tool["path"].as_str().unwrap_or("").to_string();
-      if paths.last() != Some(&path) {
-        paths.push(path);
-      }
-    }
-    paths
-  };
-  assert_eq!(unique_paths(&rust_tools), unique_paths(&bun_tools));
-  assert!(unique_paths(&rust_tools).contains(&"/api/attachments/{id}/markdown".to_string()));
+  assert_ai_tools_group(&fx.router, &fx.worker, &ATTACHMENTS_SPEC).await;
 }

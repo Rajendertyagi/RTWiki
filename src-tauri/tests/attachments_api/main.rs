@@ -198,22 +198,6 @@ async fn seed_revision(
     .expect("seed revision");
 }
 
-async fn seed_setting(worker: &DbWorker, key: &str, value: &str) {
-  let key = key.to_string();
-  let value = value.to_string();
-  worker
-    .submit(move |conn| {
-      conn.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        rusqlite::params![key, value],
-      )?;
-      Ok(())
-    })
-    .await
-    .expect("seed setting");
-}
-
 async fn attachment_row(worker: &DbWorker, id: &str) -> Option<(Option<Vec<u8>>, Option<String>)> {
   let id = id.to_string();
   worker
