@@ -64,7 +64,46 @@ async fn manifest_includes_diagram_tools_and_excludes_internal_routes() {
     by_name["getApiPagesByIdAttachments"]["path"],
     json!("/api/pages/{id}/attachments")
   );
+  assert_eq!(by_name["getApiPagesByIdAttachments"]["method"], json!("GET"));
 
+  // Field-level contract checks for diagram and page-attachment AI tools.
+  for name in [
+    "getApiPagesByIdDiagrams",
+    "getApiPagesByIdDiagramsByIndex",
+    "patchApiPagesByIdDiagramsByIndex",
+    "getApiPagesByIdAttachments",
+  ] {
+    let tool = &by_name[name];
+    let description = tool["description"].as_str().expect("description");
+    assert!(!description.trim().is_empty(), "{name} description must be non-empty");
+    let params = tool["parameters"].as_array().expect("parameters array");
+    assert!(
+      params.iter().any(|p| {
+        p["name"] == json!("id") && p["in"] == json!("path") && p["required"] == json!(true)
+      }),
+      "{name} must expose required path param `id`"
+    );
+  }
+  for name in [
+    "getApiPagesByIdDiagramsByIndex",
+    "patchApiPagesByIdDiagramsByIndex",
+  ] {
+    let params = by_name[name]["parameters"].as_array().expect("parameters array");
+    assert!(
+      params.iter().any(|p| {
+        p["name"] == json!("index") && p["in"] == json!("path") && p["required"] == json!(true)
+      }),
+      "{name} must expose required path param `index`"
+    );
+  }
+  assert!(by_name["getApiPagesByIdDiagrams"]["requestBody"].is_null());
+  assert!(by_name["getApiPagesByIdDiagramsByIndex"]["requestBody"].is_null());
+  assert!(by_name["getApiPagesByIdAttachments"]["requestBody"].is_null());
+  assert!(
+    by_name["patchApiPagesByIdDiagramsByIndex"]["requestBody"]["content"]["application/json"]["schema"]
+      .is_object(),
+    "patchApiPagesByIdDiagramsByIndex must declare JSON requestBody schema"
+  );
   // Internal tree endpoint stays excluded from AI tools.
   assert!(rust_tools
     .iter()

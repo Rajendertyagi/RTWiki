@@ -228,3 +228,27 @@ Measured in headless Chromium (`1440x900`) against staged release `RTWiki.exe --
 - **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `119.17`, `102.34`, `100.39`, `91.30`, `104.99`, `89.33`, `97.29`, `166.18`, `105.06`, `84.83`, `103.25`, `116.00`, `95.14`, `101.88`, `98.94`, `88.86`, `96.02`, `83.21`, `94.34`, `106.32`.
 - **5k first-tree render (`ms`, 5 fresh contexts):** `8539.85`, `7710.29`, `7820.74`, `7943.62`, `7782.62` (all 5 reps: `98` `/api/pages` requests, `11,591,025` wire bytes).
 - **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `105.67`, `107.02`, `89.73`, `91.26`, `91.69`, `85.56`, `90.28`, `93.96`, `85.93`, `91.50`, `89.97`, `85.29`, `80.84`, `94.92`, `98.07`, `102.54`, `93.48`, `84.30`, `82.06`, `78.37`.
+
+## 7. WP-2-B4 Post-Cutover Benchmark vs. WP-2-B0 Baseline
+
+### 7.1 Backend Release SQL & Wire-Payload Comparison (`stage2_baseline_bench`)
+
+Measured on commit `82b8472` (`cargo test --release --locked --manifest-path src-tauri/Cargo.toml --test stage2_baseline_bench stage2_baseline_benchmarks -- --ignored --exact --nocapture`) against the exact same 1k (`6,152,192` B) and 5k (`29,278,208` B) corpora used in §6.3:
+
+| Tier | Benchmark | WP-2-B0 P50 (ms) | WP-2-B4 P50 (ms) | Delta | WP-2-B0 Wire Bytes | WP-2-B4 Wire Bytes | Wire Delta |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1k | `count_backlinks_by_target_core` (200 IDs) | 1.942 | **1.975** | +1.7% | — | — | — |
+| 1k | `count_backlinks_by_target_core` (all 980 living IDs) | 4.848 | **5.136** | +5.9% | — | — | — |
+| 1k | Paginated `list_pages(limit=50)` full load (20 reqs) | 172.996 | **69.927** | **2.47x faster (-59.6%)** | 2,326,658 B (`2.22 MiB`) | **419,114 B (`0.40 MiB`)** | **-82.0%** |
+| 1k | `get_page_core` + JSON serialize (20 pages) | 0.006 | **0.008** | +0.002 ms | 2,346 B avg | **2,479 B avg** | +5.7% |
+| 5k | `count_backlinks_by_target_core` (200 IDs) | 14.977 | **14.904** | -0.5% | — | — | — |
+| 5k | `count_backlinks_by_target_core` (all 4,880 living IDs) | 73.115 | **74.145** | +1.4% | — | — | — |
+| 5k | Paginated `list_pages(limit=50)` full load (98 reqs) | 5,261.086 | **1,601.101** | **3.29x faster (-69.6%)** | 11,591,025 B (`11.05 MiB`) | **2,092,241 B (`2.00 MiB`)** | **-81.9%** |
+| 5k | `get_page_core` + JSON serialize (20 pages) | 0.004 | **0.004** | 0.0% | 2,346 B avg | **2,479 B avg** | +5.7% |
+
+*(Raw WP-2-B4 release timings — 1k: backlinks-200 min `1.898` / p50 `1.975` / p95 `2.266` / max `2.425` ms; backlinks-980 min `4.700` / p50 `5.136` / p95 `5.793` / max `6.290` ms, `sum=2900`; list_pages min `63.456` / p50 `69.927` / p95 `77.512` / max `77.512` ms; get_page min `0.008` / p50 `0.008` / p95 `0.011` / max `0.019` ms. 5k: backlinks-200 min `14.239` / p50 `14.904` / p95 `16.147` / max `16.517` ms; backlinks-4880 min `71.339` / p50 `74.145` / p95 `76.995` / max `80.561` ms, `sum=14400`; list_pages min `1581.010` / p50 `1601.101` / p95 `1628.433` / max `1628.433` ms; get_page min `0.004` / p50 `0.004` / p95 `0.005` / max `0.015` ms.)*
+
+### 7.2 Live Browser & Desktop Startup / RAM Status
+
+- **WP-2-B0 reference (from §1 / §6.4):** Cold startup median `3,250 ms` (Shell `9.28 MiB`, WebView2 `137.46 MiB`, Combined `146.92 MiB`); Warm startup median `3,014 ms` (Shell `9.63 MiB`, WebView2 `138.45 MiB`, Combined `148.08 MiB`); Browser 1k first-tree P50 `1,019.08 ms` / `20` reqs / `2,326,658` B; Browser 5k first-tree P50 `7,820.74 ms` / `98` reqs / `11,591,025` B.
+- **WP-2-B4 live browser & desktop smoke pairs:** Pending fresh release `src-tauri/target/release/rtwiki.exe` rebuild after these audit fixes; execute `bun scripts/measure-stage2-baseline.ts` and the 5-pair cold/warm desktop smoke script once rebuilt to fill in the remaining browser render/doc-open and startup/RAM cells.

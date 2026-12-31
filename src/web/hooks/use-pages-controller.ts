@@ -11,13 +11,18 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { debugLog } from '../diagnostics/debug-log.js'
 import { ApiError } from '../services/http.js'
-import { getLifecycleGeneration, onLifecycleReset } from '../services/lifecycle-fence.js'
+import {
+  getLifecycleGeneration,
+  onLifecycleReset,
+  onRestoreFenceReleased
+} from '../services/lifecycle-fence.js'
 import type { MoveReconciliation } from '../services/pages-api.js'
 import * as api from '../services/pages-api.js'
 import {
   appQueryClient,
   pageDocumentQueryOptions,
   pageQueryKeys,
+  reconcileDocumentCacheWithSummaries,
   removePageDocumentCache,
   setPageDocumentCache
 } from '../services/query-client.js'
@@ -26,6 +31,7 @@ import {
   arrangeOptimisticMove,
   type MutationStatus,
   mergeInsertedPageSummaries,
+  mergeSummariesPreservingNewer,
   type PagesController,
   type PagesControllerOptions,
   reconcileSelectedDocument,
@@ -63,9 +69,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   const mountedRef = useRef(true)
   const loadOwnerRef = useRef<{
     seq: number
+    mutationEpoch: number
     controller: AbortController | null
     debounceTimer: ReturnType<typeof setTimeout> | null
-  }>({ seq: 0, controller: null, debounceTimer: null })
+  }>({ seq: 0, mutationEpoch: 0, controller: null, debounceTimer: null })
   const mutationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pagesRef = useRef<PageSummary[]>([])
   pagesRef.current = pages
@@ -134,6 +141,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         const controller = new AbortController()
         owner.controller = controller
         const startGen = getLifecycleGeneration()
+        const startEpoch = owner.mutationEpoch
         const load = query
           ? api.listPages(controller.signal, { q: query })
           : api.listTreePages(controller.signal)
@@ -145,7 +153,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
               !controller.signal.aborted &&
               getLifecycleGeneration() === startGen
             ) {
-              setPages(result.pages)
+              if (owner.mutationEpoch !== startEpoch) {
+                startFetch()
+                return
+              }
+              reconcileDocumentCacheWithSummaries(queryClient, result.pages, {
+                isUnfiltered: !query
+              })
+              setPages((prev) => mergeSummariesPreservingNewer(prev, result.pages))
               setLoading(false)
               setError(null)
             }
@@ -178,7 +193,23 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         startFetch()
       }
     },
-    []
+    [queryClient]
+  )
+
+  useEffect(
+    () =>
+      onRestoreFenceReleased(() => {
+        if (!mountedRef.current) return
+        beginLoad(searchQueryRef.current.trim() || undefined)
+        const activeId = selectedPageIdRef.current
+        if (activeId) {
+          void queryClient.invalidateQueries({
+            queryKey: pageQueryKeys.document(activeId),
+            exact: true
+          })
+        }
+      }),
+    [beginLoad, queryClient]
   )
 
   useEffect(() => {
@@ -317,6 +348,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       if (expectedLifecycleGen !== undefined && getLifecycleGeneration() !== expectedLifecycleGen) {
         return
       }
+      loadOwnerRef.current.mutationEpoch += 1
       setPageDocumentCache(queryClient, result.page, expectedLifecycleGen)
       setPages((prev) => applyMoveToSummaryList(prev, result))
       setSelectedPage((prev) =>
@@ -452,6 +484,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           parentId
         })
         if (getLifecycleGeneration() !== startGen) return
+        loadOwnerRef.current.mutationEpoch += 1
         setPageDocumentCache(queryClient, page, startGen)
         setPages((prev) => [...prev, pageDocumentToSummary(page)])
         // Flush again before navigating: edits typed while the create
@@ -488,6 +521,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           parentId
         })
         if (getLifecycleGeneration() !== startGen) return
+        loadOwnerRef.current.mutationEpoch += 1
         setPageDocumentCache(queryClient, page, startGen)
         setPages((prev) => [...prev, pageDocumentToSummary(page)])
         const reconciliation = await api.movePage(page.id, {
@@ -530,6 +564,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           templateId !== undefined ? { title, pageType, templateId } : { title, pageType, content }
         )
         if (getLifecycleGeneration() !== startGen) return null
+        loadOwnerRef.current.mutationEpoch += 1
         setPageDocumentCache(queryClient, page, startGen)
         setPages((prev) => [pageDocumentToSummary(page), ...prev.filter((p) => p.id !== page.id)])
         if (!(await flushGate())) {
@@ -558,6 +593,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       if (expectedLifecycleGen !== undefined && getLifecycleGeneration() !== expectedLifecycleGen) {
         return
       }
+      loadOwnerRef.current.mutationEpoch += 1
       setPageDocumentCache(queryClient, page, expectedLifecycleGen)
       setPages((prev) => updateSummaryListFromDocument(prev, page))
       setSelectedPage((prev) =>
@@ -578,6 +614,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       const next = mergeInsertedPageSummaries(pagesRef.current, incoming, (doc) =>
         setPageDocumentCache(queryClient, doc)
       )
+      loadOwnerRef.current.mutationEpoch += 1
       pagesRef.current = next
       setPages(next)
     },
@@ -727,6 +764,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         if (getLifecycleGeneration() !== startGen) return null
         const page = await api.duplicatePage(id)
         if (getLifecycleGeneration() !== startGen) return null
+        loadOwnerRef.current.mutationEpoch += 1
         setPageDocumentCache(queryClient, page, startGen)
         setPages((prev) => [pageDocumentToSummary(page), ...prev.filter((p) => p.id !== page.id)])
         // Flush again before navigating, as in `createChild`: duplicating

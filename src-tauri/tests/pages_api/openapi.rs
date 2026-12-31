@@ -97,6 +97,67 @@ async fn openapi_pages_paths_and_exclusions_match_contract() {
       tags.contains(&json!("ai-safe")),
       "{method} {path} must be tagged ai-safe"
     );
+    let summary = op["summary"]
+      .as_str()
+      .or_else(|| op["description"].as_str())
+      .unwrap_or("");
+    assert!(
+      !summary.trim().is_empty(),
+      "{method} {path} must document a non-empty summary or description"
+    );
+    let responses = op["responses"]
+      .as_object()
+      .unwrap_or_else(|| panic!("{method} {path} must declare responses object"));
+    assert!(
+      !responses.is_empty(),
+      "{method} {path} must declare at least one response status"
+    );
+    assert!(
+      responses.contains_key("200") || responses.contains_key("201"),
+      "{method} {path} must declare a 200 or 201 success response"
+    );
+    if path.contains("{id}") {
+      let params = op["parameters"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{method} {path} must declare parameters array"));
+      assert!(
+        params.iter().any(|p| {
+          p["name"] == json!("id")
+            && p["in"] == json!("path")
+            && p["required"] == json!(true)
+            && p["schema"]["type"] == json!("string")
+        }),
+        "{method} {path} must declare required string path parameter `id`"
+      );
+    }
+    if path.contains("{index}") {
+      let params = op["parameters"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{method} {path} must declare parameters array"));
+      assert!(
+        params.iter().any(|p| {
+          p["name"] == json!("index")
+            && p["in"] == json!("path")
+            && p["required"] == json!(true)
+            && p["schema"]["type"].is_string()
+        }),
+        "{method} {path} must declare required path parameter `index`"
+      );
+    }
+    if method == "POST" || method == "PATCH" {
+      if matches!(
+        path,
+        "/api/pages/{id}/restore" | "/api/pages/{id}/duplicate"
+      ) {
+        // Restore/duplicate take no required JSON body.
+      } else {
+        let schema = &op["requestBody"]["content"]["application/json"]["schema"];
+        assert!(
+          schema.is_object(),
+          "{method} {path} must declare application/json requestBody schema"
+        );
+      }
+    }
   }
 
   // Top-level `components` stays `{}`.
@@ -174,6 +235,42 @@ async fn ai_manifest_pages_group_matches_contract() {
     .collect();
   assert_eq!(actual_triples, expected_triples);
 
+  // Field-level contract assertions for every derived pages AI tool.
+  let expected_tool_keys: BTreeSet<&str> = [
+    "name",
+    "description",
+    "method",
+    "path",
+    "parameters",
+    "requestBody",
+  ]
+  .into_iter()
+  .collect();
+  for tool in &rust_tools {
+    let obj = tool.as_object().expect("tool object");
+    let actual_keys: BTreeSet<&str> = obj.keys().map(String::as_str).collect();
+    assert_eq!(actual_keys, expected_tool_keys, "unexpected keys on {tool:?}");
+    let path = tool["path"].as_str().expect("path");
+    let method = tool["method"].as_str().expect("method");
+    let description = tool["description"].as_str().expect("description");
+    assert!(
+      !description.trim().is_empty(),
+      "AI tool {method} {path} must carry a non-empty description"
+    );
+    let params = tool["parameters"].as_array().expect("parameters array");
+    if path.contains("{id}") {
+      assert!(
+        params.iter().any(|p| p["name"] == json!("id") && p["in"] == json!("path") && p["required"] == json!(true)),
+        "AI tool {method} {path} must expose required path param `id`"
+      );
+    }
+    if method == "GET" || method == "DELETE" {
+      assert!(
+        tool["requestBody"].is_null(),
+        "AI tool {method} {path} must have null requestBody"
+      );
+    }
+  }
   // Pages group off: no pages tools survive filtering.
   seed_setting(
     &fx.worker,

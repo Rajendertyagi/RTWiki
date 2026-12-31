@@ -15,7 +15,7 @@ import { ApiError } from './api-error.js'
 let lifecycleGeneration = 1
 let restoreBlocked = false
 const resetListeners = new Set<() => void>()
-
+const releaseListeners = new Set<() => void>()
 const RESTORE_EXEMPT_PREFIXES = ['/api/backups/restore', '/api/health', '/api/diagnostics'] as const
 
 /** Returns true for endpoints that must remain callable while restoration is active. */
@@ -49,12 +49,29 @@ export function onLifecycleReset(listener: () => void): () => void {
   }
 }
 
+export function onRestoreFenceReleased(listener: () => void): () => void {
+  releaseListeners.add(listener)
+  return () => {
+    releaseListeners.delete(listener)
+  }
+}
+
 function notifyResetListeners(): void {
   for (const listener of resetListeners) {
     try {
       listener()
     } catch {
       // A failing cache listener must never prevent other fences from resetting.
+    }
+  }
+}
+
+function notifyReleaseListeners(): void {
+  for (const listener of releaseListeners) {
+    try {
+      listener()
+    } catch {
+      // A failing release listener must never block other subscribers from restarting.
     }
   }
 }
@@ -79,17 +96,20 @@ export function completeRestoreFence(): number {
   restoreBlocked = false
   lifecycleGeneration += 1
   notifyResetListeners()
+  notifyReleaseListeners()
   return lifecycleGeneration
 }
 
 /**
  * Releases the restore barrier after a definite pre-start refusal (the backend
  * never began restoring or swapping the database). Still bumps generation so
- * nothing cancelled during the attempt can settle late.
+ * nothing cancelled during the attempt can settle late, and notifies release
+ * listeners so cancelled queries/tree loads can restart.
  */
 export function releaseRestoreBlock(): number {
   restoreBlocked = false
   lifecycleGeneration += 1
+  notifyReleaseListeners()
   return lifecycleGeneration
 }
 

@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
+import { sortPagesByRecentlyUpdated } from '../src/web/features/dashboard/dashboard.js'
 import {
   MAX_INCLUDE_DEPTH,
   resolveInclude
 } from '../src/web/features/rich-editor/blocks/include-resolution.js'
 import { useSnippetDocuments } from '../src/web/features/snippets/use-snippet-documents.js'
+import { mergeSummariesPreservingNewer } from '../src/web/hooks/pages-controller-reconcile.js'
 import type { PagesController } from '../src/web/hooks/use-pages-controller.js'
 import { usePagesController } from '../src/web/hooks/use-pages-controller.js'
 import { ApiError } from '../src/web/services/http.js'
@@ -17,6 +19,7 @@ import {
   getLifecycleGeneration,
   isRestoreBlocked,
   isRestoreExemptUrl,
+  onRestoreFenceReleased,
   releaseRestoreBlock
 } from '../src/web/services/lifecycle-fence.js'
 import * as api from '../src/web/services/pages-api.js'
@@ -25,6 +28,7 @@ import {
   appQueryClient,
   pageDocumentQueryOptions,
   pageQueryKeys,
+  reconcileDocumentCacheWithSummaries,
   setPageDocumentCache
 } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
@@ -577,5 +581,79 @@ describe('WP-2-B3: Sidebar mutation dirty protection & useSnippetDocuments (DOM)
       })
       container.remove()
     }
+  })
+})
+
+describe('WP-2-B4 audit regressions', () => {
+  it('mergeSummariesPreservingNewer preserves strictly newer local versions', () => {
+    const idA = '11000000-0000-4000-8000-000000000001'
+    const idB = '11000000-0000-4000-8000-000000000002'
+    const localA = pageDocumentToSummary(makeDoc(idA, { version: 4, title: 'Newer Local' }))
+    const localB = pageDocumentToSummary(makeDoc(idB, { version: 2, title: 'Old Local' }))
+    const staleA = pageDocumentToSummary(makeDoc(idA, { version: 3, title: 'Stale Server' }))
+    const freshB = pageDocumentToSummary(makeDoc(idB, { version: 3, title: 'Fresh Server' }))
+
+    const merged = mergeSummariesPreservingNewer([localA, localB], [staleA, freshB])
+    expect(merged.find((p) => p.id === idA)?.title).toBe('Newer Local')
+    expect(merged.find((p) => p.id === idA)?.version).toBe(4)
+    expect(merged.find((p) => p.id === idB)?.title).toBe('Fresh Server')
+    expect(merged.find((p) => p.id === idB)?.version).toBe(3)
+  })
+
+  it('reconcileDocumentCacheWithSummaries invalidates stale cached docs and removes absent unfiltered docs', () => {
+    const staleId = '22000000-0000-4000-8000-000000000001'
+    const sameId = '22000000-0000-4000-8000-000000000002'
+    const deletedId = '22000000-0000-4000-8000-000000000003'
+    setPageDocumentCache(appQueryClient, makeDoc(staleId, { version: 1, content: 'Old include' }))
+    setPageDocumentCache(appQueryClient, makeDoc(sameId, { version: 2, content: 'Current' }))
+    setPageDocumentCache(appQueryClient, makeDoc(deletedId, { version: 1, content: 'Removed' }))
+
+    const summaries = [
+      pageDocumentToSummary(makeDoc(staleId, { version: 2, content: 'Updated include' })),
+      pageDocumentToSummary(makeDoc(sameId, { version: 2, content: 'Current' }))
+    ]
+
+    // Filtered list must not evict absent cached documents.
+    reconcileDocumentCacheWithSummaries(appQueryClient, summaries, { isUnfiltered: false })
+    expect(appQueryClient.getQueryData(pageQueryKeys.document(deletedId))).toBeDefined()
+    expect(appQueryClient.getQueryState(pageQueryKeys.document(staleId))?.isInvalidated).toBe(true)
+    expect(appQueryClient.getQueryState(pageQueryKeys.document(sameId))?.isInvalidated).toBe(false)
+
+    // Unfiltered tree snapshot evicts absent cached documents.
+    reconcileDocumentCacheWithSummaries(appQueryClient, summaries, { isUnfiltered: true })
+    expect(appQueryClient.getQueryData(pageQueryKeys.document(deletedId))).toBeUndefined()
+  })
+
+  it('onRestoreFenceReleased fires for both completeRestoreFence and releaseRestoreBlock', () => {
+    let releases = 0
+    const unsub = onRestoreFenceReleased(() => {
+      releases += 1
+    })
+    try {
+      beginRestoreFence()
+      expect(releases).toBe(0)
+      releaseRestoreBlock()
+      expect(releases).toBe(1)
+      beginRestoreFence()
+      expect(releases).toBe(1)
+      completeRestoreFence()
+      expect(releases).toBe(2)
+    } finally {
+      unsub()
+    }
+  })
+
+  it('sortPagesByRecentlyUpdated sorts dashboard cards newest-first without mutating input', () => {
+    const id1 = '33000000-0000-4000-8000-000000000001'
+    const id2 = '33000000-0000-4000-8000-000000000002'
+    const id3 = '33000000-0000-4000-8000-000000000003'
+    const input = [
+      pageDocumentToSummary(makeDoc(id1, { updatedAt: '2026-12-01T10:00:00.000Z' })),
+      pageDocumentToSummary(makeDoc(id2, { updatedAt: '2026-12-30T10:00:00.000Z' })),
+      pageDocumentToSummary(makeDoc(id3, { updatedAt: '2026-12-15T10:00:00.000Z' }))
+    ]
+    const sorted = sortPagesByRecentlyUpdated(input)
+    expect(sorted.map((p) => p.id)).toEqual([id2, id3, id1])
+    expect(input.map((p) => p.id)).toEqual([id1, id2, id3])
   })
 })

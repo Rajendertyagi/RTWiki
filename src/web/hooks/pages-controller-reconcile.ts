@@ -182,6 +182,24 @@ export function mergeInsertedPageSummaries(
   return [...summaries, ...current.filter((p) => !incomingIds.has(p.id))]
 }
 
+/**
+ * Merges a server summary/tree snapshot with existing local summaries without
+ * allowing an older response to overwrite a strictly newer local version.
+ */
+export function mergeSummariesPreservingNewer(
+  prev: PageSummary[],
+  incoming: PageSummary[]
+): PageSummary[] {
+  if (prev.length === 0) return incoming
+  const prevById = new Map<string, PageSummary>()
+  for (const page of prev) {
+    prevById.set(page.id, page)
+  }
+  return incoming.map((item) => {
+    const existing = prevById.get(item.id)
+    return existing && existing.version > item.version ? existing : item
+  })
+}
 export function recordMainEditorVersionConflict(
   pageId: string,
   offeredVersion: number,

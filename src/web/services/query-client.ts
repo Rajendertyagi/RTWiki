@@ -1,4 +1,4 @@
-import type { PageDocument } from '@rtwiki/shared/contracts/pages'
+import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
 import { QueryClient, queryOptions } from '@tanstack/react-query'
 import {
   assertRestoreFenceOpen,
@@ -95,6 +95,42 @@ export function setPageDocumentCache(
 /** Removes a deleted/trashed `PageDocument` from the TanStack Query cache. */
 export function removePageDocumentCache(client: QueryClient, id: string): void {
   client.removeQueries({ queryKey: pageQueryKeys.document(id), exact: true })
+}
+
+/**
+ * Reconciles cached `PageDocument` entries against a fresh list/tree summary
+ * snapshot so includes, snippets, and exports never serve outdated content for
+ * pages whose server version advanced (or were removed from an unfiltered tree).
+ */
+export function reconcileDocumentCacheWithSummaries(
+  client: QueryClient,
+  summaries: readonly PageSummary[],
+  options: { isUnfiltered: boolean }
+): void {
+  const summaryById = new Map<string, PageSummary>()
+  for (const summary of summaries) {
+    summaryById.set(summary.id, summary)
+  }
+  const cachedEntries = client.getQueryCache().findAll({
+    queryKey: pageQueryKeys.documents()
+  })
+  for (const entry of cachedEntries) {
+    const doc = entry.state.data as PageDocument | undefined
+    if (!doc || typeof doc.id !== 'string') continue
+    const summary = summaryById.get(doc.id)
+    if (!summary) {
+      if (options.isUnfiltered) {
+        client.removeQueries({ queryKey: pageQueryKeys.document(doc.id), exact: true })
+      }
+      continue
+    }
+    if (summary.version > doc.version) {
+      void client.invalidateQueries({
+        queryKey: pageQueryKeys.document(doc.id),
+        exact: true
+      })
+    }
+  }
 }
 
 // Cancel in-flight queries and wipe cached documents/observed versions whenever

@@ -16,6 +16,15 @@ interface DashboardProps {
   onCreateRich: () => void
   onCreateHtml: () => void
 }
+/** Orders dashboard cards by most recently updated first with a stable ID tie-breaker. */
+export function sortPagesByRecentlyUpdated(pages: readonly PageSummary[]): PageSummary[] {
+  return [...pages].sort((a, b) => {
+    const diff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    if (Number.isFinite(diff) && diff !== 0) return diff
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt > a.updatedAt ? 1 : -1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
 
 export function Dashboard(props: DashboardProps): JSX.Element {
   return (
@@ -81,7 +90,7 @@ function DashboardContent({
       </div>
 
       <div className={classes.grid}>
-        {pages.map((page) => (
+        {sortPagesByRecentlyUpdated(pages).map((page) => (
           <PageCard
             key={page.id}
             page={page}
