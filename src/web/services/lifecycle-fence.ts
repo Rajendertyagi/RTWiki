@@ -14,6 +14,7 @@ import { ApiError } from './api-error.js'
 
 let lifecycleGeneration = 1
 let restoreBlocked = false
+let closeReadsSuppressed = false
 const resetListeners = new Set<() => void>()
 const releaseListeners = new Set<() => void>()
 const RESTORE_EXEMPT_PREFIXES = [
@@ -41,6 +42,20 @@ export function isRestoreExemptUrl(url: string): boolean {
 
 export function isRestoreBlocked(): boolean {
   return restoreBlocked
+}
+
+export function isCloseReadsSuppressed(): boolean {
+  return closeReadsSuppressed
+}
+
+export function setCloseReadsSuppressed(suppressed: boolean): void {
+  closeReadsSuppressed = suppressed
+}
+
+export function assertCloseReadsAllowed(): void {
+  if (closeReadsSuppressed) {
+    throw new DOMException('The operation was aborted.', 'AbortError')
+  }
 }
 
 export function getLifecycleGeneration(): number {
@@ -145,5 +160,6 @@ export function isLifecycleFenceError(error: unknown): boolean {
 /** @internal Test helper to reset restore fence state between test cases. */
 export function __resetLifecycleFenceForTests(): void {
   restoreBlocked = false
+  closeReadsSuppressed = false
   lifecycleGeneration = 1
 }

@@ -1,10 +1,19 @@
 import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
-import { QueryClient, QueryClientContext, queryOptions } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientContext,
+  type QueryObserver,
+  queryOptions
+} from '@tanstack/react-query'
 import { useContext } from 'react'
 import {
   assertRestoreFenceOpen,
   getLifecycleGeneration,
-  onLifecycleReset
+  isCloseReadsSuppressed,
+  isRestoreBlocked,
+  onLifecycleReset,
+  onRestoreFenceReleased,
+  setCloseReadsSuppressed
 } from './lifecycle-fence.js'
 import * as api from './pages-api.js'
 import { pageQueryKeys } from './query-options.js'
@@ -19,8 +28,54 @@ export { pageQueryKeys }
  * - `retry: false` because `http.ts` already owns bounded idempotent GET retries.
  * - Explicit `staleTime` and built-in `gcTime` only (no custom cache eviction).
  */
+const trackedClients = new Set<WeakRef<QueryClient>>()
+const detachedObserversByClient = new WeakMap<QueryClient, Set<QueryObserver>>()
+
+function forEachTrackedClient(fn: (client: QueryClient) => void): void {
+  for (const ref of trackedClients) {
+    const client = ref.deref()
+    if (!client) {
+      trackedClients.delete(ref)
+      continue
+    }
+    fn(client)
+  }
+}
+
+function attachCloseQuiesceGuards(client: QueryClient): void {
+  const rawInvalidateQueries = client.invalidateQueries.bind(client)
+  client.invalidateQueries = ((filters, options) => {
+    if (isCloseReadsSuppressed()) {
+      return rawInvalidateQueries({ ...filters, refetchType: 'none' }, options)
+    }
+    return rawInvalidateQueries(filters, options)
+  }) as typeof client.invalidateQueries
+
+  const rawRefetchQueries = client.refetchQueries.bind(client)
+  client.refetchQueries = ((filters, options) => {
+    if (isCloseReadsSuppressed()) {
+      return Promise.resolve()
+    }
+    return rawRefetchQueries(filters, options)
+  }) as typeof client.refetchQueries
+
+  const rawPrefetchQuery = client.prefetchQuery.bind(client)
+  client.prefetchQuery = ((options) => {
+    if (isCloseReadsSuppressed()) {
+      return Promise.resolve()
+    }
+    return rawPrefetchQuery(options)
+  }) as typeof client.prefetchQuery
+
+  client.getQueryCache().subscribe((event) => {
+    if (isCloseReadsSuppressed() && event.type === 'updated' && event.action.type === 'fetch') {
+      void event.query.cancel({ silent: true })
+    }
+  })
+}
+
 export function createAppQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         networkMode: 'always',
@@ -35,6 +90,9 @@ export function createAppQueryClient(): QueryClient {
       }
     }
   })
+  attachCloseQuiesceGuards(client)
+  trackedClients.add(new WeakRef(client))
+  return client
 }
 
 /** The single application-wide TanStack QueryClient instance. */
@@ -264,12 +322,76 @@ export function reconcileDocumentCacheWithSummaries(
   }
 }
 
+function reconcileActiveQueriesAfterRelease(client: QueryClient): void {
+  const detached = detachedObserversByClient.get(client)
+  if (detached && detached.size > 0) {
+    for (const observer of detached) {
+      if (observer.hasListeners()) {
+        observer.setOptions(observer.options)
+      }
+    }
+    detached.clear()
+  }
+  void client.invalidateQueries({ refetchType: 'active' })
+}
+
+/**
+ * Toggles close-quiescence read suppression across all tracked `QueryClient`
+ * instances. While engaged, in-flight queries are cancelled silently and new
+ * reads (including invalidations triggered by flush saves) are suppressed
+ * without blocking dirty-editor flush mutations. On release, any active
+ * queries that were invalidated or detached while quiesced are reconciled.
+ */
+export function setQueryClientCloseQuiesced(quiesced: boolean): void {
+  setCloseReadsSuppressed(quiesced)
+  if (quiesced) {
+    forEachTrackedClient((client) => {
+      void client.cancelQueries(undefined, { silent: true })
+    })
+    return
+  }
+  if (isRestoreBlocked()) return
+  forEachTrackedClient((client) => {
+    const detached = detachedObserversByClient.get(client)
+    if (detached && detached.size > 0) {
+      reconcileActiveQueriesAfterRelease(client)
+    } else {
+      void client.refetchQueries({ type: 'active', stale: true })
+    }
+  })
+}
+
 // Cancel in-flight queries (silently; never abort/roll back running writes) and
 // wipe cached documents/observed versions whenever database restoration begins
-// or completes.
+// or completes. Active observers are recorded before `clear()` so a restore
+// refusal or completion can re-attach and reload all active queries (not only
+// page queries).
 onLifecycleReset(() => {
-  knownSummaryVersionsByClient.get(appQueryClient)?.clear()
-  void appQueryClient.cancelQueries(undefined, { silent: true })
-  appQueryClient.clear()
+  forEachTrackedClient((client) => {
+    let detached = detachedObserversByClient.get(client)
+    if (!detached) {
+      detached = new Set<QueryObserver>()
+      detachedObserversByClient.set(client, detached)
+    }
+    for (const query of client.getQueryCache().getAll()) {
+      for (const observer of query.observers) {
+        if (observer.hasListeners()) {
+          detached.add(observer)
+        }
+      }
+    }
+    knownSummaryVersionsByClient.get(client)?.clear()
+    void client.cancelQueries(undefined, { silent: true })
+    client.clear()
+  })
   api.resetObservedPageVersions()
+})
+
+// Reconcile all active queries (pages, settings, schedule, trash, backups,
+// links, history) whenever the restore barrier releases (completion or refusal).
+onRestoreFenceReleased(() => {
+  if (isCloseReadsSuppressed()) return
+  forEachTrackedClient((client) => {
+    reconcileActiveQueriesAfterRelease(client)
+  })
 })

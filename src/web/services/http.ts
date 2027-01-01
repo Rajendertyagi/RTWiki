@@ -5,6 +5,7 @@ import {
 import { isApiErrorCode } from '@rtwiki/shared/contracts/errors'
 import { ApiError } from './api-error.js'
 import {
+  assertCloseReadsAllowed,
   assertRestoreFenceOpen,
   getLifecycleGeneration,
   isRestoreBlocked,
@@ -418,6 +419,7 @@ export async function requestJson<T>(
 
   const exemptFromRestoreFence = isRestoreExemptUrl(input)
   if (!exemptFromRestoreFence) assertRestoreFenceOpen()
+  if (isIdempotent && !exemptFromRestoreFence) assertCloseReadsAllowed()
   const startLifecycleGen = getLifecycleGeneration()
 
   let lastError: unknown
@@ -426,6 +428,7 @@ export async function requestJson<T>(
       throw new DOMException('The operation was aborted.', 'AbortError')
     }
     if (!exemptFromRestoreFence) assertRestoreFenceOpen(startLifecycleGen)
+    if (isIdempotent && !exemptFromRestoreFence) assertCloseReadsAllowed()
     let remaining = perAttemptTimeout
     if (shouldRetry) {
       const budget = deadline - nowMs()

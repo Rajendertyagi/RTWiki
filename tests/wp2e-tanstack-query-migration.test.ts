@@ -20,20 +20,24 @@ import {
 import { useScheduleController } from '../src/web/hooks/use-schedule-controller.js'
 import {
   engageCloseQuiescence,
+  releaseCloseQuiescence,
   resetCloseQuiesceForTests,
   runDualSurfaceFlushAndVerify
 } from '../src/web/services/close-quiesce.js'
+import { requestJson } from '../src/web/services/http.js'
 import {
   __resetLifecycleFenceForTests,
   beginRestoreFence,
   completeRestoreFence,
-  isRestoreExemptUrl
+  isRestoreExemptUrl,
+  releaseRestoreBlock
 } from '../src/web/services/lifecycle-fence.js'
 import { appQueryClient, createAppQueryClient } from '../src/web/services/query-client.js'
 import {
   backupQueryKeys,
   pageQueryKeys,
-  scheduleQueryKeys
+  scheduleQueryKeys,
+  settingsQueryKeys
 } from '../src/web/services/query-options.js'
 import { sharedDom } from './utils/dom-harness.js'
 
@@ -215,6 +219,73 @@ function PagesControllerHarness({
   onController: (ctrl: ReturnType<typeof usePagesController>) => void
 }) {
   onController(usePagesController())
+  return null
+}
+
+function MultiSurfaceHarness({
+  counts,
+  latestValues
+}: {
+  counts: { settings: number; schedule: number; trash: number; backup: number; disabled: number }
+  latestValues: { settings?: number; schedule?: number; trash?: number; backup?: number }
+}) {
+  const settingsQ = useQuery({
+    queryKey: settingsQueryKeys.server(),
+    queryFn: async () => {
+      counts.settings += 1
+      return counts.settings
+    }
+  })
+  const scheduleQ = useQuery({
+    queryKey: scheduleQueryKeys.entries(),
+    queryFn: async () => {
+      counts.schedule += 1
+      return counts.schedule
+    }
+  })
+  const trashQ = useQuery({
+    queryKey: pageQueryKeys.trash(),
+    queryFn: async () => {
+      counts.trash += 1
+      return counts.trash
+    }
+  })
+  const backupQ = useQuery({
+    queryKey: backupQueryKeys.overview(),
+    queryFn: async () => {
+      counts.backup += 1
+      return counts.backup
+    }
+  })
+  useQuery({
+    queryKey: settingsQueryKeys.aiTools(),
+    enabled: false,
+    queryFn: async () => {
+      counts.disabled += 1
+      return counts.disabled
+    }
+  })
+  latestValues.settings = settingsQ.data
+  latestValues.schedule = scheduleQ.data
+  latestValues.trash = trashQ.data
+  latestValues.backup = backupQ.data
+  return null
+}
+
+function CloseFlushHarness({
+  onController
+}: {
+  onController: (ctrl: ReturnType<typeof usePagesController>) => void
+}) {
+  onController(usePagesController())
+  useQuery({
+    queryKey: pageQueryKeys.linkList('backlinks', 'p1'),
+    queryFn: ({ signal }) => requestJson('/api/pages/p1/backlinks', { signal })
+  })
+  useQuery({
+    queryKey: pageQueryKeys.pageHistory('p1'),
+    queryFn: ({ signal }) => requestJson('/api/pages/p1/revisions', { signal })
+  })
   return null
 }
 
@@ -435,6 +506,13 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
     })
 
     let queryFetches = 0
+    let invalidateCalls = 0
+    const origInvalidate = client.invalidateQueries.bind(client)
+    client.invalidateQueries = ((...args: Parameters<typeof client.invalidateQueries>) => {
+      invalidateCalls += 1
+      return origInvalidate(...args)
+    }) as typeof client.invalidateQueries
+
     const container = dom.window.document.createElement('div')
     dom.window.document.body.appendChild(container)
     const root = createRootFn(container)
@@ -457,6 +535,7 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       })
       await flushUi()
       expect(queryFetches).toBe(1)
+      expect(invalidateCalls).toBe(0)
 
       // Enter restore fence and simulate backend restart completing before completeRestoreFence().
       beginRestoreFence()
@@ -468,7 +547,7 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       }
       lifecycleBox.emit?.()
       await flushUi()
-      expect(queryFetches).toBe(1)
+      expect(invalidateCalls).toBe(0)
 
       currentSnapshot = {
         ...currentSnapshot,
@@ -479,8 +558,8 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       lifecycleBox.emit?.()
       await flushUi()
 
-      // Must NOT fire active invalidation while restore fence is still closed.
-      expect(queryFetches).toBe(1)
+      // Must NOT fire recovery invalidation while restore fence is still closed.
+      expect(invalidateCalls).toBe(0)
     } finally {
       completeRestoreFence()
       await act(async () => {
@@ -942,7 +1021,7 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
         input?.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
       })
       expect(input?.value).toBe('Rust')
-      await flushUi(360)
+      await flushUi(450)
       await flushUi(20)
       expect(searchHits).toBe(1)
       const listAfterFirst = dom.window.document.querySelector(
@@ -956,7 +1035,7 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
         input?.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
       })
       expect(input?.value).toBe('TanStack')
-      await flushUi(360)
+      await flushUi(450)
       await flushUi(20)
       expect(searchHits).toBe(2)
       const listDuringSecond = dom.window.document.querySelector(
@@ -1044,6 +1123,149 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
       await flushUi(30)
       expect(ctrlRef.current?.loading).toBe(false)
       expect(ctrlRef.current?.pages.find((p) => p.id === 'p2')?.position).toBe(2)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+  it('restore refusal reconciles all active non-page queries (settings, schedule, trash, backup) without triggering disabled queries', async () => {
+    const counts = { settings: 0, schedule: 0, trash: 0, backup: 0, disabled: 0 }
+    const latestValues: {
+      settings?: number
+      schedule?: number
+      trash?: number
+      backup?: number
+    } = {}
+
+    const client = createAppQueryClient()
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(MultiSurfaceHarness, { counts, latestValues })
+          )
+        )
+      })
+      await flushUi(30)
+      expect(counts).toEqual({ settings: 1, schedule: 1, trash: 1, backup: 1, disabled: 0 })
+
+      // Restore starts (clears shared query cache) then is refused before swapping DB.
+      await act(async () => {
+        beginRestoreFence()
+      })
+      await flushUi(20)
+      expect(client.getQueryCache().getAll().length).toBe(0)
+
+      await act(async () => {
+        releaseRestoreBlock()
+      })
+      await flushUi(40)
+
+      expect(counts).toEqual({ settings: 2, schedule: 2, trash: 2, backup: 2, disabled: 0 })
+      expect(latestValues).toEqual({ settings: 2, schedule: 2, trash: 2, backup: 2 })
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  it('close quiescence suppresses invalidation-driven reads after flush saves until released while allowing flush mutations', async () => {
+    const p1 = makeDoc('p1', 'Draft Page', 0, 1)
+    const updatedP1 = makeDoc('p1', 'Draft Page', 0, 2)
+    let patchCount = 0
+    let backlinksGets = 0
+    let revisionsGets = 0
+    let settingsGets = 0
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'PATCH' && url === '/api/pages/p1') {
+        patchCount += 1
+        return Promise.resolve(jsonResponse({ page: updatedP1 }))
+      }
+      if (url === '/api/pages/tree') {
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(p1)], total: 1 }))
+      }
+      if (url === '/api/pages/p1/backlinks') {
+        backlinksGets += 1
+        return Promise.resolve(jsonResponse({ pages: [] }))
+      }
+      if (url === '/api/pages/p1/revisions') {
+        revisionsGets += 1
+        return Promise.resolve(jsonResponse({ revisions: [] }))
+      }
+      if (url === '/api/settings/server') {
+        settingsGets += 1
+        return Promise.resolve(jsonResponse({ port: 8080, defaultPort: 8080 }))
+      }
+      return Promise.resolve(jsonResponse({ pages: [], total: 0 }))
+    }) as typeof fetch
+
+    const ctrlRef: { current: ReturnType<typeof usePagesController> | null } = { current: null }
+
+    const client = createAppQueryClient()
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(CloseFlushHarness, {
+              onController: (ctrl) => {
+                ctrlRef.current = ctrl
+              }
+            })
+          )
+        )
+      })
+      await flushUi(30)
+      expect(backlinksGets).toBe(1)
+      expect(revisionsGets).toBe(1)
+
+      // Engage close quiescence, then run a dirty-editor flush save that calls
+      // applyServerPage -> invalidateDerivedAfterPageWrite (links + pageHistory).
+      const engage = await engageCloseQuiescence(200)
+      expect(engage.ok).toBe(true)
+
+      await act(async () => {
+        const saved = await ctrlRef.current?.savePageContent('p1', 'updated content', 1, 'main')
+        expect(saved?.version).toBe(2)
+      })
+      await flushUi(30)
+
+      // Flush PATCH succeeded, while invalidation-driven GETs and manual refetches stay suppressed.
+      expect(patchCount).toBe(1)
+      expect(backlinksGets).toBe(1)
+      expect(revisionsGets).toBe(1)
+
+      await client.refetchQueries({ type: 'active' })
+      await expect(requestJson('/api/settings/server')).rejects.toMatchObject({
+        name: 'AbortError'
+      })
+      await flushUi(20)
+      expect(backlinksGets).toBe(1)
+      expect(revisionsGets).toBe(1)
+      expect(settingsGets).toBe(0)
+
+      // Releasing close quiescence reconciles the invalidated active queries.
+      await act(async () => {
+        releaseCloseQuiescence()
+      })
+      await flushUi(40)
+      expect(backlinksGets).toBe(2)
+      expect(revisionsGets).toBe(2)
     } finally {
       await act(async () => {
         root.unmount()

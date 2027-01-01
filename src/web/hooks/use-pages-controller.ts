@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { debugLog } from '../diagnostics/debug-log.js'
 import { ApiError } from '../services/http.js'
-import { getLifecycleGeneration, onRestoreFenceReleased } from '../services/lifecycle-fence.js'
+import { getLifecycleGeneration } from '../services/lifecycle-fence.js'
 import type { MoveReconciliation } from '../services/pages-api.js'
 import * as api from '../services/pages-api.js'
 import {
@@ -135,18 +135,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       }
     }
   }, [])
-
-  useEffect(
-    () =>
-      onRestoreFenceReleased(() => {
-        if (!mountedRef.current) return
-        void queryClient.invalidateQueries({
-          queryKey: pageQueryKeys.all,
-          refetchType: 'active'
-        })
-      }),
-    [queryClient]
-  )
 
   const queryDoc =
     selectedPageId !== null &&

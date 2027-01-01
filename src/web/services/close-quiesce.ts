@@ -9,7 +9,8 @@ import {
   hasPendingMarkdownUploadWidgets,
   waitForPendingAttachmentMutations
 } from '../features/rich-editor/blocks/attachment-upload.js'
-import { appQueryClient } from './query-client.js'
+import { setCloseReadsSuppressed } from './lifecycle-fence.js'
+import { setQueryClientCloseQuiesced } from './query-client.js'
 
 export interface AutosaveSurfaceSettlement {
   readonly kind: 'autosave'
@@ -159,14 +160,10 @@ function nextAnimationFrameWithDeadline(deadlineMs: number): Promise<boolean> {
  * settles any active IME composition before applying `inert = true`, and blurs
  * the active element so pending IME text commits into the editor first.
  */
-function cancelBackgroundQueries(): void {
-  void appQueryClient.cancelQueries(undefined, { silent: true })
-}
-
 export async function engageCloseQuiescence(budgetMs: number): Promise<QuiesceEngageResult> {
   ensureDomCompositionListeners()
   closeQuiesced = true
-  cancelBackgroundQueries()
+  setQueryClientCloseQuiesced(true)
   if (!isAnyCompositionActive()) {
     setContainersInert(true)
     blurActiveElement()
@@ -220,10 +217,13 @@ export function setCloseQuiesceLocked(locked: boolean): void {
   const wasQuiesced = closeQuiesced
   closeQuiesced = locked
   if (!locked) {
+    if (wasQuiesced) {
+      setQueryClientCloseQuiesced(false)
+    }
     setContainersInert(false)
   } else {
     if (!wasQuiesced) {
-      cancelBackgroundQueries()
+      setQueryClientCloseQuiesced(true)
     }
     if (!isAnyCompositionActive()) {
       setContainersInert(true)
@@ -237,6 +237,7 @@ export function releaseCloseQuiescence(): void {
 
 export function resetCloseQuiesceForTests(): void {
   closeQuiesced = false
+  setCloseReadsSuppressed(false)
   domCompositionDepth = 0
   containers.clear()
   compositionProbes.clear()
