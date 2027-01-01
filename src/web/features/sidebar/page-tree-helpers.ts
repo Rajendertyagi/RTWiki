@@ -129,6 +129,7 @@ export function useFilterScrollRestore(
   const prevFilterRef = useRef(trimmedFilter)
   const lastUnfilteredScrollTopRef = useRef(0)
   const preFilterScrollTopRef = useRef<number | null>(null)
+  const restoreFrameRef = useRef<number | null>(null)
   const clearClipboardRef = useRef(clearClipboard)
   clearClipboardRef.current = clearClipboard
 
@@ -166,10 +167,20 @@ export function useFilterScrollRestore(
     } else if (prev.length > 0 && preFilterScrollTopRef.current !== null) {
       const savedTop = preFilterScrollTopRef.current
       preFilterScrollTopRef.current = null
-      requestAnimationFrame(() => {
+      if (restoreFrameRef.current !== null) {
+        cancelAnimationFrame(restoreFrameRef.current)
+      }
+      restoreFrameRef.current = requestAnimationFrame(() => {
+        restoreFrameRef.current = null
         const el = containerRef.current?.querySelector<HTMLElement>('.rtwiki-scroll') ?? null
         if (el) el.scrollTop = savedTop
       })
+    }
+    return () => {
+      if (restoreFrameRef.current !== null) {
+        cancelAnimationFrame(restoreFrameRef.current)
+        restoreFrameRef.current = null
+      }
     }
   }, [trimmedFilter, containerRef, treeRef])
 }

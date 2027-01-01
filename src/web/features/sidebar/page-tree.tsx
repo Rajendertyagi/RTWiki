@@ -12,7 +12,7 @@ import {
   useState
 } from 'react'
 import { type NodeApi, Tree, type TreeApi } from 'react-arborist'
-import { UI_TEXT } from '../../config/index.js'
+import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
@@ -58,8 +58,6 @@ import {
 } from './tree-model.js'
 import { TreeSelectionBar } from './tree-selection-bar.js'
 
-const ROW_HEIGHT_RELAXED = 32
-const ROW_HEIGHT_DENSE = 26
 const TREE_PADDING_BOTTOM = 44
 
 import type {
@@ -134,7 +132,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   onExpandedChangeRef.current = onExpandedChange
   const suppressToggleEmitRef = useRef(false)
   const renameVersionRef = useRef<Map<string, number>>(new Map())
-  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const selectionAnchorRef = useRef<string | null>(null)
 
   const initialOpenState = useSeedExpandedIds(seedExpandedIds, treeRef, suppressToggleEmitRef)
 
@@ -146,7 +144,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const trimmedFilter = filter.trim()
   const creatingChildRef = useRef(false)
-  useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => setClipboard(null))
+  useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => {
+    setClipboard(null)
+    selectionAnchorRef.current = null
+  })
   const allowedSelectionIds = useMemo(
     () => computeAllowedSelectionIds(pages, trimmedFilter, filterMode),
     [pages, trimmedFilter, filterMode]
@@ -276,7 +277,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const clearSelection = useCallback((): void => {
     treeRef.current?.deselectAll()
-    setSelectedIds(new Set())
+    selectionAnchorRef.current = null
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()))
   }, [])
 
   const restoreFocus = useCallback((preferredId: string | null): void => {
@@ -361,6 +363,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     if (tree && tree.selectedIds.size > 0) {
       const retained = [...tree.selectedIds].filter((id) => allowedSelectionIds.has(id))
       if (retained.length !== tree.selectedIds.size) {
+        selectionAnchorRef.current = retained[0] ?? null
         tree.setSelection({
           ids: retained,
           anchor: retained[0] ?? null,
@@ -521,7 +524,13 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
     const allowed = allowedSelectionIdsRef.current
     const rawIds = treeRef.current ? [...treeRef.current.selectedIds] : nodes.map((n) => n.id)
-    setSelectedIds(new Set(rawIds.filter((id) => allowed.has(id))))
+    const filtered = rawIds.filter((id) => allowed.has(id))
+    setSelectedIds((prev) => {
+      if (prev.size === filtered.length && filtered.every((id) => prev.has(id))) {
+        return prev
+      }
+      return new Set(filtered)
+    })
   }, [])
 
   // Keyboard hierarchy & clipboard helpers
@@ -1007,9 +1016,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         creatingChildRef.current = true
         expandPage(pageId)
         Promise.resolve(hooks.onCreateChild(pageId)).finally(() => {
-          setTimeout(() => {
-            creatingChildRef.current = false
-          }, 300)
+          creatingChildRef.current = false
         })
       },
       onOpenContextMenu: openPageContextMenu,
@@ -1018,7 +1025,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       onCancelPrefetch: cancelPrefetch,
       onRenameStart: captureRenameVersion,
       onRenameCancel: clearRenameVersion,
-      onDragStateChange: setDragging
+      onDragStateChange: setDragging,
+      selectionAnchorRef
     }),
     [
       activePageId,
@@ -1058,7 +1066,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   return (
     <>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: inner Tree owns role="tree"; wrapper captures shortcuts and empty-space context menu */}
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-multiselectable and aria-activedescendant mirror tree selection state on the host container for AT and test parity */}
       <div
         ref={containerRef}
         tabIndex={-1}
@@ -1066,10 +1073,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         data-testid="page-tree"
         data-density={treeDensity}
         data-selected-count={selectedIds.size}
-        aria-multiselectable="true"
-        aria-activedescendant={
-          focusedId && pageById.has(focusedId) ? `tree-row-${focusedId}` : undefined
-        }
         onKeyDownCapture={handleKeyDownCapture}
         onContextMenu={handleContainerContextMenu}
         onBlur={(event) => {
@@ -1094,7 +1097,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             width="100%"
             height="100%"
             indent={TREE_INDENT_PX}
-            rowHeight={treeDensity === 'dense' ? ROW_HEIGHT_DENSE : ROW_HEIGHT_RELAXED}
+            rowHeight={treeDensity === 'dense' ? LAYOUT.treeRowHeightDense : LAYOUT.treeRowHeight}
             paddingBottom={TREE_PADDING_BOTTOM}
             className={`${classes.treeList} ${RTWIKI_SCROLL}`}
             disableDrag={(data) =>
@@ -1118,7 +1121,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             onRename={handleRename}
             onSelect={handleSelect}
             onFocus={(node) => {
-              setFocusedId(node.id)
               schedulePrefetch(node.id)
             }}
             onToggle={handleToggle}

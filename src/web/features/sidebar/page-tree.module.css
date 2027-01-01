@@ -155,7 +155,7 @@
 
 .title {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: var(--rtwiki-tree-min-title-width);
   font-size: var(--rtwiki-tree-title-size);
   line-height: 1.25;
   overflow: hidden;

@@ -574,43 +574,50 @@ test.describe('Tree geometry', () => {
   })
 
   test('the tree exposes the keyboard-focused row to assistive technology', async ({ page }) => {
-    // The container holds DOM focus and every row is tabindex=-1, so
-    // aria-activedescendant is the only thing that tells a screen reader where
-    // the arrow keys are. Without it, pressing Down announces nothing.
+    // React Arborist uses roving DOM focus on [role="treeitem"] inside
+    // [role="tree"], and the outer host wrapper must not carry invalid ARIA
+    // attributes or a dangling aria-activedescendant IDREF.
     await page.goto('/')
     const firstRow = page.locator('[role="treeitem"]').first()
     await expect(firstRow).toBeVisible({ timeout: 20_000 })
     await firstRow.click()
-    // Poll for aria-activedescendant on the tree container: the focus handler
-    // updates it when the clicked row takes focus.
+
     await expect
       .poll(
         async () =>
           page.evaluate(() => {
-            const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement | null
-            return tree?.getAttribute('aria-activedescendant') ?? null
+            const active = document.activeElement as HTMLElement | null
+            return active?.getAttribute('role') === 'treeitem' ? active.id : null
           }),
         { timeout: 10_000 }
       )
       .toBeTruthy()
 
     const m = await page.evaluate(() => {
-      const tree = document.querySelector('[data-testid="page-tree"]') as HTMLElement
-      const ad = tree.getAttribute('aria-activedescendant')
+      const host = document.querySelector('[data-testid="page-tree"]') as HTMLElement
+      const tree = host.querySelector('[role="tree"]') as HTMLElement | null
+      const active = document.activeElement as HTMLElement | null
       return {
-        activeDescendant: ad,
-        // It must resolve to a real, rendered row.
-        resolves: ad ? !!document.getElementById(ad) : false,
-        targetRole: ad ? (document.getElementById(ad)?.getAttribute('role') ?? null) : null,
+        treeRole: tree?.getAttribute('role') ?? null,
+        treeMultiselectable: tree?.getAttribute('aria-multiselectable') ?? null,
+        hostHasMultiselectable: host.hasAttribute('aria-multiselectable'),
+        hostHasActiveDescendant: host.hasAttribute('aria-activedescendant'),
+        activeId: active?.id ?? null,
+        activeRole: active?.getAttribute('role') ?? null,
+        activeInsideTree: Boolean(tree && active && tree.contains(active)),
         everyRowHasId: Array.from(document.querySelectorAll('[role="treeitem"]')).every(
           (r) => !!r.id
         )
       }
     })
-    expect(m.activeDescendant, 'the tree must point at the focused row').toBeTruthy()
-    expect(m.resolves, 'aria-activedescendant must reference a rendered element').toBe(true)
-    expect(m.targetRole).toBe('treeitem')
-    expect(m.everyRowHasId, 'every row needs a stable id to be referenced').toBe(true)
+    expect(m.treeRole).toBe('tree')
+    expect(m.treeMultiselectable).toBe('true')
+    expect(m.hostHasMultiselectable).toBe(false)
+    expect(m.hostHasActiveDescendant).toBe(false)
+    expect(m.activeId, 'the focused row must carry a stable id').toBeTruthy()
+    expect(m.activeRole).toBe('treeitem')
+    expect(m.activeInsideTree, 'roving focus must live inside [role="tree"]').toBe(true)
+    expect(m.everyRowHasId, 'every row needs a stable id').toBe(true)
   })
 
   test('a deeply nested page still shows a readable amount of its name', async ({

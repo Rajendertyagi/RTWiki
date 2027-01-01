@@ -1,12 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
 import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { QueryClient } from '@tanstack/react-query'
-import { act, createRef } from 'react'
+import { act, createRef, useRef } from 'react'
 import type { Root } from 'react-dom/client'
+import { LAYOUT } from '../src/web/config/index.js'
 import type {
   PageTreeControllerHooks,
   PageTreeImperative
 } from '../src/web/features/sidebar/page-tree.js'
+import { useFilterScrollRestore } from '../src/web/features/sidebar/page-tree-helpers.js'
 import {
   buildDescendantChecker,
   isTreeDropDisabled,
@@ -85,6 +87,7 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
   let root: Root | null = null
   let mount: HTMLDivElement | null = null
   let queryClient: QueryClient
+  const pendingRafTimers = new Set<ReturnType<typeof setTimeout>>()
 
   beforeAll(async () => {
     const dom = sharedDom()
@@ -123,8 +126,18 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       PointerEvent: win.PointerEvent ?? win.MouseEvent,
       CustomEvent: win.CustomEvent,
       getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-      requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
-      cancelAnimationFrame: (id: number) => clearTimeout(id),
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        const id = setTimeout(() => {
+          pendingRafTimers.delete(id)
+          cb(Date.now())
+        }, 0)
+        pendingRafTimers.add(id)
+        return id
+      },
+      cancelAnimationFrame: (id: number) => {
+        pendingRafTimers.delete(id as unknown as ReturnType<typeof setTimeout>)
+        clearTimeout(id)
+      },
       ResizeObserver: class {
         observe(): void {}
         unobserve(): void {}
@@ -177,6 +190,8 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     for (const el of document.head.querySelectorAll('[data-mantine-styles]')) {
       el.remove()
     }
+    for (const id of pendingRafTimers) clearTimeout(id)
+    pendingRafTimers.clear()
     restoreGlobals()
   })
 
@@ -1244,6 +1259,194 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     })
     host.remove()
   })
+
+  it('Phase 4 audit: plain click tracks selection anchor without Redux state access and clears selection cleanly', () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('b', { title: 'Beta', position: 1 }),
+      summary('c', { title: 'Gamma', position: 2 })
+    ]
+    const opened: string[] = []
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={(id) => opened.push(id)}
+        hooks={makeHooks()}
+      />
+    )
+    const rowA = container.querySelector('[role="treeitem"][data-page-id="a"] > div') as HTMLElement
+    const rowC = container.querySelector('[role="treeitem"][data-page-id="c"] > div') as HTMLElement
+    expect(rowA).not.toBeNull()
+    expect(rowC).not.toBeNull()
+
+    // Plain click on A sets the anchor ref and opens A without creating a selection.
+    act(() => {
+      rowA.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(opened).toEqual(['a'])
+    expect(
+      container.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('0')
+
+    // Shift+click on C selects the range [a, b, c] using the PageTree-owned anchor ref.
+    act(() => {
+      rowC.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    })
+    expect(
+      container.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('3')
+
+    // Plain click on A clears selection in a single transition.
+    act(() => {
+      rowA.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(
+      container.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('0')
+  })
+
+  it('Phase 4 audit: ARIA attributes live on [role="tree"] and row heights track LAYOUT constants', () => {
+    const pages = [summary('a', { title: 'Alpha', position: 0 })]
+    const relaxed = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={makeHooks()}
+        treeDensity="relaxed"
+      />
+    )
+    const host = relaxed.querySelector('[data-testid="page-tree"]') as HTMLElement
+    const tree = host.querySelector('[role="tree"]') as HTMLElement
+    expect(host.hasAttribute('aria-multiselectable')).toBe(false)
+    expect(host.hasAttribute('aria-activedescendant')).toBe(false)
+    expect(tree.getAttribute('aria-multiselectable')).toBe('true')
+    const relaxedRow = relaxed.querySelector('[role="treeitem"][data-page-id="a"]') as HTMLElement
+    expect(relaxedRow.style.height).toBe(`${LAYOUT.treeRowHeight}px`)
+
+    const dense = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={makeHooks()}
+        treeDensity="dense"
+      />
+    )
+    const denseRow = dense.querySelector('[role="treeitem"][data-page-id="a"]') as HTMLElement
+    expect(denseRow.style.height).toBe(`${LAYOUT.treeRowHeightDense}px`)
+  })
+
+  it('Phase 4 audit: onCreateChild uses an in-flight promise guard with zero 300ms lockout', async () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('b', { title: 'Beta', position: 1 })
+    ]
+    let resolveFirst!: () => void
+    const calls: string[] = []
+    const hooks = makeHooks({
+      onCreateChild: mock((parentId: string) => {
+        calls.push(parentId)
+        if (calls.length === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve()
+      })
+    })
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId={null} onOpen={() => {}} hooks={hooks} />
+    )
+    const btnA = container.querySelector(
+      '[role="treeitem"][data-page-id="a"] [data-testid="tree-row-create"]'
+    ) as HTMLButtonElement
+    const btnB = container.querySelector(
+      '[role="treeitem"][data-page-id="b"] [data-testid="tree-row-create"]'
+    ) as HTMLButtonElement
+
+    // First click starts in-flight create; second click while pending is ignored.
+    act(() => {
+      btnA.click()
+      btnB.click()
+    })
+    expect(calls).toEqual(['a'])
+
+    // Once the first promise settles, creating under B works immediately (no 300ms timer lockout).
+    await act(async () => {
+      resolveFirst()
+      await Promise.resolve()
+    })
+    act(() => {
+      btnB.click()
+    })
+    expect(calls).toEqual(['a', 'b'])
+  })
+
+  it('Phase 4 audit: useFilterScrollRestore cancels pending requestAnimationFrame on re-filter and unmount', () => {
+    const queuedFrames = new Map<number, FrameRequestCallback>()
+    const cancelledIds: number[] = []
+    let nextId = 100
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++
+      queuedFrames.set(id, cb)
+      return id
+    }) as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      cancelledIds.push(id)
+      queuedFrames.delete(id)
+    }) as typeof cancelAnimationFrame
+
+    try {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const localRoot = createRootFn(host)
+      act(() => {
+        localRoot.render(<RestoreProbe filter="" />)
+      })
+      const scroller = host.querySelector('.rtwiki-scroll') as HTMLElement
+      scroller.scrollTop = 120
+      scroller.dispatchEvent(new Event('scroll'))
+
+      // Apply filter -> saves scrollTop = 120.
+      act(() => {
+        localRoot.render(<RestoreProbe filter="Alpha" />)
+      })
+      // Clear filter -> schedules rAF to restore scrollTop = 120.
+      act(() => {
+        localRoot.render(<RestoreProbe filter="" />)
+      })
+      expect(queuedFrames.size).toBe(1)
+      const firstFrameId = [...queuedFrames.keys()][0]
+
+      // Re-typing a new filter before the frame fires must cancel the pending rAF.
+      act(() => {
+        localRoot.render(<RestoreProbe filter="Beta" />)
+      })
+      expect(cancelledIds).toContain(firstFrameId)
+      expect(queuedFrames.size).toBe(0)
+
+      // Clearing again schedules a new rAF; unmounting before it fires must cancel it too.
+      act(() => {
+        localRoot.render(<RestoreProbe filter="" />)
+      })
+      expect(queuedFrames.size).toBe(1)
+      const secondFrameId = [...queuedFrames.keys()][0]
+
+      act(() => {
+        localRoot.unmount()
+      })
+      host.remove()
+      expect(cancelledIds).toContain(secondFrameId)
+      expect(queuedFrames.size).toBe(0)
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+    }
+  })
 })
 
 function PrefetchHookProbe({
@@ -1253,4 +1456,15 @@ function PrefetchHookProbe({
 }): null {
   outRef.current = usePageTreePrefetchHook(null)
   return null
+}
+
+function RestoreProbe({ filter }: { filter: string }): React.JSX.Element {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const treeRef = useRef<null>(null)
+  useFilterScrollRestore(filter, containerRef, treeRef, () => {})
+  return (
+    <div ref={containerRef}>
+      <div className="rtwiki-scroll" />
+    </div>
+  )
 }

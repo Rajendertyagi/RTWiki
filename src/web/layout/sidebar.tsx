@@ -15,8 +15,8 @@ import {
 } from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
-import { PAGE_TYPE_REGISTRY } from '../features/pages/page-type-registry.js'
 import { PageTree, type PageTreeImperative } from '../features/sidebar/page-tree.js'
+import { typeFromAction } from '../features/sidebar/page-tree-helpers.js'
 import {
   TreeContextMenu,
   type TreeContextMenuState
@@ -68,14 +68,6 @@ interface SidebarProps {
   onShowBacklinkCountsChange?: (next: boolean) => void
   showTreeGuides?: boolean
   onShowTreeGuidesChange?: (next: boolean) => void
-}
-
-function rootTypeFromAction(action: string): PageType | null {
-  if (!action.startsWith('new')) return null
-  const rest = action.slice(3)
-  if (rest.length === 0) return null
-  const candidate = `${rest.charAt(0).toLowerCase()}${rest.slice(1)}`
-  return candidate in PAGE_TYPE_REGISTRY ? (candidate as PageType) : null
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -207,7 +199,7 @@ export const Sidebar = memo(function Sidebar({
       requestImport()
       return
     }
-    const pageType = rootTypeFromAction(action)
+    const pageType = typeFromAction(action)
     if (pageType) onCreateRoot?.(pageType)
   }
 

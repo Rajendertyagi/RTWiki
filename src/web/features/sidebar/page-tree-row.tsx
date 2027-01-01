@@ -11,6 +11,7 @@ import {
   createContext,
   type JSX,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
   useContext,
   useEffect,
   useMemo,
@@ -57,6 +58,7 @@ export interface TreeRenderContextValue {
   onRenameStart: (pageId: string) => void
   onRenameCancel: (pageId: string, restoreFocus?: boolean) => void
   onDragStateChange: (dragging: boolean) => void
+  selectionAnchorRef: RefObject<string | null>
 }
 
 export const TreeRenderContext = createContext<TreeRenderContextValue | null>(null)
@@ -257,7 +259,7 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
     if (event.shiftKey) {
       const visible = node.tree.visibleNodes
       const anchorId =
-        node.tree.state.nodes.selection.anchor ??
+        ctx?.selectionAnchorRef.current ??
         node.tree.mostRecentNode?.id ??
         node.tree.focusedNode?.id ??
         node.id
@@ -271,19 +273,21 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
         event.ctrlKey || event.metaKey
           ? Array.from(new Set([...node.tree.selectedIds, ...rangeIds]))
           : rangeIds
+      if (ctx) ctx.selectionAnchorRef.current = anchorId
       node.tree.setSelection({ ids: nextIds, anchor: anchorId, mostRecent: node.id })
       return
     }
     if (event.ctrlKey || event.metaKey) {
       if (node.isSelected) node.deselect()
       else node.selectMulti()
+      if (ctx) ctx.selectionAnchorRef.current = node.id
       node.focus()
       return
     }
+    if (ctx) ctx.selectionAnchorRef.current = node.id
     if (node.tree.selectedIds.size > 0) {
-      node.tree.deselectAll()
+      node.tree.setSelection({ ids: [], anchor: node.id, mostRecent: node.id })
     }
-    node.tree.setSelection({ ids: [], anchor: node.id, mostRecent: node.id })
     ctx?.onOpenPage(node.id)
   }
 
@@ -432,7 +436,11 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
           data-testid="tree-row-create"
           onClick={(event) => {
             event.stopPropagation()
+            if (event.detail > 1) return
             ctx?.onCreateChild(node.id)
+          }}
+          onDoubleClick={(event) => {
+            event.stopPropagation()
           }}
         >
           <IconPlus size={14} stroke={2} />

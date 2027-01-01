@@ -199,7 +199,11 @@ test.describe('Sidebar multi-select', () => {
     const [a, b] = fx.childIds as [string, string]
     await openTree(page, fx)
 
-    await expect(page.getByTestId('page-tree')).toHaveAttribute('aria-multiselectable', 'true')
+    await expect(page.getByTestId('page-tree').locator('[role="tree"]')).toHaveAttribute(
+      'aria-multiselectable',
+      'true'
+    )
+    await expect(page.getByTestId('page-tree')).not.toHaveAttribute('aria-multiselectable')
     // Unselected rows carry an explicit aria-selected="false", not a missing
     // attribute (the library removes it with checkbox:false; the host sets it).
     await expectSelected(page, a, false)
