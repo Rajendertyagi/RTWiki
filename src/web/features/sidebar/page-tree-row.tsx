@@ -58,7 +58,7 @@ export interface TreeRenderContextValue {
   onSchedulePrefetch: (pageId: string) => void
   onCancelPrefetch: (pageId: string) => void
   onRenameStart: (pageId: string) => void
-  onRenameCancel: (pageId: string) => void
+  onRenameCancel: (pageId: string, restoreFocus?: boolean) => void
   onDragStateChange: (dragging: boolean) => void
 }
 
@@ -116,12 +116,12 @@ function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element
     input.select()
   }, [node.id])
 
-  const commit = (): void => {
+  const commit = (restoreFocus: boolean): void => {
     if (committedRef.current) return
     committedRef.current = true
     const next = draft.trim()
     if (next.length === 0 || next === initialTitleRef.current) {
-      ctx?.onRenameCancel(node.id)
+      ctx?.onRenameCancel(node.id, restoreFocus)
       node.reset()
     } else {
       node.submit(next)
@@ -139,17 +139,17 @@ function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element
         classNames={{ input: classes.renameInput }}
         onClick={(event) => event.stopPropagation()}
         onChange={(event) => setDraft(event.currentTarget.value)}
-        onBlur={commit}
+        onBlur={() => commit(false)}
         onKeyDown={(event) => {
           event.stopPropagation()
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter') {
             event.preventDefault()
-            commit()
+            commit(true)
           } else if (event.key === 'Escape') {
             event.preventDefault()
             committedRef.current = true
-            ctx?.onRenameCancel(node.id)
+            ctx?.onRenameCancel(node.id, true)
             node.reset()
           }
         }}
@@ -488,14 +488,16 @@ export function buildMoveTargets(pages: PageSummary[]): Array<{ id: string; labe
     }))
 }
 
-/**
- * Schedules a focus-restoration callback after Arborist's `TreeApi.submit()`
- * finishes `dispatch(edit(null))` and its internal `setTimeout(() => onFocus())`,
- * canceling any pending timer/frame on re-schedule or component unmount.
- */
-export function usePostEditFocusRestore(): (task: () => void) => void {
+/** Restores DOM focus after Arborist's `submit()`/`reset()` teardown, cleaning up on unmount. */
+export function usePostEditFocusRestore(
+  isEditing: () => boolean,
+  getContainer: () => HTMLElement | null,
+  restoreFocus: (pageId: string) => void
+): (pageId: string) => void {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const frameRef = useRef<number | null>(null)
+  const latestRef = useRef({ isEditing, getContainer, restoreFocus })
+  latestRef.current = { isEditing, getContainer, restoreFocus }
   useEffect(
     () => () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current)
@@ -504,14 +506,19 @@ export function usePostEditFocusRestore(): (task: () => void) => void {
     []
   )
   return useMemo(
-    () => (task: () => void) => {
+    () => (pageId: string) => {
       if (timerRef.current !== null) clearTimeout(timerRef.current)
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
       timerRef.current = setTimeout(() => {
         timerRef.current = null
         frameRef.current = requestAnimationFrame(() => {
           frameRef.current = null
-          task()
+          const cur = latestRef.current
+          if (cur.isEditing()) return
+          const active = document.activeElement
+          if (!active || active === document.body || cur.getContainer()?.contains(active)) {
+            cur.restoreFocus(pageId)
+          }
         })
       }, 0)
     },

@@ -194,7 +194,7 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
       await ensureRowVisible(page, target.id)
 
-      // Focus row, press F2, then Escape -> no rename.
+      // Focus row, press F2, then Escape -> no rename, and DOM focus returns to the row.
       await rowById(page, target.id).click()
       await page.keyboard.press('F2')
       const input = page.getByTestId('tree-rename-input')
@@ -203,10 +203,25 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       await page.keyboard.press('Escape')
       await expect(input).toHaveCount(0)
       await expect(rowById(page, target.id).getByTestId('tree-row-title')).toHaveText(target.title)
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute('data-page-id') ?? null)
+        )
+        .toBe(target.id)
 
-      // Press F2 -> rename -> Enter -> verify persisted in Rust backend.
+      // Immediately press F2 without refocusing, press unchanged Enter -> focus returns to row.
+      await page.keyboard.press('F2')
+      await expect(input).toBeVisible()
+      await page.keyboard.press('Enter')
+      await expect(input).toHaveCount(0)
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute('data-page-id') ?? null)
+        )
+        .toBe(target.id)
+
+      // Immediately press F2 without refocusing -> rename -> Enter -> verify persisted in Rust backend.
       const renamedTitle = stampTitle('RenamedOK')
-      await rowById(page, target.id).focus()
       await page.keyboard.press('F2')
       await expect(input).toBeVisible()
       await input.fill(renamedTitle)

@@ -986,4 +986,83 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       { id: 'p', newParentId: null, newPosition: 1 }
     ])
   })
+
+  it('rename cancel (Escape, unchanged Enter, and blank Enter) restores DOM focus to the tree row', async () => {
+    const pages = [
+      summary('p1', { title: 'First Page', version: 2, position: 0 }),
+      summary('p2', { title: 'Second Page', version: 1, position: 1 })
+    ]
+    const onRename = mock(async () => true)
+    const hooks = makeHooks({ onRename })
+
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="p1" onOpen={() => {}} hooks={hooks} />
+    )
+
+    const row = container.querySelector<HTMLElement>('[role="treeitem"][data-page-id="p1"]')
+    expect(row).not.toBeNull()
+
+    // 1. Escape cancel must restore DOM focus to p1 so immediate F2 works.
+    act(() => {
+      row?.focus()
+      row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    const escInput = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(escInput).not.toBeNull()
+
+    await act(async () => {
+      escInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+
+    expect(onRename).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('data-page-id')).toBe('p1')
+
+    // 2. Unchanged Enter immediately after Escape (via F2 on current activeElement) restores focus.
+    act(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'F2', bubbles: true })
+      )
+    })
+    const enterInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="tree-rename-input"]'
+    )
+    expect(enterInput).not.toBeNull()
+
+    await act(async () => {
+      enterInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+
+    expect(onRename).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('data-page-id')).toBe('p1')
+
+    // 3. Whitespace-only Enter cancels without calling onRename and restores focus to p1.
+    act(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'F2', bubbles: true })
+      )
+    })
+    const blankInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="tree-rename-input"]'
+    )
+    expect(blankInput).not.toBeNull()
+
+    await act(async () => {
+      if (!blankInput) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(blankInput, '   ')
+      blankInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      blankInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+
+    expect(onRename).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
+    expect(document.activeElement?.getAttribute('data-page-id')).toBe('p1')
+  })
 })

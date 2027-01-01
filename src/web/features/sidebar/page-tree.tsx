@@ -130,7 +130,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   onExpandedChangeRef.current = onExpandedChange
   const suppressToggleEmitRef = useRef(false)
   const renameVersionRef = useRef<Map<string, number>>(new Map())
-  const schedulePostEditFocus = usePostEditFocusRestore()
 
   // Seed initialOpenState once on mount from session-restored expanded ids.
   const initialOpenStateRef = useRef<Record<string, boolean> | null>(null)
@@ -318,6 +317,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     treeRoot?.focus()
   }, [])
 
+  const schedulePostEditFocus = usePostEditFocusRestore(
+    () => Boolean(treeRef.current?.isEditing),
+    () => containerRef.current,
+    restoreFocus
+  )
+
   useImperativeHandle(
     ref,
     () => ({
@@ -495,9 +500,13 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     }
   }, [])
 
-  const clearRenameVersion = useCallback((pageId: string): void => {
-    renameVersionRef.current.delete(pageId)
-  }, [])
+  const clearRenameVersion = useCallback(
+    (pageId: string, shouldRestoreFocus = false): void => {
+      renameVersionRef.current.delete(pageId)
+      if (shouldRestoreFocus) schedulePostEditFocus(pageId)
+    },
+    [schedulePostEditFocus]
+  )
 
   const handleRename = useCallback(
     async ({ id, name }: { id: string; name: string }): Promise<void> => {
@@ -516,17 +525,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (!saved) {
         treeRef.current?.redrawList(treeRef.current.get(id)?.rowIndex ?? 0)
       }
-      if (hadTreeFocus) {
-        schedulePostEditFocus(() => {
-          if (treeRef.current?.isEditing) return
-          const active = document.activeElement
-          if (!active || active === document.body || containerRef.current?.contains(active)) {
-            restoreFocus(id)
-          }
-        })
-      }
+      if (hadTreeFocus) schedulePostEditFocus(id)
     },
-    [hooks, restoreFocus, schedulePostEditFocus]
+    [hooks, schedulePostEditFocus]
   )
 
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
