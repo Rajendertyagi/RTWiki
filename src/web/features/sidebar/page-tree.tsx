@@ -358,7 +358,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   // Reconcile Arborist's authoritative selection against deleted and filter-hidden pages.
   useEffect(() => {
-    const liveIds = new Set(pages.map((p) => p.id))
     const tree = treeRef.current
     if (tree && tree.selectedIds.size > 0) {
       const retained = [...tree.selectedIds].filter((id) => allowedSelectionIds.has(id))
@@ -383,11 +382,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     }
     setClipboard((prev) => {
       if (!prev) return prev
-      const next = prev.ids.filter((id) => liveIds.has(id))
+      const next = prev.ids.filter((id) => pageById.has(id))
       if (next.length === prev.ids.length) return prev
       return next.length === 0 ? null : { ...prev, ids: next }
     })
-  }, [pages, allowedSelectionIds])
+  }, [pageById, allowedSelectionIds])
 
   // Derived collapsed-parent badge counts.
   const selectedDescendantMap = useMemo(
@@ -752,10 +751,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     } else if (action === 'duplicate') {
       hooks.onDuplicate(id)
     } else if (action === 'toggleTemplate') {
-      const page = pages.find((p) => p.id === id)
+      const page = pageById.get(id)
       if (page) hooks.onToggleTemplate?.(id, !page.isTemplate, page.version)
     } else if (action === 'toggleSnippet') {
-      const page = pages.find((p) => p.id === id)
+      const page = pageById.get(id)
       if (page) hooks.onToggleSnippet?.(id, !page.isSnippet, page.version)
     } else if (action === 'delete') {
       const ids = menu.pageIds
@@ -766,7 +765,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       }
       restoreFocus(null)
     } else if (action === 'moveUp' || action === 'moveDown') {
-      const target = pages.find((p) => p.id === id)
+      const target = pageById.get(id)
       const siblingSort = effectiveTreeSort(target?.parentId ?? null, treeSort, branchSorts)
       if (siblingSort === 'manual') {
         void hooks.onMoveRelative(id, action === 'moveUp' ? -1 : 1)
@@ -938,6 +937,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (event.shiftKey) {
         if (focusedId) hooks.onCreateAfterOfType?.(focusedId, 'rich')
       } else if (focusedId) {
+        expandPage(focusedId)
         hooks.onCreateChild(focusedId)
       }
     }

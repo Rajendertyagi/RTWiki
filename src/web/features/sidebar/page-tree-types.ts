@@ -59,7 +59,7 @@ export interface PageTreeProps {
   followActive?: boolean
   /** Global display sort (display-only; never rewrites server `position`). */
   treeSort?: TreeSort
-  /** Row density ('relaxed' = 30px, 'dense' = 26px). */
+  /** Row density ('relaxed' = 32px, 'dense' = 26px). */
   treeDensity?: TreeDensity
   /** Backlink/reference count pill visibility (default off). */
   showBacklinkCounts?: boolean

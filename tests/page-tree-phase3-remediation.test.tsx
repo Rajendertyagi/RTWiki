@@ -1447,6 +1447,49 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       globalThis.cancelAnimationFrame = origCancel
     }
   })
+  it('Phase 4 audit: Ctrl+Enter on a collapsed parent expands it before creating a child', () => {
+    const pages = [
+      summary('p', { title: 'Parent', position: 0 }),
+      summary('c', { title: 'Existing Child', parentId: 'p', position: 0 })
+    ]
+    const createdUnder: string[] = []
+    const expandedHistory: string[][] = []
+    const hooks = makeHooks({
+      onCreateChild: (parentId: string) => {
+        createdUnder.push(parentId)
+      }
+    })
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="p"
+        onOpen={() => {}}
+        hooks={hooks}
+        onExpandedChange={(ids) => {
+          expandedHistory.push([...ids])
+        }}
+      />
+    )
+
+    const parentRow = container.querySelector('[role="treeitem"][data-page-id="p"]') as HTMLElement
+    expect(parentRow.getAttribute('aria-expanded')).toBe('false')
+
+    act(() => {
+      parentRow.focus()
+      parentRow.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    })
+
+    expect(createdUnder).toEqual(['p'])
+    expect(parentRow.getAttribute('aria-expanded')).toBe('true')
+    expect(expandedHistory.some((ids) => ids.includes('p'))).toBe(true)
+  })
 })
 
 function PrefetchHookProbe({
