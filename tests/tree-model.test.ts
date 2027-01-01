@@ -1,0 +1,306 @@
+import { describe, expect, it } from 'bun:test'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import { adjustMoveIndex } from 'react-arborist'
+import {
+  buildDescendantChecker,
+  buildForest,
+  comparePages,
+  comparePagesBySort,
+  dedupeAncestorIds,
+  effectiveTreeSort,
+  flattenForestOrder,
+  resolveIndentMove,
+  resolveOutdentMove,
+  selectedDescendantCounts,
+  TREE_SORT_KEYS,
+  TREE_SORT_LABELS
+} from '../src/web/features/sidebar/tree-model.js'
+
+function summary(id: string, overrides: Partial<PageSummary> = {}): PageSummary {
+  return {
+    id,
+    title: `Page ${id}`,
+    pageType: 'rich',
+    parentId: null,
+    position: 0,
+    icon: null,
+    color: null,
+    isTemplate: false,
+    isSnippet: false,
+    backlinkCount: 0,
+    preview: '',
+    deletedAt: null,
+    version: 1,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...overrides
+  }
+}
+
+describe('tree-model: sorting helpers', () => {
+  it('comparePages orders by position, then title, then id', () => {
+    const sorted = [
+      summary('b', { position: 1 }),
+      summary('a', { position: 1 }),
+      summary('z', { position: 0 }),
+      summary('a2', { position: 2, title: 'Same' }),
+      summary('a1', { position: 2, title: 'Same' })
+    ].sort(comparePages)
+    expect(sorted.map((p) => p.id)).toEqual(['z', 'a', 'b', 'a1', 'a2'])
+  })
+
+  it('comparePagesBySort supports all 5 sort keys with deterministic id tie-breakers', () => {
+    const pages = [
+      summary('c', {
+        title: 'Charlie',
+        position: 0,
+        createdAt: '2026-01-03T00:00:00Z',
+        updatedAt: '2026-01-03T00:00:00Z'
+      }),
+      summary('a', {
+        title: 'Alpha',
+        position: 1,
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-05T00:00:00Z'
+      }),
+      summary('b', {
+        title: 'Bravo',
+        position: 2,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-04T00:00:00Z'
+      })
+    ]
+    const order = (sort: (typeof TREE_SORT_KEYS)[number]): string[] =>
+      [...pages].sort((x, y) => comparePagesBySort(x, y, sort)).map((p) => p.id)
+
+    expect(order('manual')).toEqual(['c', 'a', 'b'])
+    expect(order('title-asc')).toEqual(['a', 'b', 'c'])
+    expect(order('title-desc')).toEqual(['c', 'b', 'a'])
+    expect(order('updated')).toEqual(['a', 'b', 'c'])
+    expect(order('created')).toEqual(['c', 'b', 'a'])
+
+    const tied = [
+      summary('z', { title: 'Same', updatedAt: '2026-01-01T00:00:00Z' }),
+      summary('m', { title: 'Same', updatedAt: '2026-01-01T00:00:00Z' })
+    ]
+    expect(
+      [...tied].sort((x, y) => comparePagesBySort(x, y, 'title-asc')).map((p) => p.id)
+    ).toEqual(['m', 'z'])
+    expect([...tied].sort((x, y) => comparePagesBySort(x, y, 'updated')).map((p) => p.id)).toEqual([
+      'm',
+      'z'
+    ])
+  })
+
+  it('exposes every sort key and non-empty label', () => {
+    expect(TREE_SORT_KEYS).toEqual(['manual', 'title-asc', 'title-desc', 'updated', 'created'])
+    expect(Object.keys(TREE_SORT_LABELS).sort()).toEqual([...TREE_SORT_KEYS].sort())
+    for (const key of TREE_SORT_KEYS) {
+      expect(TREE_SORT_LABELS[key].length).toBeGreaterThan(0)
+    }
+  })
+
+  it('effectiveTreeSort lets per-branch override win while root always uses global', () => {
+    const overrides = new Map([['parent', 'title-desc' as const]])
+    expect(effectiveTreeSort('parent', 'title-asc', overrides)).toBe('title-desc')
+    expect(effectiveTreeSort('other', 'title-asc', overrides)).toBe('title-asc')
+    expect(effectiveTreeSort(null, 'updated', overrides)).toBe('updated')
+  })
+})
+
+describe('tree-model: buildForest', () => {
+  it('nests children in stable order and leaves carry children: []', () => {
+    const forest = buildForest([
+      summary('kid2', { parentId: 'p', position: 2 }),
+      summary('kid1', { parentId: 'p', position: 1 }),
+      summary('p', { position: 0 })
+    ])
+    expect(forest.length).toBe(1)
+    expect(forest[0].page.id).toBe('p')
+    expect(forest[0].children.map((n) => n.page.id)).toEqual(['kid1', 'kid2'])
+    expect(forest[0].children[0].children).toEqual([])
+  })
+
+  it('promotes orphaned, self-cyclic, and mutually cyclic pages to root rows', () => {
+    const forest = buildForest([
+      summary('orphan', { parentId: 'missing-parent' }),
+      summary('self', { parentId: 'self' }),
+      summary('c1', { parentId: 'c2' }),
+      summary('c2', { parentId: 'c1' })
+    ])
+    expect(forest.map((n) => n.page.id).sort()).toEqual(['c1', 'c2', 'orphan', 'self'])
+    for (const node of forest) {
+      expect(Array.isArray(node.children)).toBe(true)
+    }
+  })
+
+  it('applies global sort and per-branch overrides without mutating input positions', () => {
+    const pages = [
+      summary('r2', { title: 'Zulu', position: 0 }),
+      summary('r1', { title: 'Alpha', position: 1 }),
+      summary('k1', { parentId: 'r1', title: 'Alpha Kid', position: 0 }),
+      summary('k2', { parentId: 'r1', title: 'Zulu Kid', position: 1 })
+    ]
+    const forest = buildForest(pages, {
+      sort: 'title-asc',
+      branchSorts: new Map([['r1', 'title-desc']])
+    })
+    expect(forest.map((n) => n.page.id)).toEqual(['r1', 'r2'])
+    expect(forest[0].children.map((n) => n.page.id)).toEqual(['k2', 'k1'])
+  })
+})
+
+describe('tree-model: descendant & ancestor helpers', () => {
+  it('buildDescendantChecker detects self, descendants, unrelated, and cycles safely', () => {
+    const pages = [
+      summary('gp'),
+      summary('p', { parentId: 'gp' }),
+      summary('c', { parentId: 'p' }),
+      summary('other'),
+      summary('loop1', { parentId: 'loop2' }),
+      summary('loop2', { parentId: 'loop1' })
+    ]
+    const isSelfOrDescendant = buildDescendantChecker(pages)
+    expect(isSelfOrDescendant('gp', 'gp')).toBe(true)
+    expect(isSelfOrDescendant('gp', 'p')).toBe(true)
+    expect(isSelfOrDescendant('gp', 'c')).toBe(true)
+    expect(isSelfOrDescendant('p', 'gp')).toBe(false)
+    expect(isSelfOrDescendant('gp', 'other')).toBe(false)
+    expect(isSelfOrDescendant('loop1', 'loop2')).toBe(true)
+    expect(isSelfOrDescendant('other', 'loop1')).toBe(false)
+  })
+
+  it('dedupeAncestorIds keeps ancestors, preserves order/unknowns, and handles cycles', () => {
+    const pages = [
+      summary('p'),
+      summary('a', { parentId: 'p' }),
+      summary('b', { parentId: 'a' }),
+      summary('loop1', { parentId: 'loop2' }),
+      summary('loop2', { parentId: 'loop1' })
+    ]
+    expect(dedupeAncestorIds(pages, ['p', 'a', 'b'])).toEqual(['p'])
+    expect(dedupeAncestorIds(pages, ['a', 'b'])).toEqual(['a'])
+    expect(dedupeAncestorIds(pages, ['ghost', 'b', 'p'])).toEqual(['ghost', 'p'])
+    expect(dedupeAncestorIds(pages, ['loop1', 'loop2'])).toEqual([])
+  })
+
+  it('flattenForestOrder and selectedDescendantCounts stay consistent', () => {
+    const pages = [
+      summary('gp', { position: 0 }),
+      summary('other', { position: 1 }),
+      summary('p', { parentId: 'gp', position: 0 }),
+      summary('a', { parentId: 'p', position: 0 }),
+      summary('b', { parentId: 'p', position: 1 })
+    ]
+    expect(flattenForestOrder(pages)).toEqual(['gp', 'p', 'a', 'b', 'other'])
+    expect(selectedDescendantCounts(pages, ['p', 'a'])).toEqual(
+      new Map([
+        ['gp', 2],
+        ['p', 1]
+      ])
+    )
+  })
+})
+
+describe('tree-model: positional moves', () => {
+  const pages = [
+    summary('gp', { position: 0 }),
+    summary('other', { position: 1 }),
+    summary('p', { parentId: 'gp', position: 0 }),
+    summary('q', { parentId: 'gp', position: 1 }),
+    summary('a', { parentId: 'p', position: 0 }),
+    summary('b', { parentId: 'p', position: 1 }),
+    summary('c', { parentId: 'p', position: 2 })
+  ]
+
+  it('resolveIndentMove reparents under previous sibling and respects visibleIds filter', () => {
+    expect(resolveIndentMove(pages, 'b')).toEqual({
+      pageId: 'b',
+      newParentId: 'a',
+      newPosition: null
+    })
+    expect(resolveIndentMove(pages, 'a')).toBeNull()
+    expect(resolveIndentMove(pages, 'gp')).toBeNull()
+    expect(resolveIndentMove(pages, 'ghost')).toBeNull()
+
+    const visible = new Set(['gp', 'p', 'a', 'c', 'other'])
+    expect(resolveIndentMove(pages, 'c', visible)).toEqual({
+      pageId: 'c',
+      newParentId: 'a',
+      newPosition: null
+    })
+    expect(resolveIndentMove(pages, 'b', visible)).toBeNull()
+  })
+
+  it('resolveOutdentMove promotes after parent with optional multi-outdent offset', () => {
+    expect(resolveOutdentMove(pages, 'b')).toEqual({
+      pageId: 'b',
+      newParentId: 'gp',
+      newPosition: 1
+    })
+    expect(resolveOutdentMove(pages, 'a', 0)?.newPosition).toBe(1)
+    expect(resolveOutdentMove(pages, 'b', 1)?.newPosition).toBe(2)
+    expect(resolveOutdentMove(pages, 'gp')).toBeNull()
+    expect(resolveOutdentMove(pages, 'ghost')).toBeNull()
+  })
+})
+
+describe('react-arborist adjustMoveIndex: same-parent, cross-parent, and multi-row moves', () => {
+  function applyRemoveThenInsert(
+    siblings: readonly string[],
+    dragIds: readonly string[],
+    preRemovalIndex: number
+  ): string[] {
+    const to = adjustMoveIndex({
+      index: preRemovalIndex,
+      dragIds: [...dragIds],
+      siblingIds: [...siblings]
+    })
+    const dragSet = new Set(dragIds)
+    const rest = siblings.filter((id) => !dragSet.has(id))
+    rest.splice(to, 0, ...dragIds)
+    return rest
+  }
+
+  it('same-parent downward single-row move shifts index left by 1 (issue #247)', () => {
+    const siblings = ['a', 'b', 'c', 'd']
+    // Drop 'a' after 'b' (pre-removal slot 2) -> post-removal index 1 -> ['b', 'a', 'c', 'd']
+    expect(adjustMoveIndex({ index: 2, dragIds: ['a'], siblingIds: siblings })).toBe(1)
+    expect(applyRemoveThenInsert(siblings, ['a'], 2)).toEqual(['b', 'a', 'c', 'd'])
+  })
+
+  it('same-parent upward single-row move keeps index unchanged', () => {
+    const siblings = ['a', 'b', 'c', 'd']
+    // Drop 'd' before 'b' (pre-removal slot 1) -> post-removal index 1 -> ['a', 'd', 'b', 'c']
+    expect(adjustMoveIndex({ index: 1, dragIds: ['d'], siblingIds: siblings })).toBe(1)
+    expect(applyRemoveThenInsert(siblings, ['d'], 1)).toEqual(['a', 'd', 'b', 'c'])
+  })
+
+  it('cross-parent single and multi-row moves leave index unchanged', () => {
+    const destSiblings = ['x', 'y', 'z']
+    expect(adjustMoveIndex({ index: 1, dragIds: ['a'], siblingIds: destSiblings })).toBe(1)
+    expect(applyRemoveThenInsert(destSiblings, ['a', 'b'], 2)).toEqual(['x', 'y', 'a', 'b', 'z'])
+  })
+
+  it('multi-row same-parent non-contiguous downward move lands contiguously without interleaving', () => {
+    const siblings = ['a', 'd2', 'X', 'Y']
+    // Drop ['a', 'd2'] before 'Y' (pre-removal slot 3) -> both started before slot 3 -> index 1
+    expect(adjustMoveIndex({ index: 3, dragIds: ['a', 'd2'], siblingIds: siblings })).toBe(1)
+    expect(applyRemoveThenInsert(siblings, ['a', 'd2'], 3)).toEqual(['X', 'a', 'd2', 'Y'])
+
+    // Drop ['a', 'X'] before 'Y' (pre-removal slot 3) -> both started before slot 3 -> index 1
+    expect(applyRemoveThenInsert(siblings, ['a', 'X'], 3)).toEqual(['d2', 'a', 'X', 'Y'])
+  })
+
+  it('mixed same-parent + cross-parent multi-row move only shifts for same-parent predecessors', () => {
+    const destSiblings = ['a', 'b', 'c']
+    // 'a' is before slot 3; 'ext' is from another parent -> shift = 1 -> index 2
+    expect(adjustMoveIndex({ index: 3, dragIds: ['a', 'ext'], siblingIds: destSiblings })).toBe(2)
+    expect(applyRemoveThenInsert(destSiblings, ['a', 'ext'], 3)).toEqual(['b', 'c', 'a', 'ext'])
+  })
+
+  it('clamps out-of-range indices defensively', () => {
+    expect(adjustMoveIndex({ index: -5, dragIds: ['a'], siblingIds: ['a', 'b'] })).toBe(0)
+    expect(adjustMoveIndex({ index: 99, dragIds: ['a'], siblingIds: ['a', 'b'] })).toBe(1)
+  })
+})

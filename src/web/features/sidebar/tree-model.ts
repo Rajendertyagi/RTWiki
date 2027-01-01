@@ -1,0 +1,270 @@
+/**
+ * Library-neutral domain model for the RTWiki sidebar page tree.
+ *
+ * Pure data transforms only — zero React, zero tree-widget imports, zero DOM.
+ * Keeps hierarchy assembly, display sorting, cycle/orphan safety, descendant
+ * checks, and positional keyboard moves reusable across tree hosts and tests.
+ */
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import { UI_TEXT } from '../../config/index.js'
+import type { TreeSort } from '../workspace/layout-preferences.js'
+
+/** One node in the assembled page hierarchy. Leaf nodes carry `children: []`. */
+export interface ForestNode {
+  readonly page: PageSummary
+  readonly children: ForestNode[]
+}
+
+/** Optional display-sort settings for {@link buildForest}. */
+export interface BuildForestOptions {
+  readonly sort?: TreeSort
+  readonly branchSorts?: ReadonlyMap<string, TreeSort>
+}
+
+/** Commit payload handed to the controller's positional move endpoint. */
+export interface DropMove {
+  readonly pageId: string
+  readonly newParentId: string | null
+  readonly newPosition: number | null
+}
+
+/** Canonical display-sort key order shared by menus, tests, and preferences. */
+export const TREE_SORT_KEYS: readonly TreeSort[] = [
+  'manual',
+  'title-asc',
+  'title-desc',
+  'updated',
+  'created'
+]
+
+/** User-facing labels for every {@link TreeSort} key. */
+export const TREE_SORT_LABELS: Record<TreeSort, string> = {
+  manual: UI_TEXT.treeSortManual,
+  'title-asc': UI_TEXT.treeSortTitleAsc,
+  'title-desc': UI_TEXT.treeSortTitleDesc,
+  updated: UI_TEXT.treeSortUpdated,
+  created: UI_TEXT.treeSortCreated
+}
+
+/** Stable manual comparator: server `position`, then title, then id. */
+export function comparePages(a: PageSummary, b: PageSummary): number {
+  if (a.position !== b.position) return a.position - b.position
+  const title = a.title.localeCompare(b.title)
+  return title !== 0 ? title : a.id.localeCompare(b.id)
+}
+
+/**
+ * Display comparator for a given {@link TreeSort}. Never mutates stored
+ * positions; equal keys always fall back to `id` for deterministic ordering.
+ */
+export function comparePagesBySort(a: PageSummary, b: PageSummary, sort: TreeSort): number {
+  if (sort === 'manual') return comparePages(a, b)
+  const byId = a.id.localeCompare(b.id)
+  if (sort === 'title-asc') return a.title.localeCompare(b.title) || byId
+  if (sort === 'title-desc') return b.title.localeCompare(a.title) || byId
+  if (sort === 'updated') return b.updatedAt.localeCompare(a.updatedAt) || byId
+  return b.createdAt.localeCompare(a.createdAt) || byId
+}
+
+/** Effective sort for a parent branch: per-branch override wins over global; root always uses global. */
+export function effectiveTreeSort(
+  parentId: string | null,
+  globalSort: TreeSort,
+  overrides: ReadonlyMap<string, TreeSort>
+): TreeSort {
+  if (parentId === null) return globalSort
+  return overrides.get(parentId) ?? globalSort
+}
+
+/**
+ * Builds a stable, orphan-safe, cycle-safe forest from a flat living-page list.
+ * Every node carries `children: ForestNode[]` (empty array for leaves).
+ * Pages whose ancestors are missing or cyclic are promoted to root rows so no
+ * page can ever disappear from the tree.
+ */
+export function buildForest(
+  pages: readonly PageSummary[],
+  options?: BuildForestOptions
+): ForestNode[] {
+  const globalSort: TreeSort = options?.sort ?? 'manual'
+  const branchSorts = options?.branchSorts ?? EMPTY_BRANCH_SORTS
+  const childrenOf = new Map<string | null, PageSummary[]>()
+
+  for (const page of pages) {
+    const key = page.parentId ?? null
+    const bucket = childrenOf.get(key)
+    if (bucket) bucket.push(page)
+    else childrenOf.set(key, [page])
+  }
+
+  for (const [parentId, bucket] of childrenOf) {
+    const sort = effectiveTreeSort(parentId, globalSort, branchSorts)
+    bucket.sort((a, b) => comparePagesBySort(a, b, sort))
+  }
+
+  const placed = new Set<string>()
+  const nodes: ForestNode[] = []
+
+  const assemble = (page: PageSummary, guard: Set<string>): ForestNode => {
+    placed.add(page.id)
+    const kids = childrenOf.get(page.id) ?? []
+    const childNodes: ForestNode[] = []
+    for (const child of kids) {
+      if (guard.has(child.id) || placed.has(child.id)) continue
+      guard.add(child.id)
+      childNodes.push(assemble(child, guard))
+    }
+    return { page, children: childNodes }
+  }
+
+  for (const root of childrenOf.get(null) ?? []) {
+    if (placed.has(root.id)) continue
+    nodes.push(assemble(root, new Set([root.id])))
+  }
+
+  for (const page of pages) {
+    if (!placed.has(page.id)) {
+      placed.add(page.id)
+      nodes.push({ page, children: [] })
+    }
+  }
+
+  return nodes
+}
+
+const EMPTY_BRANCH_SORTS: ReadonlyMap<string, TreeSort> = new Map()
+
+/** Parent-id lookup for ancestor walks over a flat page list. */
+export function parentMap(pages: readonly PageSummary[]): Map<string, string | null> {
+  const map = new Map<string, string | null>()
+  for (const page of pages) map.set(page.id, page.parentId ?? null)
+  return map
+}
+
+/**
+ * Builds a self-or-descendant checker bound to one snapshot of the page list.
+ * Iterative with a visited set so cyclic parent chains cannot loop.
+ */
+export function buildDescendantChecker(
+  pages: readonly PageSummary[]
+): (ancestorId: string, candidateId: string) => boolean {
+  const parents = parentMap(pages)
+  return (ancestorId, candidateId): boolean => {
+    let cursor: string | null = candidateId
+    const visited = new Set<string>()
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor)
+      if (cursor === ancestorId) return true
+      cursor = parents.get(cursor) ?? null
+    }
+    return false
+  }
+}
+
+/**
+ * Drops any id whose ancestor is also in `ids`, preserving input order and
+ * unknown ids. Cycle-safe via a per-walk visited set.
+ */
+export function dedupeAncestorIds(pages: readonly PageSummary[], ids: readonly string[]): string[] {
+  const set = new Set(ids)
+  const parents = parentMap(pages)
+  return ids.filter((id) => {
+    let cursor = parents.get(id) ?? null
+    const visited = new Set<string>([id])
+    while (cursor !== null && !visited.has(cursor)) {
+      if (set.has(cursor)) return false
+      visited.add(cursor)
+      cursor = parents.get(cursor) ?? null
+    }
+    return true
+  })
+}
+
+/** Depth-first page ids in manual forest order. */
+export function flattenForestOrder(pages: readonly PageSummary[]): string[] {
+  const ids: string[] = []
+  const walk = (nodes: readonly ForestNode[]): void => {
+    for (const node of nodes) {
+      ids.push(node.page.id)
+      walk(node.children)
+    }
+  }
+  walk(buildForest(pages))
+  return ids
+}
+
+/**
+ * Counts strictly nested selected descendants beneath each ancestor page.
+ * Used for collapsed-parent selection badges.
+ */
+export function selectedDescendantCounts(
+  pages: readonly PageSummary[],
+  selectedIds: Iterable<string>
+): Map<string, number> {
+  const parents = parentMap(pages)
+  const counts = new Map<string, number>()
+  const unique = new Set<string>()
+  for (const id of selectedIds) {
+    if (!parents.has(id) || unique.has(id)) continue
+    unique.add(id)
+    let cursor = parents.get(id) ?? null
+    const visited = new Set<string>([id])
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor)
+      counts.set(cursor, (counts.get(cursor) ?? 0) + 1)
+      cursor = parents.get(cursor) ?? null
+    }
+  }
+  return counts
+}
+
+/**
+ * Computes an Indent move: reparents `pageId` as the last child of its
+ * previous manual-order sibling. When `visibleIds` is supplied (active
+ * filter), only siblings in `visibleIds` are considered.
+ */
+export function resolveIndentMove(
+  pages: readonly PageSummary[],
+  pageId: string,
+  visibleIds?: ReadonlySet<string>
+): DropMove | null {
+  const page = pages.find((p) => p.id === pageId)
+  if (!page) return null
+  if (visibleIds && !visibleIds.has(pageId)) return null
+  const parentId = page.parentId ?? null
+  const siblings = pages
+    .filter((p) => (p.parentId ?? null) === parentId && (!visibleIds || visibleIds.has(p.id)))
+    .sort(comparePages)
+  const index = siblings.findIndex((p) => p.id === pageId)
+  if (index <= 0) return null
+  return {
+    pageId,
+    newParentId: siblings[index - 1].id,
+    newPosition: null
+  }
+}
+
+/**
+ * Computes an Outdent move: promotes `pageId` to sit immediately after its
+ * current parent among the grandparent's manual-order children.
+ * `offsetAfterAnchor` preserves order during top-down multi-outdent batches.
+ */
+export function resolveOutdentMove(
+  pages: readonly PageSummary[],
+  pageId: string,
+  offsetAfterAnchor = 0
+): DropMove | null {
+  const page = pages.find((p) => p.id === pageId)
+  if (!page?.parentId) return null
+  const parent = pages.find((p) => p.id === page.parentId)
+  if (!parent) return null
+  const grandParentId = parent.parentId ?? null
+  const aunts = pages.filter((p) => (p.parentId ?? null) === grandParentId).sort(comparePages)
+  const anchorIndex = aunts.findIndex((p) => p.id === parent.id)
+  if (anchorIndex < 0) return null
+  return {
+    pageId,
+    newParentId: grandParentId,
+    newPosition: anchorIndex + 1 + offsetAfterAnchor
+  }
+}
