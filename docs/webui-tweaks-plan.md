@@ -65,7 +65,7 @@ Confirmed from screenshots (`image_99db7b.png`, `image_a76858.png`, Trilium refe
   3. `Root` (`sidebar.tsx:369-382`) sits as a separate `<UnstyledButton>` outside `<PageTree>`, using a fake `--wb-icon-outer-width` spacer hack (`sidebar.module.css:105`).
 - **Planned fix (`WP-3A`):**
   - Add `.rtwiki-scroll::-webkit-scrollbar-button { display: none; }` in `src/web/theme/customization.css` (fixes phantom arrows app-wide).
-  - Replace Wunderbaum with `react-arborist@5.3.1` inside one clean `overflow-y: auto; overflow-x: hidden;` region — mount **no** scrollable tree container when `pages.length === 0`.
+  - Replace Wunderbaum with `react-arborist@5.3.x` (latest `5.3.4` checked in `WP-3A` Step 1) with a **pinned `Root` row** directly above Arborist's single `overflow-y: auto; overflow-x: hidden;` virtualized scroll list — mount **no** scrollable `<Tree>` when `pages.length === 0`.
   - Keep `Root` outside sorting/filtering/`Ctrl+A`/drag-reordering while driving both `Root` and every Arborist row from **one shared RTWiki row token set** (zero `--wb-*` leftovers).
 
 ### 4B. Replace the 4-icon row with one quiet bottom-right `⋮` button (Trilium style)
