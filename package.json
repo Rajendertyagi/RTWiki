@@ -88,6 +88,7 @@
     "prosemirror-state": "1.4.4",
     "prosemirror-view": "1.43.0",
     "react": "19.3.1",
+    "react-arborist": "5.3.4",
     "react-dom": "19.3.1",
     "shiki": "4.6.0",
     "smol-toml": "1.9.1",
