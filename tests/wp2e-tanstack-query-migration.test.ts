@@ -977,4 +977,78 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
       container.remove()
     }
   })
+  it('usePagesController exposes loading=true during duplicatePage tree refresh while keeping cached pages mounted', async () => {
+    const p1 = makeSummary('p1', 'Alpha', 0)
+    const p2 = makeSummary('p2', 'Beta', 1)
+    const copyDoc = makeDoc('p1-copy', 'Alpha - Copy', 1, 1)
+    const shiftedP2 = makeSummary('p2', 'Beta', 2)
+    let treeGets = 0
+    const refreshDeferred = deferred<Response>()
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/pages/tree') {
+        treeGets += 1
+        if (treeGets === 1) {
+          return Promise.resolve(jsonResponse({ pages: [p1, p2], total: 2 }))
+        }
+        return refreshDeferred.promise
+      }
+      if (init?.method === 'POST' && url === '/api/pages/p1/duplicate') {
+        return Promise.resolve(jsonResponse({ page: copyDoc }, 201))
+      }
+      if (url === '/api/pages/p1-copy') {
+        return Promise.resolve(jsonResponse({ page: copyDoc }))
+      }
+      return Promise.resolve(jsonResponse({ pages: [], total: 0 }))
+    }) as typeof fetch
+
+    const client = createAppQueryClient()
+    const ctrlRef: { current: ReturnType<typeof usePagesController> | null } = { current: null }
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(PagesControllerHarness, {
+              onController: (ctrl) => {
+                ctrlRef.current = ctrl
+              }
+            })
+          )
+        )
+      })
+      await flushUi(30)
+      expect(treeGets).toBe(1)
+      expect(ctrlRef.current?.loading).toBe(false)
+      expect(ctrlRef.current?.pages.map((p) => p.id)).toEqual(['p1', 'p2'])
+
+      // Trigger duplicatePage: should patch tree immediately and kick off a tree refresh
+      // so loading becomes true while existing cached pages stay populated.
+      await act(async () => {
+        await ctrlRef.current?.duplicatePage('p1')
+      })
+      await flushUi(20)
+      expect(treeGets).toBe(2)
+      expect(ctrlRef.current?.loading).toBe(true)
+      expect(ctrlRef.current?.pages.length).toBeGreaterThanOrEqual(2)
+
+      // Resolve the refresh -> loading returns to false and shifted sibling positions reconcile.
+      refreshDeferred.resolve(
+        jsonResponse({ pages: [p1, pageDocumentToSummary(copyDoc), shiftedP2], total: 3 })
+      )
+      await flushUi(30)
+      expect(ctrlRef.current?.loading).toBe(false)
+      expect(ctrlRef.current?.pages.find((p) => p.id === 'p2')?.position).toBe(2)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
 })

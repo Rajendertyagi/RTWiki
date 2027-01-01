@@ -113,7 +113,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   const pages = pagesQuery.data?.pages ?? EMPTY_PAGES
-  const loading = pagesQuery.isPending
+  const loading = pagesQuery.isPending || pagesQuery.isFetching
   const error = pagesQuery.error instanceof Error ? pagesQuery.error.message : null
   const isSearchPlaceholder = isSearching && pagesQuery.isPlaceholderData
 
@@ -701,6 +701,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         invalidateDerivedAfterPageWrite(queryClient, page.id)
         if (!(await flushGate())) {
           setMutationStatus('idle')
+          refreshPages()
           return page
         }
         if (getLifecycleGeneration() !== startGen) return null
@@ -708,6 +709,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         setSelectedPage(page)
         setMutationStatus('saved')
         scheduleReset()
+        refreshPages()
         return page
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
@@ -715,7 +717,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return null
       }
     },
-    [flushGate, queryClient, reportMutationError, scheduleReset]
+    [flushGate, queryClient, refreshPages, reportMutationError, scheduleReset]
   )
 
   const deletePage = useCallback(
