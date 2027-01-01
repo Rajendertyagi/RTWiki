@@ -156,6 +156,15 @@ afterEach(() => {
   resetBackendLifecycleAdapterForTests()
   globalThis.fetch = realFetch
 })
+function PagesRestoreHarness({
+  onController
+}: {
+  onController: (ctrl: ReturnType<typeof usePagesController>) => void
+}): React.ReactElement | null {
+  const ctrl = usePagesController()
+  onController(ctrl)
+  return null
+}
 
 function OfflineProbeHarness({
   onQuery,
@@ -1285,6 +1294,84 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
       await flushUi(40)
       expect(backlinksGets).toBe(2)
       expect(revisionsGets).toBe(2)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+  it('restore completion clears selectedPage so downgraded restored versions re-hydrate while refusal keeps it intact', async () => {
+    let activeDoc = makeDoc('p1', 'Page A v5', 0, 5)
+
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/pages/tree') {
+        return Promise.resolve(
+          jsonResponse({ pages: [pageDocumentToSummary(activeDoc)], total: 1 })
+        )
+      }
+      if (url === '/api/pages/p1') {
+        return Promise.resolve(jsonResponse({ page: activeDoc }))
+      }
+      return Promise.resolve(jsonResponse({ pages: [], total: 0 }))
+    }) as typeof fetch
+
+    const ctrlRef: { current: ReturnType<typeof usePagesController> | null } = { current: null }
+
+    const client = createAppQueryClient()
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(PagesRestoreHarness, {
+              onController: (ctrl) => {
+                ctrlRef.current = ctrl
+              }
+            })
+          )
+        )
+      })
+      await flushUi(30)
+
+      await act(async () => {
+        ctrlRef.current?.selectPage('p1')
+      })
+      await flushUi(30)
+      expect(ctrlRef.current?.selectedPage?.id).toBe('p1')
+      expect(ctrlRef.current?.selectedPage?.version).toBe(5)
+
+      // Refused restore leaves the open page intact.
+      await act(async () => {
+        beginRestoreFence()
+      })
+      await flushUi(15)
+      await act(async () => {
+        releaseRestoreBlock()
+      })
+      await flushUi(30)
+      expect(ctrlRef.current?.selectedPage?.id).toBe('p1')
+      expect(ctrlRef.current?.selectedPage?.version).toBe(5)
+
+      // Completed restore against an older backup (version 2 < version 5)
+      // clears React selectedPage state and re-hydrates to version 2.
+      activeDoc = makeDoc('p1', 'Page A v2', 0, 2)
+      await act(async () => {
+        beginRestoreFence()
+      })
+      await flushUi(15)
+      await act(async () => {
+        completeRestoreFence()
+      })
+      await flushUi(40)
+      expect(ctrlRef.current?.selectedPage?.id).toBe('p1')
+      expect(ctrlRef.current?.selectedPage?.version).toBe(2)
+      expect(ctrlRef.current?.selectedPage?.title).toBe('Page A v2')
     } finally {
       await act(async () => {
         root.unmount()

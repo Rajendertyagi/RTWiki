@@ -332,13 +332,22 @@ Verify end to end before proceeding to `WP-2-C`:
 
 ---
 
-## 9. `WP-2-F` — Gates & Handoff
+## 9. `WP-2-F` — Gates, Measurements & Handoff
 
-- Run `bun install --frozen-lockfile`, `format:check`, `lint`, `typecheck`, `build:web`, `bun test`, `verify-docs.ts`, `app-version.ts`, `check-file-sizes.ts`.
-- Run `cd src-tauri && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked`.
-- Run CI `full_verification=true` + Windows packaged desktop smoke + targeted Playwright (`close-dialog`, `backend-lifecycle`, page/editor/tree/search).
-- Re-run `WP-2-0` measurements under identical conditions; investigate any regression before Stage 3.
-- Report commits, CI run URLs, removed code/fixtures, drift-check result, and raw before/after numbers. Stage 3 requires independent approval.
+- **Entry gate:** Confirm the final `WP-2-E` commit (including `d943901` public-API restore recovery and the `selectedPage` post-restore reset fix) is pushed to `origin/feature/rust-backend-migration` with a clean working tree (leaving untracked `docs/TEST_SPEED_BASELINE_AND_PLAN.md` untouched) and green Windows CI (`full_verification=true`).
+- **Full local gates (zero new dependencies, zero file-size limit bumps, zero contract/doc drift):**
+  - Frontend, contracts & docs: `bun install --frozen-lockfile`, `bun run format:check`, `bun run lint`, `bun run typecheck`, `bun run build:web`, `bun test`, `bun run check:contracts` (verify zero working-tree drift), `bun run check:diagram-runtime`, `bun scripts/verify-docs.ts`, `bun scripts/ci/app-version.ts`, `bun scripts/ci/check-file-sizes.ts`.
+  - Rust backend: `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml --locked`.
+- **Targeted Playwright flows & full Windows CI:**
+  - Run targeted Playwright specs (`bun run test:browser -- ...`) covering Stage 2 boundaries: `tests/browser/close-dialog.pwspec.ts`, `tests/browser/backend-lifecycle.pwspec.ts`, `tests/browser/backup-panel.pwspec.ts`, `tests/browser/include-note.pwspec.ts`, `tests/browser/card-opening.pwspec.ts`, and `tests/browser/audit-systems.pwspec.ts`.
+  - Trigger and confirm 9/9 green on Windows CI (`full_verification=true`) on the final Stage 2 commit.
+- **Re-run `WP-2-0` measurements under identical conditions (append raw before/after tables vs. `1880824` to `docs/STAGE_2_BASELINE_REPORT.md`):**
+  - Bundle size: `bun scripts/measure-bundle.ts` (HTML-referenced JS/CSS, non-entry JS/CSS, worker/WASM totals).
+  - Packaged Windows desktop smoke, startup & RAM (5 cold/warm pairs): `bun run build:desktop` + `scripts/ci/package-desktop.ps1` + 5 cold/warm pairs of `scripts/ci/windows-smoke-desktop.ps1` in an isolated temp directory outside the repo (`5/5` pass, zero leaked processes; record `RTWiki.exe` size, staged package size, `time_to_health_ms`, Shell/WebView2/Combined Private WS).
+  - Backend 1k / 5k SQL & wire benchmarks (release profile): `cargo test --release --locked --manifest-path src-tauri/Cargo.toml --test stage2_baseline_bench stage2_baseline_benchmarks -- --ignored --exact --nocapture`.
+  - Live Chromium 1k / 5k initial load, wire bytes, first-tree render & document-open: `bun scripts/measure-stage2-baseline.ts`.
+  - Investigate and resolve any unexpected latency, memory, or bundle regression before closing Stage 2.
+- **Handoff & Stage 3 gate:** Update this plan with final `WP-2-D`, `WP-2-E`, and `WP-2-F` commit SHAs and green CI run URLs, re-run `bun scripts/verify-docs.ts`, push cleanly, and report all commits, CI URLs, removed legacy code/fixtures, drift-check results, and raw before/after numbers. Stage 3 requires independent approval.
 
 ---
 
