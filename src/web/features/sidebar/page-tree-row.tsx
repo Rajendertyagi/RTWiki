@@ -1,4 +1,6 @@
+import { useDndMonitor } from '@dnd-kit/core'
 import { TextInput, UnstyledButton } from '@mantine/core'
+import type { PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import {
   IconChevronRight,
   IconDots,
@@ -15,13 +17,21 @@ import {
   useRef,
   useState
 } from 'react'
-import type { CursorProps, NodeApi, NodeRendererProps, RowRendererProps } from 'react-arborist'
+import {
+  type CursorProps,
+  DefaultContainer,
+  type NodeApi,
+  type NodeRendererProps,
+  type RowRendererProps
+} from 'react-arborist'
 import {
   noteIdentityColorVar,
   pageIdentityIconElement
 } from '../../components/page-identity-badge.js'
+import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import type { CSSVars } from '../../style-props.js'
+import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import classes from './page-tree.module.css'
 import type { ForestNode } from './tree-model.js'
 
@@ -46,6 +56,9 @@ export interface TreeRenderContextValue {
   onQuickEditPage: (pageId: string) => void
   onSchedulePrefetch: (pageId: string) => void
   onCancelPrefetch: (pageId: string) => void
+  onRenameStart: (pageId: string) => void
+  onRenameCancel: (pageId: string) => void
+  onDragStateChange: (dragging: boolean) => void
 }
 
 export const TreeRenderContext = createContext<TreeRenderContextValue | null>(null)
@@ -86,22 +99,27 @@ function HighlightedTitle({ title, query }: { title: string; query: string }): J
 }
 
 function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element {
+  const ctx = useContext(TreeRenderContext)
   const [draft, setDraft] = useState(node.data.page.title)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const committedRef = useRef(false)
+  const onRenameStartRef = useRef(ctx?.onRenameStart)
+  onRenameStartRef.current = ctx?.onRenameStart
 
   useEffect(() => {
+    onRenameStartRef.current?.(node.id)
     const input = inputRef.current
     if (!input) return
     input.focus()
     input.select()
-  }, [])
+  }, [node.id])
 
   const commit = (): void => {
     if (committedRef.current) return
     committedRef.current = true
     const next = draft.trim()
     if (next.length === 0 || next === node.data.page.title) {
+      ctx?.onRenameCancel(node.id)
       node.reset()
     } else {
       node.submit(next)
@@ -129,6 +147,7 @@ function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element
           } else if (event.key === 'Escape') {
             event.preventDefault()
             committedRef.current = true
+            ctx?.onRenameCancel(node.id)
             node.reset()
           }
         }}
@@ -189,11 +208,6 @@ export function TreeRow({
       aria-expanded={hasChildren ? node.isOpen : undefined}
       aria-current={isActive ? 'page' : undefined}
       aria-selected={node.isSelected}
-      onFocus={(event) => {
-        event.stopPropagation()
-        ctx?.onSchedulePrefetch(node.id)
-      }}
-      onBlur={() => ctx?.onCancelPrefetch(node.id)}
     >
       {children}
     </div>
@@ -412,4 +426,56 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
       </div>
     </div>
   )
+}
+
+/** Collects all parent node ids (nodes with at least one child) in a subtree. */
+export function collectParentIds(
+  roots: readonly NodeApi<ForestNode>[] | null | undefined
+): string[] {
+  if (!roots || roots.length === 0) return []
+  const ids: string[] = []
+  const stack: NodeApi<ForestNode>[] = [...roots]
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (!node) continue
+    const kids = node.children
+    if (kids && kids.length > 0) {
+      ids.push(node.id)
+      for (const child of kids) stack.push(child)
+    }
+  }
+  return ids
+}
+
+/** Subscribes to Arborist's internal `@dnd-kit` context without creating another DnD host. */
+export function PageTreeContainer(): JSX.Element {
+  const ctx = useContext(TreeRenderContext)
+  useDndMonitor({
+    onDragStart: () => ctx?.onDragStateChange(true),
+    onDragEnd: () => ctx?.onDragStateChange(false),
+    onDragCancel: () => ctx?.onDragStateChange(false)
+  })
+  return <DefaultContainer />
+}
+
+/** Maps a context-menu action (new / after / child prefix) to its page type. */
+export function typeFromAction(action: string): PageType | null {
+  for (const prefix of ['after', 'child', 'new'] as const) {
+    if (!action.startsWith(prefix)) continue
+    const rest = action.slice(prefix.length)
+    if (rest.length === 0) continue
+    const candidate = `${rest.charAt(0).toLowerCase()}${rest.slice(1)}`
+    if (candidate in PAGE_TYPE_REGISTRY) return candidate as PageType
+  }
+  return null
+}
+
+/** Builds flat move-target options for the Move To context submenu. */
+export function buildMoveTargets(pages: PageSummary[]): Array<{ id: string; label: string }> {
+  return [...pages]
+    .sort((a, b) => a.position - b.position)
+    .map((page) => ({
+      id: page.id,
+      label: `${page.title || UI_TEXT.untitledPage} (${pageTypeLabel(page.pageType)})`
+    }))
 }

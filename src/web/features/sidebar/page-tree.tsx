@@ -12,8 +12,7 @@ import {
   useRef,
   useState
 } from 'react'
-import { adjustMoveIndex, type NodeApi, Tree, type TreeApi } from 'react-arborist'
-import { pageTypeLabel } from '../../components/page-type-badge.js'
+import { type NodeApi, Tree, type TreeApi } from 'react-arborist'
 import { UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
 import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
@@ -23,25 +22,31 @@ import type { TreeDensity, TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
 import { usePageTreePrefetch } from './page-tree-prefetch.js'
 import {
+  buildMoveTargets,
+  collectParentIds,
+  PageTreeContainer,
   TREE_INDENT_PX,
   TreeDropCursor,
   TreeNode,
   TreeRenderContext,
   type TreeRenderContextValue,
   TreeRow,
-  titleOnlySearchMatch
+  titleOnlySearchMatch,
+  typeFromAction
 } from './page-tree-row.js'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
 import {
+  ancestorChain,
   buildDescendantChecker,
   buildForest,
   comparePages,
+  computeAllowedSelectionIds,
   type DropMove,
   dedupeAncestorIds,
   effectiveTreeSort,
   type ForestNode,
   flattenForestOrder,
-  parentMap,
+  planBatchDropMoves,
   resolveIndentMove,
   resolveOutdentMove,
   selectedDescendantCounts,
@@ -51,8 +56,6 @@ import {
 const ROW_HEIGHT_RELAXED = 30
 const ROW_HEIGHT_DENSE = 26
 const TREE_PADDING_BOTTOM = 44
-const DEFAULT_TREE_WIDTH = 260
-const DEFAULT_TREE_HEIGHT = 400
 
 export interface MoveTarget {
   id: string
@@ -141,37 +144,6 @@ export interface PageTreeImperative {
   collapseAll: () => void
 }
 
-/** Collects all parent node ids (nodes with at least one child) in a subtree. */
-function collectParentIds(roots: readonly NodeApi<ForestNode>[] | null | undefined): string[] {
-  if (!roots || roots.length === 0) return []
-  const ids: string[] = []
-  const stack: NodeApi<ForestNode>[] = [...roots]
-  while (stack.length > 0) {
-    const node = stack.pop()
-    if (!node) continue
-    const kids = node.children
-    if (kids && kids.length > 0) {
-      ids.push(node.id)
-      for (const child of kids) stack.push(child)
-    }
-  }
-  return ids
-}
-
-/** Collects ancestor ids of `pageId` (excluding `pageId` itself), cycle-safe. */
-function ancestorChain(pages: readonly PageSummary[], pageId: string): Set<string> {
-  const parents = parentMap(pages)
-  const chain = new Set<string>()
-  let cursor = parents.get(pageId) ?? null
-  const visited = new Set<string>([pageId])
-  while (cursor !== null && !visited.has(cursor)) {
-    visited.add(cursor)
-    chain.add(cursor)
-    cursor = parents.get(cursor) ?? null
-  }
-  return chain
-}
-
 /**
  * Declarative page tree powered by `react-arborist@5.3.4` and `tree-model.ts`.
  *
@@ -202,7 +174,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 ): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const treeRef = useRef<TreeApi<ForestNode> | null>(null)
-  const [size, setSize] = useState({ width: DEFAULT_TREE_WIDTH, height: DEFAULT_TREE_HEIGHT })
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [clipboard, setClipboard] = useState<{ ids: string[]; mode: 'cut' } | null>(null)
@@ -212,7 +183,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   const [branchSorts, setBranchSorts] = useState<ReadonlyMap<string, TreeSort>>(() => new Map())
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
 
-  const { schedulePrefetch, cancelPrefetch } = usePageTreePrefetch(activePageId)
+  const { schedulePrefetch, cancelPrefetch, setDragging } = usePageTreePrefetch(
+    activePageId,
+    () => (treeRef.current?.dragNodes.length ?? 0) > 0
+  )
 
   const pagesRef = useRef(pages)
   pagesRef.current = pages
@@ -220,6 +194,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   activePageIdRef.current = activePageId
   const onExpandedChangeRef = useRef(onExpandedChange)
   onExpandedChangeRef.current = onExpandedChange
+  const suppressToggleEmitRef = useRef(false)
+  const renameVersionRef = useRef<Map<string, number>>(new Map())
 
   // Seed initialOpenState once on mount from session-restored expanded ids.
   const initialOpenStateRef = useRef<Record<string, boolean> | null>(null)
@@ -239,66 +215,65 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   )
 
   const trimmedFilter = filter.trim()
-
-  // Measure container bounds via ResizeObserver so Arborist's virtual list fills
-  // the sidebar column cleanly without clipping or horizontal overflow.
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    const update = (): void => {
-      const rect = el.getBoundingClientRect()
-      const nextWidth = Math.max(120, Math.floor(rect.width))
-      const nextHeight = Math.max(120, Math.floor(rect.height))
-      setSize((prev) =>
-        prev.width === nextWidth && prev.height === nextHeight
-          ? prev
-          : { width: nextWidth, height: nextHeight }
-      )
-    }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
+  const allowedSelectionIds = useMemo(
+    () => computeAllowedSelectionIds(pages, trimmedFilter, filterMode),
+    [pages, trimmedFilter, filterMode]
+  )
+  const allowedSelectionIdsRef = useRef(allowedSelectionIds)
+  allowedSelectionIdsRef.current = allowedSelectionIds
 
   const emitExpandedIds = useCallback((): void => {
     const tree = treeRef.current
     const cb = onExpandedChangeRef.current
-    if (!tree || !cb) return
+    if (!tree || !cb || tree.isFiltered) return
+    const parentIds = new Set(collectParentIds(tree.root.children))
     const open = new Set<string>()
-    const stack: NodeApi<ForestNode>[] = [...(tree.root.children ?? [])]
-    while (stack.length > 0) {
-      const node = stack.pop()
-      if (!node) continue
-      if (node.children && node.children.length > 0) {
-        if (node.isOpen) open.add(node.id)
-        for (const child of node.children) stack.push(child)
-      }
+    for (const [id, isOpen] of Object.entries(tree.openState)) {
+      if (isOpen && parentIds.has(id)) open.add(id)
     }
     cb(open)
   }, [])
+
+  const handleToggle = useCallback((): void => {
+    if (suppressToggleEmitRef.current) return
+    emitExpandedIds()
+  }, [emitExpandedIds])
+
+  const runBulkToggle = useCallback(
+    (action: () => void): void => {
+      suppressToggleEmitRef.current = true
+      try {
+        action()
+      } finally {
+        suppressToggleEmitRef.current = false
+      }
+      emitExpandedIds()
+    },
+    [emitExpandedIds]
+  )
 
   const expandPage = useCallback(
     (pageId: string): void => {
       const tree = treeRef.current
       if (!tree) return
-      tree.open(pageId)
-      emitExpandedIds()
+      runBulkToggle(() => {
+        tree.open(pageId)
+      })
     },
-    [emitExpandedIds]
+    [runBulkToggle]
   )
 
   const expandAll = useCallback((): void => {
     const tree = treeRef.current
     if (!tree) return
     const parentIds = collectParentIds(tree.root.children)
-    for (const id of parentIds) {
-      tree.open(id, false)
-    }
-    tree.redrawList()
-    emitExpandedIds()
-  }, [emitExpandedIds])
+    runBulkToggle(() => {
+      for (const id of parentIds) {
+        tree.open(id, false)
+      }
+      tree.redrawList()
+    })
+  }, [runBulkToggle])
 
   const collapseAll = useCallback((): void => {
     const tree = treeRef.current
@@ -306,16 +281,17 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     const active = activePageIdRef.current
     const kept = active ? ancestorChain(pagesRef.current, active) : new Set<string>()
     const parentIds = collectParentIds(tree.root.children)
-    for (const id of parentIds) {
-      if (kept.has(id)) {
-        tree.open(id, false)
-      } else {
-        tree.close(id, false)
+    runBulkToggle(() => {
+      for (const id of parentIds) {
+        if (kept.has(id)) {
+          tree.open(id, false)
+        } else {
+          tree.close(id, false)
+        }
       }
-    }
-    tree.redrawList()
-    emitExpandedIds()
-  }, [emitExpandedIds])
+      tree.redrawList()
+    })
+  }, [runBulkToggle])
 
   const expandSubtree = useCallback(
     (pageId: string): void => {
@@ -324,11 +300,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const target = tree.get(pageId)
       if (!target) return
       const ids = collectParentIds([target])
-      for (const id of ids) tree.open(id, false)
-      tree.redrawList()
-      emitExpandedIds()
+      runBulkToggle(() => {
+        for (const id of ids) tree.open(id, false)
+        tree.redrawList()
+      })
     },
-    [emitExpandedIds]
+    [runBulkToggle]
   )
 
   const collapseSubtree = useCallback(
@@ -338,29 +315,32 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const target = tree.get(pageId)
       if (!target) return
       const ids = collectParentIds([target])
-      for (const id of ids) tree.close(id, false)
-      tree.redrawList()
-      emitExpandedIds()
+      runBulkToggle(() => {
+        for (const id of ids) tree.close(id, false)
+        tree.redrawList()
+      })
     },
-    [emitExpandedIds]
+    [runBulkToggle]
   )
 
   const locatePage = useCallback(
     (pageId: string): void => {
       const tree = treeRef.current
       if (!tree) return
-      tree.openParents(pageId)
+      runBulkToggle(() => {
+        tree.openParents(pageId)
+      })
       void tree.scrollTo(pageId, 'smart')
       tree.focus(pageId)
-      emitExpandedIds()
     },
-    [emitExpandedIds]
+    [runBulkToggle]
   )
 
   const getSelectedIds = useCallback((): string[] => {
+    const allowed = allowedSelectionIdsRef.current
     const tree = treeRef.current
-    if (!tree) return [...selectedIds]
-    return [...tree.selectedIds]
+    const raw = tree ? [...tree.selectedIds] : [...selectedIds]
+    return raw.filter((id) => allowed.has(id))
   }, [selectedIds])
 
   const clearSelection = useCallback((): void => {
@@ -396,40 +376,55 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     [expandPage, restoreFocus, getSelectedIds, clearSelection, locatePage, expandAll, collapseAll]
   )
 
-  // Follow Active Page: when enabled, expand ancestors and scroll active page into view.
-  const prevActiveRef = useRef<string | null>(null)
+  // Follow Active Page: resolve through canonical pages, open ancestors, then scroll.
+  const followedActiveRef = useRef<string | null>(null)
   useEffect(() => {
     if (!followActive || !activePageId) {
-      prevActiveRef.current = activePageId
+      followedActiveRef.current = null
       return
     }
-    if (prevActiveRef.current === activePageId) return
-    prevActiveRef.current = activePageId
+    if (followedActiveRef.current === activePageId) return
+    if (!pages.some((p) => p.id === activePageId)) return
     const tree = treeRef.current
-    if (!tree?.get(activePageId)) return
-    tree.openParents(activePageId)
+    if (!tree) return
+    runBulkToggle(() => {
+      tree.openParents(activePageId)
+    })
     void tree.scrollTo(activePageId, 'smart')
-  }, [activePageId, followActive])
+    followedActiveRef.current = activePageId
+  }, [activePageId, followActive, pages, runBulkToggle])
 
-  // Prune stale selection / clipboard ids when pages are deleted.
+  // Reconcile Arborist's authoritative selection against deleted and filter-hidden pages.
   useEffect(() => {
     const liveIds = new Set(pages.map((p) => p.id))
-    setSelectedIds((prev) => {
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (liveIds.has(id)) next.add(id)
-        else changed = true
+    const tree = treeRef.current
+    if (tree && tree.selectedIds.size > 0) {
+      const retained = [...tree.selectedIds].filter((id) => allowedSelectionIds.has(id))
+      if (retained.length !== tree.selectedIds.size) {
+        tree.setSelection({
+          ids: retained,
+          anchor: retained[0] ?? null,
+          mostRecent: retained[retained.length - 1] ?? null
+        })
       }
-      return changed ? next : prev
-    })
+    } else {
+      setSelectedIds((prev) => {
+        let changed = false
+        const next = new Set<string>()
+        for (const id of prev) {
+          if (allowedSelectionIds.has(id)) next.add(id)
+          else changed = true
+        }
+        return changed ? next : prev
+      })
+    }
     setClipboard((prev) => {
       if (!prev) return prev
       const next = prev.ids.filter((id) => liveIds.has(id))
       if (next.length === prev.ids.length) return prev
       return next.length === 0 ? null : { ...prev, ids: next }
     })
-  }, [pages])
+  }, [pages, allowedSelectionIds])
 
   // Derived collapsed-parent badge counts.
   const selectedDescendantMap = useMemo(
@@ -450,12 +445,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const openPageContextMenu = useCallback(
     (pageId: string, x: number, y: number): void => {
-      const currentSelected = treeRef.current ? [...treeRef.current.selectedIds] : [...selectedIds]
+      const currentSelected = getSelectedIds()
       const pageIds =
         currentSelected.length > 1 && currentSelected.includes(pageId) ? currentSelected : [pageId]
       setContextMenu({ kind: 'page', pageId, pageIds, x, y })
     },
-    [selectedIds]
+    [getSelectedIds]
   )
 
   const closeContextMenu = useCallback((): void => {
@@ -497,35 +492,23 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         .sort(comparePages)
         .map((p) => p.id)
 
-      const baseIndex = adjustMoveIndex({ index, dragIds: validIds, siblingIds })
-      if (parentId !== null) expandPage(parentId)
-
-      if (validIds.length === 1 || !hooks.onDropMoves) {
-        const onlyId = validIds[0]
-        if (onlyId !== undefined) {
-          await hooks.onDropMove(onlyId, parentId, baseIndex)
-        }
-        return
-      }
-
-      // Multi-row drop: simulate sequential remove-then-insert so batch-move
-      // lands contiguously in display order without interleaving.
       const orderSet = new Set(validIds)
       const orderedIds = flattenForestOrder(currentPages).filter((id) => orderSet.has(id))
-      const working = [...siblingIds]
-      const moves: BatchMovePageInput[] = []
-      let targetIdx = Math.max(0, Math.min(baseIndex, working.length))
+      const moves: BatchMovePageInput[] = planBatchDropMoves(
+        siblingIds,
+        orderedIds,
+        parentId,
+        index
+      )
+      if (moves.length === 0) return
+      if (parentId !== null) expandPage(parentId)
 
-      for (const id of orderedIds) {
-        const existingIdx = working.indexOf(id)
-        if (existingIdx >= 0) {
-          working.splice(existingIdx, 1)
-          if (existingIdx < targetIdx) targetIdx = Math.max(0, targetIdx - 1)
+      if (moves.length === 1 || !hooks.onDropMoves) {
+        const only = moves[0]
+        if (only !== undefined) {
+          await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
         }
-        const clamped = Math.max(0, Math.min(targetIdx, working.length))
-        moves.push({ id, newParentId: parentId, newPosition: clamped })
-        working.splice(clamped, 0, id)
-        targetIdx = clamped + 1
+        return
       }
 
       await hooks.onDropMoves(moves)
@@ -533,16 +516,31 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     [treeSort, branchSorts, expandPage, hooks]
   )
 
+  const captureRenameVersion = useCallback((pageId: string): void => {
+    if (renameVersionRef.current.has(pageId)) return
+    const page = pagesRef.current.find((p) => p.id === pageId)
+    if (page !== undefined) {
+      renameVersionRef.current.set(pageId, page.version)
+    }
+  }, [])
+
+  const clearRenameVersion = useCallback((pageId: string): void => {
+    renameVersionRef.current.delete(pageId)
+  }, [])
+
   const handleRename = useCallback(
     async ({ id, name }: { id: string; name: string }): Promise<void> => {
-      const page = pagesRef.current.find((p) => p.id === id)
-      await hooks.onRename(id, name, page?.version)
+      const capturedVersion = renameVersionRef.current.get(id)
+      renameVersionRef.current.delete(id)
+      const expectedVersion = capturedVersion ?? pagesRef.current.find((p) => p.id === id)?.version
+      await hooks.onRename(id, name, expectedVersion)
     },
     [hooks]
   )
 
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
-    setSelectedIds(new Set(nodes.map((n) => n.id)))
+    const allowed = allowedSelectionIdsRef.current
+    setSelectedIds(new Set(nodes.map((n) => n.id).filter((id) => allowed.has(id))))
   }, [])
 
   // Keyboard hierarchy & clipboard helpers
@@ -757,7 +755,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       else hooks.onCreateChildOfType?.(id, pageType)
     } else if (action === 'rename') {
       const node = treeRef.current?.get(id)
-      if (node) void node.edit()
+      if (node) {
+        captureRenameVersion(id)
+        void node.edit()
+      }
     } else if (action === 'duplicate') {
       hooks.onDuplicate(id)
     } else if (action === 'toggleTemplate') {
@@ -827,6 +828,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (targetNode) {
         event.preventDefault()
         event.stopPropagation()
+        captureRenameVersion(targetNode.id)
         void targetNode.edit()
       }
       return
@@ -1025,7 +1027,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       onOpenContextMenu: openPageContextMenu,
       onQuickEditPage: (pageId) => hooks.onQuickEdit?.(pageId),
       onSchedulePrefetch: schedulePrefetch,
-      onCancelPrefetch: cancelPrefetch
+      onCancelPrefetch: cancelPrefetch,
+      onRenameStart: captureRenameVersion,
+      onRenameCancel: clearRenameVersion,
+      onDragStateChange: setDragging
     }),
     [
       activePageId,
@@ -1041,7 +1046,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       hooks,
       openPageContextMenu,
       schedulePrefetch,
-      cancelPrefetch
+      cancelPrefetch,
+      captureRenameVersion,
+      clearRenameVersion,
+      setDragging
     ]
   )
 
@@ -1072,6 +1080,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         data-selected-count={selectedIds.size}
         onKeyDownCapture={handleKeyDownCapture}
         onContextMenu={handleContainerContextMenu}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            cancelPrefetch()
+          }
+        }}
       >
         <TreeRenderContext.Provider value={renderContextValue}>
           <Tree<ForestNode>
@@ -1086,8 +1099,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
               filterMode === 'hide' && trimmedFilter.length > 0 ? trimmedFilter : undefined
             }
             searchMatch={titleOnlySearchMatch}
-            width={size.width}
-            height={size.height}
+            width="100%"
+            height="100%"
             indent={TREE_INDENT_PX}
             rowHeight={treeDensity === 'dense' ? ROW_HEIGHT_DENSE : ROW_HEIGHT_RELAXED}
             paddingBottom={TREE_PADDING_BOTTOM}
@@ -1101,7 +1114,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             onMove={handleMove}
             onRename={handleRename}
             onSelect={handleSelect}
-            onToggle={emitExpandedIds}
+            onFocus={(node) => schedulePrefetch(node.id)}
+            onToggle={handleToggle}
+            renderContainer={PageTreeContainer}
             renderRow={TreeRow}
             renderCursor={TreeDropCursor}
           >
@@ -1171,24 +1186,3 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     </>
   )
 })
-
-/** Maps a context-menu action (new / after / child prefix) to its page type. */
-function typeFromAction(action: string): PageType | null {
-  for (const prefix of ['after', 'child', 'new'] as const) {
-    if (!action.startsWith(prefix)) continue
-    const rest = action.slice(prefix.length)
-    if (rest.length === 0) continue
-    const candidate = `${rest.charAt(0).toLowerCase()}${rest.slice(1)}`
-    if (candidate in PAGE_TYPE_REGISTRY) return candidate as PageType
-  }
-  return null
-}
-
-function buildMoveTargets(pages: PageSummary[]): MoveTarget[] {
-  return [...pages]
-    .sort((a, b) => a.position - b.position)
-    .map((page) => ({
-      id: page.id,
-      label: `${page.title || UI_TEXT.untitledPage} (${pageTypeLabel(page.pageType)})`
-    }))
-}

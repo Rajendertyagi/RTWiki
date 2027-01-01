@@ -6,9 +6,11 @@ import {
   buildForest,
   comparePages,
   comparePagesBySort,
+  computeAllowedSelectionIds,
   dedupeAncestorIds,
   effectiveTreeSort,
   flattenForestOrder,
+  planBatchDropMoves,
   resolveIndentMove,
   resolveOutdentMove,
   selectedDescendantCounts,
@@ -302,5 +304,111 @@ describe('react-arborist adjustMoveIndex: same-parent, cross-parent, and multi-r
   it('clamps out-of-range indices defensively', () => {
     expect(adjustMoveIndex({ index: -5, dragIds: ['a'], siblingIds: ['a', 'b'] })).toBe(0)
     expect(adjustMoveIndex({ index: 99, dragIds: ['a'], siblingIds: ['a', 'b'] })).toBe(1)
+  })
+})
+
+describe('planBatchDropMoves (production multi-row move planner)', () => {
+  function executePlannedMoves(
+    initialPages: PageSummary[],
+    parentId: string | null,
+    orderedDragIds: string[],
+    rawIndex: number
+  ): string[] {
+    const siblingIds = initialPages
+      .filter((p) => (p.parentId ?? null) === parentId)
+      .sort(comparePages)
+      .map((p) => p.id)
+    const moves = planBatchDropMoves(siblingIds, orderedDragIds, parentId, rawIndex)
+    // Simulate server's sequential remove-then-insert at final-index-after-removal.
+    const childrenByParent = new Map<string | null, string[]>()
+    const parentOf = new Map<string, string | null>()
+    for (const p of [...initialPages].sort(comparePages)) {
+      const pid = p.parentId ?? null
+      parentOf.set(p.id, pid)
+      const list = childrenByParent.get(pid) ?? []
+      list.push(p.id)
+      childrenByParent.set(pid, list)
+    }
+    for (const move of moves) {
+      const oldParent = parentOf.get(move.id) ?? null
+      const oldList = childrenByParent.get(oldParent)
+      if (oldList) {
+        const idx = oldList.indexOf(move.id)
+        if (idx >= 0) oldList.splice(idx, 1)
+      }
+      const destList = childrenByParent.get(move.newParentId) ?? []
+      const clamped = Math.max(0, Math.min(move.newPosition, destList.length))
+      destList.splice(clamped, 0, move.id)
+      childrenByParent.set(move.newParentId, destList)
+      parentOf.set(move.id, move.newParentId)
+    }
+    return childrenByParent.get(parentId) ?? []
+  }
+
+  it('dragging contiguous rows B and C to the end of A..E produces A, D, E, B, C', () => {
+    const pages = ['A', 'B', 'C', 'D', 'E'].map((id, position) => summary(id, { position }))
+    expect(executePlannedMoves(pages, null, ['B', 'C'], 5)).toEqual(['A', 'D', 'E', 'B', 'C'])
+  })
+
+  it('dragging non-contiguous rows B and D before E produces A, C, B, D, E', () => {
+    const pages = ['A', 'B', 'C', 'D', 'E'].map((id, position) => summary(id, { position }))
+    expect(executePlannedMoves(pages, null, ['B', 'D'], 4)).toEqual(['A', 'C', 'B', 'D', 'E'])
+  })
+
+  it('dragging rows D and E upward before B produces A, D, E, B, C', () => {
+    const pages = ['A', 'B', 'C', 'D', 'E'].map((id, position) => summary(id, { position }))
+    expect(executePlannedMoves(pages, null, ['D', 'E'], 1)).toEqual(['A', 'D', 'E', 'B', 'C'])
+  })
+
+  it('dragging cross-parent rows X and Y into A, B, C at slot 1 produces A, X, Y, B, C', () => {
+    const pages = [
+      summary('dest', { position: 0 }),
+      summary('src', { position: 1 }),
+      summary('A', { parentId: 'dest', position: 0 }),
+      summary('B', { parentId: 'dest', position: 1 }),
+      summary('C', { parentId: 'dest', position: 2 }),
+      summary('X', { parentId: 'src', position: 0 }),
+      summary('Y', { parentId: 'src', position: 1 })
+    ]
+    expect(executePlannedMoves(pages, 'dest', ['X', 'Y'], 1)).toEqual(['A', 'X', 'Y', 'B', 'C'])
+  })
+
+  it('handles mixed same-parent and cross-parent drags to end without interleaving', () => {
+    const pages = [
+      summary('dest', { position: 0 }),
+      summary('src', { position: 1 }),
+      summary('A', { parentId: 'dest', position: 0 }),
+      summary('B', { parentId: 'dest', position: 1 }),
+      summary('C', { parentId: 'dest', position: 2 }),
+      summary('X', { parentId: 'src', position: 0 })
+    ]
+    expect(executePlannedMoves(pages, 'dest', ['A', 'X'], 3)).toEqual(['B', 'C', 'A', 'X'])
+  })
+
+  it('handles single-row downward and upward drops and empty input', () => {
+    const pages = ['A', 'B', 'C'].map((id, position) => summary(id, { position }))
+    expect(executePlannedMoves(pages, null, ['A'], 2)).toEqual(['B', 'A', 'C'])
+    expect(executePlannedMoves(pages, null, ['C'], 0)).toEqual(['C', 'A', 'B'])
+    expect(planBatchDropMoves(['A', 'B'], [], null, 1)).toEqual([])
+  })
+})
+
+describe('computeAllowedSelectionIds', () => {
+  it('returns all living pages when unfiltered or in dim mode, and only matches + ancestors in hide mode', () => {
+    const pages = [
+      summary('root', { title: 'Root Folder', position: 0 }),
+      summary('match', { title: 'Target Note', parentId: 'root', position: 0 }),
+      summary('hidden', { title: 'Unrelated Page', position: 1 })
+    ]
+    expect([...computeAllowedSelectionIds(pages, '', 'hide')]).toEqual(['root', 'match', 'hidden'])
+    expect([...computeAllowedSelectionIds(pages, 'target', 'dim')]).toEqual([
+      'root',
+      'match',
+      'hidden'
+    ])
+    expect([...computeAllowedSelectionIds(pages, 'target', 'hide')].sort()).toEqual([
+      'match',
+      'root'
+    ])
   })
 })

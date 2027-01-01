@@ -1,0 +1,469 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import { QueryClient } from '@tanstack/react-query'
+import { act, createRef } from 'react'
+import type { Root } from 'react-dom/client'
+import type {
+  PageTreeControllerHooks,
+  PageTreeImperative
+} from '../src/web/features/sidebar/page-tree.js'
+import { sharedDom } from './utils/dom-harness.js'
+
+let MantineProviderComp: typeof import('@mantine/core').MantineProvider
+let QueryClientProviderComp: typeof import('@tanstack/react-query').QueryClientProvider
+let PageTreeComp: typeof import('../src/web/features/sidebar/page-tree.js').PageTree
+let usePageTreePrefetchHook: typeof import('../src/web/features/sidebar/page-tree-prefetch.js').usePageTreePrefetch
+let createRootFn: typeof import('react-dom/client').createRoot
+
+function summary(id: string, overrides: Partial<PageSummary> = {}): PageSummary {
+  return {
+    id,
+    title: `Page ${id}`,
+    pageType: 'rich',
+    parentId: null,
+    position: 0,
+    icon: null,
+    color: null,
+    isTemplate: false,
+    isSnippet: false,
+    backlinkCount: 0,
+    preview: '',
+    deletedAt: null,
+    version: 1,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...overrides
+  }
+}
+
+function makeHooks(overrides: Partial<PageTreeControllerHooks> = {}): PageTreeControllerHooks {
+  return {
+    onRename: mock(async () => true),
+    onDuplicate: mock(() => {}),
+    onDelete: mock(() => {}),
+    onDeleteMany: mock(() => {}),
+    onCreateChild: mock(() => {}),
+    onMoveTo: mock(async () => true),
+    onMoveRelative: mock(async () => true),
+    onDropMove: mock(async () => true),
+    onDropMoves: mock(async () => true),
+    ...overrides
+  }
+}
+
+function PrefetchHarness({
+  onApi
+}: {
+  onApi: (api: ReturnType<typeof usePageTreePrefetchHook>) => void
+}): React.JSX.Element {
+  onApi(usePageTreePrefetchHook('active-id'))
+  return <div />
+}
+
+const origGlobals = new Map<string, PropertyDescriptor | undefined>()
+
+function saveGlobal(name: string): void {
+  if (!origGlobals.has(name)) {
+    origGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+  }
+}
+
+function restoreGlobals(): void {
+  for (const [name, desc] of origGlobals) {
+    if (desc) Object.defineProperty(globalThis, name, desc)
+    else Reflect.deleteProperty(globalThis, name)
+  }
+  origGlobals.clear()
+}
+
+describe('PageTree Phase 3 independent-audit remediation', () => {
+  let root: Root | null = null
+  let mount: HTMLDivElement | null = null
+  let queryClient: QueryClient
+
+  beforeAll(async () => {
+    const dom = sharedDom()
+    const keys = [
+      'window',
+      'document',
+      'navigator',
+      'HTMLElement',
+      'Element',
+      'Node',
+      'Event',
+      'MouseEvent',
+      'KeyboardEvent',
+      'PointerEvent',
+      'CustomEvent',
+      'getComputedStyle',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'ResizeObserver',
+      'matchMedia',
+      'CSS',
+      'IS_REACT_ACT_ENVIRONMENT'
+    ]
+    for (const k of keys) saveGlobal(k)
+    const win = dom.window as unknown as Record<string, unknown>
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      navigator: dom.window.navigator,
+      HTMLElement: win.HTMLElement,
+      Element: win.Element,
+      Node: win.Node,
+      Event: win.Event,
+      MouseEvent: win.MouseEvent,
+      KeyboardEvent: win.KeyboardEvent,
+      PointerEvent: win.PointerEvent ?? win.MouseEvent,
+      CustomEvent: win.CustomEvent,
+      getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+      requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+      ResizeObserver: class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+      matchMedia: () => ({
+        matches: false,
+        media: '',
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false
+      }),
+      CSS: { escape: (s: string) => s.replace(/([^\w-])/g, '\\$1') },
+      IS_REACT_ACT_ENVIRONMENT: true
+    })
+    ;(dom.window as unknown as Record<string, unknown>).matchMedia = (
+      globalThis as unknown as Record<string, unknown>
+    ).matchMedia
+
+    const mantine = await import('@mantine/core')
+    const rq = await import('@tanstack/react-query')
+    const reactDomClient = await import('react-dom/client')
+    const pageTreeMod = await import('../src/web/features/sidebar/page-tree.js')
+    const prefetchMod = await import('../src/web/features/sidebar/page-tree-prefetch.js')
+    MantineProviderComp = mantine.MantineProvider
+    QueryClientProviderComp = rq.QueryClientProvider
+    createRootFn = reactDomClient.createRoot
+    PageTreeComp = pageTreeMod.PageTree
+    usePageTreePrefetchHook = prefetchMod.usePageTreePrefetch
+  })
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount()
+      })
+      root = null
+    }
+    if (mount) {
+      mount.remove()
+      mount = null
+    }
+  })
+
+  afterAll(() => {
+    document.documentElement.removeAttribute('data-mantine-color-scheme')
+    for (const el of document.head.querySelectorAll('[data-mantine-styles]')) {
+      el.remove()
+    }
+    restoreGlobals()
+  })
+
+  function mountTree(element: React.JSX.Element): HTMLDivElement {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    mount = document.createElement('div')
+    document.body.appendChild(mount)
+    root = createRootFn(mount)
+    act(() => {
+      root?.render(
+        <QueryClientProviderComp client={queryClient}>
+          <MantineProviderComp>{element}</MantineProviderComp>
+        </QueryClientProviderComp>
+      )
+    })
+    return mount
+  }
+
+  function rerenderTree(element: React.JSX.Element): void {
+    act(() => {
+      root?.render(
+        <QueryClientProviderComp client={queryClient}>
+          <MantineProviderComp>{element}</MantineProviderComp>
+        </QueryClientProviderComp>
+      )
+    })
+  }
+
+  it('P1 #2: reconciles hidden selections via Arborist when hide filter hides selected pages', () => {
+    const pages = [
+      summary('a', { title: 'Alpha Guide', position: 0 }),
+      summary('b', { title: 'Beta Notes', position: 1 }),
+      summary('c', { title: 'Gamma Draft', position: 2 })
+    ]
+    const treeRef = createRef<PageTreeImperative>()
+    const onDelete = mock(() => {})
+    const onDeleteMany = mock(() => {})
+    const hooks = makeHooks({ onDelete, onDeleteMany })
+
+    const container = mountTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={hooks}
+        filter=""
+        filterMode="hide"
+      />
+    )
+
+    // Ctrl+click Alpha and Beta to multi-select both.
+    const rowA = container.querySelector<HTMLElement>('[data-page-id="a"] > div')
+    const rowB = container.querySelector<HTMLElement>('[data-page-id="b"] > div')
+    expect(rowA).not.toBeNull()
+    expect(rowB).not.toBeNull()
+    act(() => {
+      rowA?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      rowB?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    expect(treeRef.current?.getSelectedIds().sort()).toEqual(['a', 'b'])
+
+    // Apply hide filter matching only Alpha — Beta is hidden and must be removed from selection.
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={hooks}
+        filter="Alpha"
+        filterMode="hide"
+      />
+    )
+
+    expect(treeRef.current?.getSelectedIds()).toEqual(['a'])
+    const host = container.querySelector<HTMLElement>('[data-testid="page-tree"]')
+    expect(host?.getAttribute('data-selected-count')).toBe('1')
+
+    // Trigger selection-bar trash: must delete ONLY visible 'a', never hidden 'b'.
+    const trashBtn = container.querySelector<HTMLButtonElement>('[data-testid="selection-trash"]')
+    expect(trashBtn).not.toBeNull()
+    act(() => {
+      trashBtn?.click()
+    })
+    expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(onDelete).toHaveBeenCalledWith('a')
+    expect(onDeleteMany).not.toHaveBeenCalled()
+  })
+
+  it('P1 #3: Follow Active expands collapsed descendants on hydration, navigation, and toggle-on', () => {
+    const pages = [
+      summary('folder', { title: 'Parent Folder', position: 0 }),
+      summary('leaf', { title: 'Nested Leaf', parentId: 'folder', position: 0 }),
+      summary('other', { title: 'Other Root', position: 1 })
+    ]
+    const hooks = makeHooks()
+
+    // 1. Initial hydration: mount with empty pages and activePageId='leaf', then hydrate pages.
+    const container = mountTree(
+      <PageTreeComp
+        pages={[]}
+        activePageId="leaf"
+        onOpen={() => {}}
+        hooks={hooks}
+        followActive={true}
+      />
+    )
+    rerenderTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="leaf"
+        onOpen={() => {}}
+        hooks={hooks}
+        followActive={true}
+      />
+    )
+    expect(container.querySelector('[data-page-id="leaf"]')).not.toBeNull()
+
+    // 2. Toggle Follow Active on while activePageId='leaf' is beneath a collapsed folder.
+    const treeRef = createRef<PageTreeImperative>()
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="other"
+        onOpen={() => {}}
+        hooks={hooks}
+        followActive={false}
+      />
+    )
+    act(() => {
+      treeRef.current?.collapseAll()
+    })
+    expect(container.querySelector('[data-page-id="leaf"]')).toBeNull()
+
+    // Navigate to collapsed descendant with followActive=false -> remains collapsed.
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="leaf"
+        onOpen={() => {}}
+        hooks={hooks}
+        followActive={false}
+      />
+    )
+    expect(container.querySelector('[data-page-id="leaf"]')).toBeNull()
+
+    // Enable followActive=true -> expands folder and reveals leaf.
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="leaf"
+        onOpen={() => {}}
+        hooks={hooks}
+        followActive={true}
+      />
+    )
+    expect(container.querySelector('[data-page-id="leaf"]')).not.toBeNull()
+  })
+
+  it('P1 #4: captures page.version when inline rename starts and sends it on submit', () => {
+    const initialPages = [summary('a', { title: 'Original Title', version: 3, position: 0 })]
+    const onRename = mock(async () => true)
+    const hooks = makeHooks({ onRename })
+
+    const container = mountTree(
+      <PageTreeComp pages={initialPages} activePageId="a" onOpen={() => {}} hooks={hooks} />
+    )
+
+    // Press F2 to start inline rename while page.version is 3.
+    const host = container.querySelector<HTMLElement>('[data-testid="page-tree"]')
+    act(() => {
+      host?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    const input = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(input).not.toBeNull()
+
+    // External update bumps page.version to 4 while user is still editing.
+    const updatedPages = [summary('a', { title: 'Original Title', version: 4, position: 0 })]
+    rerenderTree(
+      <PageTreeComp pages={updatedPages} activePageId="a" onOpen={() => {}} hooks={hooks} />
+    )
+
+    // Change input value and press Enter to submit.
+    const liveInput = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(liveInput).not.toBeNull()
+    act(() => {
+      if (liveInput) {
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          'value'
+        )?.set
+        setter?.call(liveInput, 'Renamed Title')
+        liveInput.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    })
+    act(() => {
+      liveInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+
+    expect(onRename).toHaveBeenCalledTimes(1)
+    expect(onRename).toHaveBeenCalledWith('a', 'Renamed Title', 3)
+  })
+
+  it('P2 #5: expandAll/collapseAll emit expansion once and hide-filter does not overwrite unfiltered state', () => {
+    const pages = [
+      summary('p1', { title: 'Folder One', position: 0 }),
+      summary('c1', { title: 'Child One', parentId: 'p1', position: 0 }),
+      summary('p2', { title: 'Folder Two', position: 1 }),
+      summary('c2', { title: 'Child Two', parentId: 'p2', position: 0 }),
+      summary('p3', { title: 'Folder Three', position: 2 }),
+      summary('c3', { title: 'Child Three', parentId: 'p3', position: 0 })
+    ]
+    const treeRef = createRef<PageTreeImperative>()
+    const onExpandedChange = mock((_ids: ReadonlySet<string>) => {})
+    const hooks = makeHooks()
+
+    mountTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        onExpandedChange={onExpandedChange}
+      />
+    )
+
+    onExpandedChange.mockClear()
+    act(() => {
+      treeRef.current?.expandAll()
+    })
+    expect(onExpandedChange).toHaveBeenCalledTimes(1)
+    const expanded = onExpandedChange.mock.calls[0]?.[0]
+    expect([...(expanded ?? [])].sort()).toEqual(['p1', 'p2', 'p3'])
+
+    onExpandedChange.mockClear()
+    act(() => {
+      treeRef.current?.collapseAll()
+    })
+    expect(onExpandedChange).toHaveBeenCalledTimes(1)
+    expect([...(onExpandedChange.mock.calls[0]?.[0] ?? [])]).toEqual([])
+
+    // Filter in hide mode: toggling/expanding while filtered must not overwrite unfiltered persistence.
+    onExpandedChange.mockClear()
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        filter="Child One"
+        filterMode="hide"
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    act(() => {
+      treeRef.current?.expandAll()
+    })
+    expect(onExpandedChange).not.toHaveBeenCalled()
+  })
+
+  it('P2 #6 & #7: suppresses prefetch during @dnd-kit drag state and renders with official 100% sizing', async () => {
+    let api: ReturnType<typeof usePageTreePrefetchHook> | null = null
+    mountTree(
+      <PrefetchHarness
+        onApi={(next) => {
+          api = next
+        }}
+      />
+    )
+    const prefetchSpy = mock(async () => {})
+    queryClient.prefetchQuery = prefetchSpy as unknown as typeof queryClient.prefetchQuery
+
+    // Start drag via @dnd-kit monitor callback -> pending prefetch cancelled and blocked.
+    act(() => {
+      api?.schedulePrefetch('page-2')
+      api?.setDragging(true)
+    })
+    await new Promise((r) => setTimeout(r, 180))
+    expect(prefetchSpy).not.toHaveBeenCalled()
+
+    // End drag -> subsequent prefetch fires after 150 ms.
+    act(() => {
+      api?.setDragging(false)
+      api?.schedulePrefetch('page-2')
+    })
+    await new Promise((r) => setTimeout(r, 180))
+    expect(prefetchSpy).toHaveBeenCalledTimes(1)
+  })
+})

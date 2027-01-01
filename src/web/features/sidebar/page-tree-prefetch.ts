@@ -14,40 +14,24 @@ const PREFETCH_INTENT_DELAY_MS = 150
  *   NEVER calls `queryClient.cancelQueries()` on a document key that may have an
  *   active editor observer.
  */
-export function usePageTreePrefetch(activePageId: string | null): {
+export function usePageTreePrefetch(
+  activePageId: string | null,
+  isTreeDragging?: () => boolean
+): {
   schedulePrefetch: (pageId: string) => void
   cancelPrefetch: (pageId?: string) => void
+  setDragging: (dragging: boolean) => void
 } {
   const queryClient = useAppQueryClient()
   const activePageIdRef = useRef(activePageId)
   activePageIdRef.current = activePageId
+  const isTreeDraggingRef = useRef(isTreeDragging)
+  isTreeDraggingRef.current = isTreeDragging
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingIdRef = useRef<string | null>(null)
   const inFlightRef = useRef(false)
   const isDraggingRef = useRef(false)
-
-  useEffect(() => {
-    const onDragStart = (): void => {
-      isDraggingRef.current = true
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-        pendingIdRef.current = null
-      }
-    }
-    const onDragEnd = (): void => {
-      isDraggingRef.current = false
-    }
-    window.addEventListener('dragstart', onDragStart, true)
-    window.addEventListener('dragend', onDragEnd, true)
-    window.addEventListener('drop', onDragEnd, true)
-    return () => {
-      window.removeEventListener('dragstart', onDragStart, true)
-      window.removeEventListener('dragend', onDragEnd, true)
-      window.removeEventListener('drop', onDragEnd, true)
-    }
-  }, [])
 
   useEffect(() => {
     return () => {
@@ -68,6 +52,15 @@ export function usePageTreePrefetch(activePageId: string | null): {
     }
   }, [])
 
+  const setDragging = useCallback((dragging: boolean): void => {
+    isDraggingRef.current = dragging
+    if (dragging && timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+      pendingIdRef.current = null
+    }
+  }, [])
+
   const schedulePrefetch = useCallback(
     (pageId: string): void => {
       if (timerRef.current !== null) {
@@ -76,7 +69,14 @@ export function usePageTreePrefetch(activePageId: string | null): {
       }
       pendingIdRef.current = null
       if (pageId === activePageIdRef.current) return
-      if (isDraggingRef.current || isRestoreBlocked() || isCloseReadsSuppressed()) return
+      if (
+        isDraggingRef.current ||
+        isTreeDraggingRef.current?.() ||
+        isRestoreBlocked() ||
+        isCloseReadsSuppressed()
+      ) {
+        return
+      }
       pendingIdRef.current = pageId
       timerRef.current = setTimeout(() => {
         timerRef.current = null
@@ -84,13 +84,17 @@ export function usePageTreePrefetch(activePageId: string | null): {
         pendingIdRef.current = null
         if (!targetId || targetId === activePageIdRef.current) return
         if (inFlightRef.current) return
-        if (isDraggingRef.current || isRestoreBlocked() || isCloseReadsSuppressed()) return
+        if (
+          isDraggingRef.current ||
+          isTreeDraggingRef.current?.() ||
+          isRestoreBlocked() ||
+          isCloseReadsSuppressed()
+        ) {
+          return
+        }
         inFlightRef.current = true
         void queryClient
           .prefetchQuery(pageDocumentQueryOptions(targetId, queryClient))
-          .catch(() => {
-            // Best-effort prefetch; errors are handled on explicit navigation.
-          })
           .finally(() => {
             inFlightRef.current = false
           })
@@ -99,5 +103,5 @@ export function usePageTreePrefetch(activePageId: string | null): {
     [queryClient]
   )
 
-  return { schedulePrefetch, cancelPrefetch }
+  return { schedulePrefetch, cancelPrefetch, setDragging }
 }

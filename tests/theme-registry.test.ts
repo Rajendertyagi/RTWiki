@@ -317,7 +317,7 @@ describe('inline style objects', () => {
         'dnd-kit sortable transform/transition/zIndex plus runtime block width/height custom properties (definition at :110-116)',
       'src/web/features/tabs/tab-strip.tsx:164':
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
-      'src/web/features/sidebar/page-tree-row.tsx:178':
+      'src/web/features/sidebar/page-tree-row.tsx:197':
         'react-arborist virtualized row positioning (attrs.style) merged with Phase 2 guardrail #1 minWidth: 0 / width: 100% / overflow: hidden',
       'src/web/features/sidebar/tree-context-menu.tsx:502':
         'context-menu anchor positioned at runtime pointer coordinates (definition at :181-187)',

@@ -28,6 +28,13 @@ export interface DropMove {
   readonly newPosition: number | null
 }
 
+/** One sequential move entry for batch-move APIs using final-index-after-removal semantics. */
+export interface PlannedBatchMove {
+  readonly id: string
+  readonly newParentId: string | null
+  readonly newPosition: number
+}
+
 /** Canonical display-sort key order shared by menus, tests, and preferences. */
 export const TREE_SORT_KEYS: readonly TreeSort[] = [
   'manual',
@@ -267,4 +274,86 @@ export function resolveOutdentMove(
     newParentId: grandParentId,
     newPosition: anchorIndex + 1 + offsetAfterAnchor
   }
+}
+
+/**
+ * Plans sequential positional moves for a single-row or multi-row drag drop.
+ *
+ * Computes the intended final sibling order once from `siblingIds`, `orderedDragIds`
+ * (in display order), and Arborist's raw insertion `rawIndex`, then emits sequential
+ * `newPosition` values matching the server's final-index-after-removal semantics
+ * (the same semantics as `arrangeOptimisticMove`).
+ */
+export function planBatchDropMoves(
+  siblingIds: readonly string[],
+  orderedDragIds: readonly string[],
+  parentId: string | null,
+  rawIndex: number
+): PlannedBatchMove[] {
+  if (orderedDragIds.length === 0) return []
+  const dragSet = new Set(orderedDragIds)
+  const clampedRaw = Math.max(0, Math.min(rawIndex, siblingIds.length))
+  let draggedBefore = 0
+  for (let i = 0; i < clampedRaw; i++) {
+    const siblingId = siblingIds[i]
+    if (siblingId !== undefined && dragSet.has(siblingId)) draggedBefore++
+  }
+  const insertIndex = Math.max(0, clampedRaw - draggedBefore)
+  const remaining = siblingIds.filter((id) => !dragSet.has(id))
+  const afterAnchor = remaining[insertIndex]
+
+  const working = [...siblingIds]
+  const moves: PlannedBatchMove[] = []
+  for (const id of orderedDragIds) {
+    const existingIdx = working.indexOf(id)
+    if (existingIdx >= 0) working.splice(existingIdx, 1)
+    const pos = afterAnchor !== undefined ? working.indexOf(afterAnchor) : working.length
+    const clampedPos = pos >= 0 ? pos : working.length
+    moves.push({ id, newParentId: parentId, newPosition: clampedPos })
+    working.splice(clampedPos, 0, id)
+  }
+  return moves
+}
+
+/** Collects ancestor ids of `pageId` (excluding `pageId` itself), cycle-safe. */
+export function ancestorChain(pages: readonly PageSummary[], pageId: string): Set<string> {
+  const parents = parentMap(pages)
+  const chain = new Set<string>()
+  let cursor = parents.get(pageId) ?? null
+  const visited = new Set<string>([pageId])
+  while (cursor !== null && !visited.has(cursor)) {
+    visited.add(cursor)
+    chain.add(cursor)
+    cursor = parents.get(cursor) ?? null
+  }
+  return chain
+}
+
+/**
+ * Computes the set of living page ids eligible to remain selected.
+ * In `hide` filter mode, only pages matching the filter (plus their ancestors
+ * kept visible in Arborist's filtered tree) remain selectable.
+ */
+export function computeAllowedSelectionIds(
+  pages: readonly PageSummary[],
+  trimmedFilter: string,
+  filterMode: 'hide' | 'dim'
+): Set<string> {
+  if (filterMode !== 'hide' || trimmedFilter.length === 0) {
+    return new Set(pages.map((p) => p.id))
+  }
+  const q = trimmedFilter.toLowerCase()
+  const parents = parentMap(pages)
+  const allowed = new Set<string>()
+  for (const page of pages) {
+    if (!(page.title || UI_TEXT.untitledPage).toLowerCase().includes(q)) continue
+    let cursor: string | null = page.id
+    const visited = new Set<string>()
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor)
+      allowed.add(cursor)
+      cursor = parents.get(cursor) ?? null
+    }
+  }
+  return allowed
 }
