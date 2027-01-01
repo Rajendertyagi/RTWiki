@@ -31,7 +31,8 @@ import {
   IconTextCaption,
   IconX
 } from '@tabler/icons-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ThemePreviewSwatch } from '../../components/theme-preview-swatch.js'
 import { AI_TOOLS_GROUP_LABELS, LAYOUT, UI_TEXT } from '../../config/index.js'
 import {
@@ -51,18 +52,14 @@ import {
   isNativeMode,
   setAutostartEnabled
 } from '../../services/native-bridge.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import { settingsQueries, settingsQueryKeys } from '../../services/query-options.js'
 import { scheduleNotifier } from '../../services/schedule-notifier.js'
 import {
   AI_TOOL_GROUPS,
   type AiToolsSettings,
   type AppearanceSettings,
-  type DesktopSettings,
-  getAiToolsSettings,
-  getAppearanceSettings,
-  getDesktopSettings,
-  getServerSettings,
   restartServerOnPort,
-  type ServerPortSettings,
   updateAiToolsSettings,
   updateAppearance,
   updateCloseBehavior,
@@ -197,31 +194,57 @@ export function SettingsWorkspace({
   const [nativeMode] = useState<boolean>(() => isNativeMode())
   const [autostart, setAutostart] = useState<AutostartState>({ available: false, enabled: false })
   const [autostartError, setAutostartError] = useState<string | null>(null)
-  const [serverSettings, setServerSettings] = useState<ServerPortSettings | null>(null)
-  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings | null>(null)
-  const [appearance, setAppearance] = useState<AppearanceSettings | null>(null)
-  const [appearanceError, setAppearanceError] = useState<string | null>(null)
-  const [aiToolsSettings, setAiToolsSettings] = useState<AiToolsSettings | null>(null)
-  const [aiToolsError, setAiToolsError] = useState<string | null>(null)
+  const queryClient = useAppQueryClient()
   const [portField, setPortField] = useState<string>('')
   const [portMessage, setPortMessage] = useState<string | null>(null)
   const [restarting, setRestarting] = useState<boolean>(false)
-  // One error per read. Both were previously swallowed by `.catch(() => {})`,
-  // so a failed load left the panel rendering its fallback values — an empty
-  // port field included — indistinguishable from real ones.
-  const [serverLoadError, setServerLoadError] = useState<string | null>(null)
-  const [desktopLoadError, setDesktopLoadError] = useState<string | null>(null)
   const [closeMessage, setCloseMessage] = useState<string | null>(null)
-  // Guards the in-flight reads against committing state after unmount, which
-  // the per-effect `cancelled` flag used to do — except the reads now outlive
-  // the effect that started them, because Retry calls this loader directly.
-  const settingsMounted = useRef(true)
-  const loadControllerRef = useRef<AbortController | null>(null)
-  const loadSeqRef = useRef(0)
+
+  const serverQuery = useQuery(settingsQueries.server(), queryClient)
+  const desktopQuery = useQuery(settingsQueries.desktop(), queryClient)
+  const appearanceQuery = useQuery(settingsQueries.appearance(), queryClient)
+  const aiToolsQuery = useQuery(settingsQueries.aiTools(), queryClient)
+
+  const serverSettings = serverQuery.data ?? null
+  const desktopSettings = desktopQuery.data ?? null
+  const appearance = appearanceQuery.data ?? null
+  const aiToolsSettings = aiToolsQuery.data ?? null
+
+  useEffect(() => {
+    if (serverSettings !== null) {
+      setPortField(String(serverSettings.configuredPort))
+    }
+  }, [serverSettings])
+
+  useEffect(() => {
+    if (serverQuery.isError && serverQuery.errorUpdatedAt > 0) {
+      debugLog('error', 'error_api_failure', { code: 'get_server_settings' })
+    }
+  }, [serverQuery.isError, serverQuery.errorUpdatedAt])
+
+  useEffect(() => {
+    if (desktopQuery.isError && desktopQuery.errorUpdatedAt > 0) {
+      debugLog('error', 'error_api_failure', { code: 'get_desktop_settings' })
+    }
+  }, [desktopQuery.isError, desktopQuery.errorUpdatedAt])
+
+  useEffect(() => {
+    if (appearanceQuery.isError && appearanceQuery.errorUpdatedAt > 0) {
+      debugLog('error', 'error_api_failure', { code: 'get_appearance_settings' })
+    }
+  }, [appearanceQuery.isError, appearanceQuery.errorUpdatedAt])
+
+  useEffect(() => {
+    if (aiToolsQuery.isError && aiToolsQuery.errorUpdatedAt > 0) {
+      debugLog('error', 'error_api_failure', { code: 'get_ai_tools_settings' })
+    }
+  }, [aiToolsQuery.isError, aiToolsQuery.errorUpdatedAt])
+
   useEffect(() => {
     if (!nativeMode) return
+    let cancelled = false
     void getAutostartState().then((state) => {
-      if (!settingsMounted.current) return
+      if (cancelled) return
       setAutostart(state)
       if (!state.available && state.reason === 'failed' && state.message) {
         setAutostartError(state.message)
@@ -229,112 +252,155 @@ export function SettingsWorkspace({
         setAutostartError(null)
       }
     })
+    return () => {
+      cancelled = true
+    }
   }, [nativeMode])
 
-  /**
-   * Loads both server-side settings blocks, handling each result on its own.
-   *
-   * `allSettled` rather than `all` because the two reads are independent —
-   * separate endpoints over separate files (`data/server.json` and
-   * `data/desktop.json`) — and one rejecting must not discard the other's
-   * value. That is the whole point of tracking the errors separately: a
-   * desktop-read failure still shows the port, and a server-read failure still
-   * shows the close behaviour.
-   *
-   * An error is cleared only by a *successful* read, never at the start of an
-   * attempt, so a retry that fails again cannot make the notice flicker away
-   * while the values on screen are still the wrong ones. The port is never
-   * defaulted either: a blank port field must mean "not loaded", never
-   * "port 0", so a user cannot save a placeholder over a port they were never
-   * shown.
-   */
-  const loadSettings = useCallback(async (): Promise<void> => {
-    loadControllerRef.current?.abort()
-    const controller = new AbortController()
-    loadControllerRef.current = controller
-    const seq = ++loadSeqRef.current
-    const [serverResult, desktopResult, appearanceResult, aiToolsResult] = await Promise.allSettled(
-      [
-        getServerSettings(controller.signal),
-        getDesktopSettings(controller.signal),
-        getAppearanceSettings(controller.signal),
-        getAiToolsSettings(controller.signal)
-      ]
-    )
-    if (!settingsMounted.current || seq !== loadSeqRef.current || controller.signal.aborted) return
-    if (serverResult.status === 'fulfilled') {
-      setServerSettings(serverResult.value)
-      setPortField(String(serverResult.value.configuredPort))
-      setServerLoadError(null)
-    } else {
-      debugLog('error', 'error_api_failure', { code: 'get_server_settings' })
-      setServerLoadError(serverResult.reason instanceof Error ? serverResult.reason.message : null)
-    }
+  const portMutation = useMutation(
+    {
+      mutationFn: (port: number) => updateServerPort(port),
+      onSuccess: (saved) => {
+        queryClient.setQueryData(settingsQueryKeys.server(), saved)
+        setPortMessage(
+          saved.restartRequired ? UI_TEXT.desktopPortRestartNeeded : UI_TEXT.desktopPortSaved
+        )
+      },
+      onError: (err: unknown) => {
+        setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopPortInvalid)
+      }
+    },
+    queryClient
+  )
 
-    if (desktopResult.status === 'fulfilled') {
-      setDesktopSettings(desktopResult.value)
-      setDesktopLoadError(null)
-    } else {
-      debugLog('error', 'error_api_failure', { code: 'get_desktop_settings' })
-      setDesktopLoadError(
-        desktopResult.reason instanceof Error ? desktopResult.reason.message : null
-      )
-    }
+  const closeBehaviorMutation = useMutation(
+    {
+      mutationFn: (value: 'ask' | 'minimize' | 'quit') => updateCloseBehavior(value),
+      onSuccess: (saved) => {
+        queryClient.setQueryData(settingsQueryKeys.desktop(), saved)
+        setCloseMessage(null)
+      },
+      onError: (err: unknown) => {
+        debugLog('error', 'error_api_failure', { code: 'update_close_behavior' })
+        setCloseMessage(err instanceof Error ? err.message : UI_TEXT.desktopCloseSaveFailed)
+      }
+    },
+    queryClient
+  )
 
-    if (appearanceResult.status === 'fulfilled') {
-      setAppearance(appearanceResult.value)
-      setAppearanceError(null)
-    } else {
-      debugLog('error', 'error_api_failure', { code: 'get_appearance_settings' })
-      setAppearanceError(
-        appearanceResult.reason instanceof Error ? appearanceResult.reason.message : null
-      )
-    }
+  const rememberCloseMutation = useMutation(
+    {
+      mutationFn: (checked: boolean) => updateRememberCloseChoice(checked),
+      onSuccess: (saved) => {
+        queryClient.setQueryData(settingsQueryKeys.desktop(), saved)
+        setCloseMessage(null)
+      },
+      onError: (err: unknown) => {
+        debugLog('error', 'error_api_failure', { code: 'update_remember_close_choice' })
+        setCloseMessage(err instanceof Error ? err.message : UI_TEXT.desktopRememberCloseSaveFailed)
+      }
+    },
+    queryClient
+  )
 
-    if (aiToolsResult.status === 'fulfilled') {
-      setAiToolsSettings(aiToolsResult.value)
-      setAiToolsError(null)
-    } else {
-      debugLog('error', 'error_api_failure', { code: 'get_ai_tools_settings' })
-      setAiToolsError(aiToolsResult.reason instanceof Error ? aiToolsResult.reason.message : null)
-    }
-  }, [])
+  const aiToolsMutation = useMutation(
+    {
+      mutationFn: (next: AiToolsSettings) => updateAiToolsSettings(next),
+      onSuccess: (saved) => {
+        queryClient.setQueryData(settingsQueryKeys.aiTools(), saved)
+      },
+      onError: () => {
+        debugLog('error', 'error_api_failure', { code: 'update_ai_tools_settings' })
+      }
+    },
+    queryClient
+  )
 
-  useEffect(() => {
-    settingsMounted.current = true
-    void loadSettings()
-    return () => {
-      settingsMounted.current = false
-      loadControllerRef.current?.abort()
-    }
-  }, [loadSettings])
+  const appearanceMutation = useMutation(
+    {
+      mutationFn: (themeId: string) => updateAppearance({ themeId }),
+      onSuccess: (_res, themeId) => {
+        queryClient.setQueryData<AppearanceSettings>(settingsQueryKeys.appearance(), (current) =>
+          current ? { ...current, themeId } : current
+        )
+        requestThemeChange(themeId)
+      }
+    },
+    queryClient
+  )
+
+  const appearanceError = appearanceMutation.isError
+    ? appearanceMutation.error instanceof Error
+      ? appearanceMutation.error.message
+      : UI_TEXT.appearanceSaveError
+    : appearanceQuery.isError
+      ? appearanceQuery.error instanceof Error
+        ? appearanceQuery.error.message
+        : null
+      : null
+
+  const aiToolsError = aiToolsMutation.isError
+    ? aiToolsMutation.error instanceof Error
+      ? aiToolsMutation.error.message
+      : UI_TEXT.aiToolsSaveError
+    : aiToolsQuery.isError
+      ? aiToolsQuery.error instanceof Error
+        ? aiToolsQuery.error.message
+        : null
+      : null
 
   /**
    * A failed read is not a dismissed notice, so the way out is to try again
    * rather than to close it — the same affordance the connection error uses.
    */
   const retrySettingsLoad = (): void => {
-    void loadSettings()
+    void queryClient
+      .cancelQueries({ queryKey: settingsQueryKeys.all, fetchStatus: 'fetching' }, { silent: true })
+      .then(() =>
+        Promise.all([
+          serverQuery.refetch({ cancelRefetch: true }),
+          desktopQuery.refetch({ cancelRefetch: true }),
+          appearanceQuery.refetch({ cancelRefetch: true }),
+          aiToolsQuery.refetch({ cancelRefetch: true })
+        ])
+      )
   }
 
   const loadFailures: SettingsLoadFailure[] = useMemo(() => {
     const failures: SettingsLoadFailure[] = []
-    if (serverLoadError !== null) {
+    if (
+      serverQuery.isError ||
+      (serverQuery.isFetching && serverQuery.errorUpdatedAt > serverQuery.dataUpdatedAt)
+    ) {
       failures.push({
         source: 'server',
         message: UI_TEXT.settingsLoadFailedServer,
-        detail: serverLoadError
+        detail: serverQuery.error instanceof Error ? serverQuery.error.message : null
       })
     }
-    if (desktopLoadError !== null) {
+    if (
+      desktopQuery.isError ||
+      (desktopQuery.isFetching && desktopQuery.errorUpdatedAt > desktopQuery.dataUpdatedAt)
+    ) {
       failures.push({
         source: 'desktop',
         message: UI_TEXT.settingsLoadFailedDesktop,
-        detail: desktopLoadError
+        detail: desktopQuery.error instanceof Error ? desktopQuery.error.message : null
       })
     }
     return failures
-  }, [serverLoadError, desktopLoadError])
+  }, [
+    serverQuery.isError,
+    serverQuery.isFetching,
+    serverQuery.errorUpdatedAt,
+    serverQuery.dataUpdatedAt,
+    serverQuery.error,
+    desktopQuery.isError,
+    desktopQuery.isFetching,
+    desktopQuery.errorUpdatedAt,
+    desktopQuery.dataUpdatedAt,
+    desktopQuery.error
+  ])
 
   const handleDebugToggle = (checked: boolean): void => {
     setDebugLoggingEnabled(checked)
@@ -360,7 +426,6 @@ export function SettingsWorkspace({
 
   const handleAutostartToggle = (checked: boolean): void => {
     void setAutostartEnabled(checked).then((result) => {
-      if (!settingsMounted.current) return
       if (!result.ok) {
         setAutostartError(result.message)
         return
@@ -376,16 +441,7 @@ export function SettingsWorkspace({
       setPortMessage(UI_TEXT.desktopPortInvalid)
       return
     }
-    void updateServerPort(parsed)
-      .then((s) => {
-        setServerSettings(s)
-        setPortMessage(
-          s.restartRequired ? UI_TEXT.desktopPortRestartNeeded : UI_TEXT.desktopPortSaved
-        )
-      })
-      .catch((err: unknown) => {
-        setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopPortInvalid)
-      })
+    portMutation.mutate(parsed)
   }
 
   const handleRestart = (): void => {
@@ -394,7 +450,6 @@ export function SettingsWorkspace({
     setRestarting(true)
     setPortMessage(null)
     void restartServerOnPort(targetPort).catch((err: unknown) => {
-      if (!settingsMounted.current) return
       setRestarting(false)
       setPortMessage(err instanceof Error ? err.message : UI_TEXT.desktopRestartFailed)
     })
@@ -403,59 +458,25 @@ export function SettingsWorkspace({
   const handleCloseBehavior = (value: string): void => {
     if (value !== 'ask' && value !== 'minimize' && value !== 'quit') return
     setCloseMessage(null)
-    void updateCloseBehavior(value)
-      .then((s) => {
-        setDesktopSettings(s)
-        setCloseMessage(null)
-      })
-      .catch((err: unknown) => {
-        debugLog('error', 'error_api_failure', { code: 'update_close_behavior' })
-        // Reported rather than swallowed: a close behaviour that failed to save
-        // is a real, unacknowledged loss, not a best-effort probe. The radio
-        // group is controlled by `desktopSettings`, so it snaps back to the
-        // stored choice on the next render either way — which is exactly why
-        // swallowing this was so quiet. The user was left clicking a control
-        // that appeared to work and never took effect, with nothing to say so.
-        setCloseMessage(err instanceof Error ? err.message : UI_TEXT.desktopCloseSaveFailed)
-      })
+    closeBehaviorMutation.mutate(value)
   }
 
   const handleRememberCloseChoice = (checked: boolean): void => {
     setCloseMessage(null)
-    void updateRememberCloseChoice(checked)
-      .then((s) => {
-        setDesktopSettings(s)
-        setCloseMessage(null)
-      })
-      .catch((err: unknown) => {
-        debugLog('error', 'error_api_failure', { code: 'update_remember_close_choice' })
-        setCloseMessage(err instanceof Error ? err.message : UI_TEXT.desktopRememberCloseSaveFailed)
-      })
+    rememberCloseMutation.mutate(checked)
   }
 
   const persistAiToolsSettings = (next: AiToolsSettings): void => {
-    setAiToolsSettings(next)
-    setAiToolsError(null)
-    void updateAiToolsSettings(next)
-      .then((saved) => {
-        setAiToolsSettings(saved)
-        setAiToolsError(null)
-      })
-      .catch((err: unknown) => {
-        debugLog('error', 'error_api_failure', { code: 'update_ai_tools_settings' })
-        setAiToolsError(err instanceof Error ? err.message : UI_TEXT.aiToolsSaveError)
-      })
+    queryClient.setQueryData(settingsQueryKeys.aiTools(), next)
+    aiToolsMutation.mutate(next)
   }
 
   const selectTheme = async (value: string): Promise<void> => {
     if (!value || value === appearance?.themeId) return
     try {
-      await updateAppearance({ themeId: value })
-      setAppearance((current) => (current ? { ...current, themeId: value } : current))
-      requestThemeChange(value)
-      setAppearanceError(null)
-    } catch (error) {
-      setAppearanceError(error instanceof Error ? error.message : UI_TEXT.appearanceSaveError)
+      await appearanceMutation.mutateAsync(value)
+    } catch {
+      // Error surfaced via appearanceMutation.error
     }
   }
 

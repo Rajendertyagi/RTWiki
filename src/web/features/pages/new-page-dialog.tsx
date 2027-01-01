@@ -13,10 +13,12 @@ import { FILE_NOTE_UPLOAD_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/attachments/do
 import type { PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import type { BlankOfficeKind } from '@rtwiki/shared/office/blank-office-file.js'
 import { IconAlertCircle } from '@tabler/icons-react'
+import { useQuery } from '@tanstack/react-query'
 import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { useMediaQueryBelow } from '../../hooks/use-media-query.js'
-import { listPages } from '../../services/pages-api.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import { pageQueries } from '../../services/query-options.js'
 import { RICH_TEMPLATES, type RichTemplateKey } from '../rich-editor/rich-templates.js'
 import { PAGE_TYPE_REGISTRY } from './page-type-registry.js'
 
@@ -69,15 +71,27 @@ export function NewPageDialog({
   onUploadFile,
   initialType = 'rich'
 }: NewPageDialogProps): JSX.Element {
+  const queryClient = useAppQueryClient()
   const [title, setTitle] = useState('')
   const [pageType, setPageType] = useState<PageType>(initialType)
   const [template, setTemplate] = useState<RichTemplateKey>('blank')
-  const [userTemplates, setUserTemplates] = useState<PageSummary[]>([])
   const [userTemplateId, setUserTemplateId] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const isNarrow = useMediaQueryBelow(FULL_SCREEN_BREAKPOINT_PX)
+
+  // User-defined templates for the picker, fetched via TanStack Query when the
+  // dialog opens. A failed fetch leaves the built-in presets working and never
+  // blocks creation.
+  const templatesQuery = useQuery(
+    {
+      ...pageQueries.list({ template: true, limit: 100 }),
+      enabled: opened
+    },
+    queryClient
+  )
+  const userTemplates: PageSummary[] = templatesQuery.data?.pages ?? []
 
   useEffect(() => {
     if (opened) {
@@ -87,20 +101,6 @@ export function NewPageDialog({
       setUserTemplateId(null)
       setError(null)
       setSubmitting(false)
-      // User-defined templates for the picker, fetched dialog-locally on open
-      // through the same list endpoint (template=true filter). A failed fetch
-      // leaves the built-in presets working; it never blocks creation.
-      let cancelled = false
-      listPages(undefined, { template: true, limit: 100 })
-        .then((result) => {
-          if (!cancelled) setUserTemplates(result.pages)
-        })
-        .catch(() => {
-          if (!cancelled) setUserTemplates([])
-        })
-      return () => {
-        cancelled = true
-      }
     }
   }, [opened, initialType])
 

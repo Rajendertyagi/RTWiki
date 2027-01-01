@@ -93,14 +93,12 @@ export type BackupInspection =
   | { kind: 'unavailable' }
   | { kind: 'path-outside-backups'; filename: string }
 
-export async function fetchBackups(): Promise<BackupOverview | null> {
-  try {
-    const data = await requestJson<unknown>('/api/backup')
-    const parsed = BackupOverviewSchema.safeParse(data)
-    return parsed.success ? (parsed.data as BackupOverview) : null
-  } catch {
-    return null
-  }
+export async function fetchBackups(signal?: AbortSignal): Promise<BackupOverview> {
+  return requestJson<BackupOverview>('/api/backup', {
+    signal,
+    schema: BackupOverviewSchema,
+    fallbackError: 'Could not load backup settings'
+  })
 }
 
 export async function saveBackupSettings(

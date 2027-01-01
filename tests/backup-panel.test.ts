@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { BackupPanel } from '../src/web/features/settings/backup-panel.js'
 import {
   __resetRestoreOperationForTests,
   __setRestoreStartupReadyForTests
 } from '../src/web/hooks/use-restore-operation.js'
+import { appQueryClient } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 let dom: ReturnType<typeof sharedDom>
@@ -112,6 +113,9 @@ beforeAll(() => {
   __setRestoreStartupReadyForTests()
 })
 
+beforeEach(() => {
+  appQueryClient.clear()
+})
 afterAll(() => {
   globalThis.fetch = realFetch
   globalThis.Event = realEvent

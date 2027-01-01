@@ -11,10 +11,12 @@
  */
 
 import { Button, Checkbox, Group, Loader, Modal, Stack, Text } from '@mantine/core'
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import type { CloseRequestController } from '../hooks/use-close-request.js'
-import { getDesktopSettings } from '../services/server-settings-api.js'
+import { useAppQueryClient } from '../services/query-client.js'
+import { settingsQueries } from '../services/query-options.js'
 
 export interface CloseDialogProps {
   readonly controller: CloseRequestController
@@ -51,21 +53,31 @@ export function CloseDialog({ controller }: CloseDialogProps): React.ReactElemen
     pending.sources.length === 1 &&
     pending.sources[0] === 'window-close'
 
+  const queryClient = useAppQueryClient()
   const activeRequestId = pending?.requestId ?? null
+  const desktopQuery = useQuery(
+    {
+      ...settingsQueries.desktop(),
+      enabled: opened && isAsk && activeRequestId !== null
+    },
+    queryClient
+  )
+
   useEffect(() => {
     if (!opened || !isAsk || activeRequestId === null) return
-    let disposed = false
-    void getDesktopSettings()
-      .then((settings) => {
-        if (!disposed) setRemember(settings.rememberCloseChoice)
-      })
-      .catch(() => {
-        if (!disposed) setRemember(false)
-      })
-    return () => {
-      disposed = true
+    if (desktopQuery.isSuccess) {
+      setRemember(desktopQuery.data.rememberCloseChoice)
+    } else if (desktopQuery.isError) {
+      setRemember(false)
     }
-  }, [opened, isAsk, activeRequestId])
+  }, [
+    opened,
+    isAsk,
+    activeRequestId,
+    desktopQuery.isSuccess,
+    desktopQuery.isError,
+    desktopQuery.data
+  ])
 
   if (!opened) return null
 

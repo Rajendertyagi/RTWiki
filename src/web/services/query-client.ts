@@ -1,44 +1,37 @@
 import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
-import { QueryClient, queryOptions } from '@tanstack/react-query'
+import { QueryClient, QueryClientContext, queryOptions } from '@tanstack/react-query'
+import { useContext } from 'react'
 import {
   assertRestoreFenceOpen,
   getLifecycleGeneration,
   onLifecycleReset
 } from './lifecycle-fence.js'
 import * as api from './pages-api.js'
+import { pageQueryKeys } from './query-options.js'
+
+export { pageQueryKeys }
 
 /**
- * Shared TanStack Query key factory for page summaries and full documents.
- * Every surface (main editor, QuickEditDialog, Markdown/Rich includes,
- * snippets, export) shares this one key namespace and one `QueryClient`.
- */
-export const pageQueryKeys = {
-  all: ['pages'] as const,
-  tree: () => [...pageQueryKeys.all, 'tree'] as const,
-  lists: () => [...pageQueryKeys.all, 'list'] as const,
-  list: (params?: {
-    q?: string
-    limit?: number
-    offset?: number
-    template?: boolean
-    snippet?: boolean
-  }) => [...pageQueryKeys.lists(), params ?? {}] as const,
-  documents: () => [...pageQueryKeys.all, 'document'] as const,
-  document: (id: string) => [...pageQueryKeys.documents(), id] as const
-}
-
-/**
- * Creates a configured `QueryClient` matching RTWiki's HTTP transport contract
- * (`http.ts` already owns bounded idempotent GET retries, so TanStack Query
- * retries are disabled to avoid multiplicative retry amplification).
+ * Creates a configured `QueryClient` matching RTWiki's offline-first loopback
+ * HTTP transport contract:
+ * - `networkMode: 'always'` on queries and mutations so localhost `127.0.0.1`
+ *   never pauses when Windows reports offline/airplane mode.
+ * - `retry: false` because `http.ts` already owns bounded idempotent GET retries.
+ * - Explicit `staleTime` and built-in `gcTime` only (no custom cache eviction).
  */
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
+        networkMode: 'always',
         retry: false,
         refetchOnWindowFocus: false,
-        staleTime: 30_000
+        staleTime: 30_000,
+        gcTime: 5 * 60_000
+      },
+      mutations: {
+        networkMode: 'always',
+        retry: false
       }
     }
   })
@@ -46,6 +39,14 @@ export function createAppQueryClient(): QueryClient {
 
 /** The single application-wide TanStack QueryClient instance. */
 export const appQueryClient = createAppQueryClient()
+
+/**
+ * Resolves the nearest `QueryClientProvider` client, falling back to the
+ * singleton `appQueryClient` for standalone hook/component unit tests.
+ */
+export function useAppQueryClient(): QueryClient {
+  return useContext(QueryClientContext) ?? appQueryClient
+}
 
 /**
  * Tracks the highest known server `version` per page ID observed from summary
@@ -263,11 +264,12 @@ export function reconcileDocumentCacheWithSummaries(
   }
 }
 
-// Cancel in-flight queries and wipe cached documents/observed versions whenever
-// database restoration begins or completes.
+// Cancel in-flight queries (silently; never abort/roll back running writes) and
+// wipe cached documents/observed versions whenever database restoration begins
+// or completes.
 onLifecycleReset(() => {
   knownSummaryVersionsByClient.get(appQueryClient)?.clear()
-  void appQueryClient.cancelQueries()
+  void appQueryClient.cancelQueries(undefined, { silent: true })
   appQueryClient.clear()
   api.resetObservedPageVersions()
 })

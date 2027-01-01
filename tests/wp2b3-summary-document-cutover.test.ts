@@ -210,9 +210,11 @@ describe('WP-2-B3: Restore lifecycle fence (pre-start block & generation fencing
     expect(fetchCalls).toBe(0)
 
     // Restore-exempt endpoints stay callable while blocked.
-    expect(isRestoreExemptUrl('/api/backups/restore/status')).toBe(true)
-    expect(isRestoreExemptUrl('/api/health')).toBe(true)
-    expect(isRestoreExemptUrl('/api/diagnostics/events')).toBe(true)
+    expect(isRestoreExemptUrl('/api/backup/restore/status')).toBe(true)
+    expect(isRestoreExemptUrl('/health')).toBe(true)
+    expect(isRestoreExemptUrl('/api/client-errors')).toBe(true)
+    expect(isRestoreExemptUrl('/api/client-debug-events')).toBe(true)
+    expect(isRestoreExemptUrl('/api/backups/restore/status')).toBe(false)
     expect(isRestoreExemptUrl('/api/pages/tree')).toBe(false)
 
     completeRestoreFence()

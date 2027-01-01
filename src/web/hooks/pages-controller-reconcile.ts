@@ -6,8 +6,10 @@ import type {
 } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { pageDocumentToSummary } from '@rtwiki/shared/schemas/pages'
-import type { MoveReconciliation } from '../services/pages-api.js'
+import type { QueryClient } from '@tanstack/react-query'
+import type { MoveReconciliation, PagesResult } from '../services/pages-api.js'
 import { getConflictRecord, recordConflict } from '../services/pages-conflict.js'
+import { pageQueryKeys } from '../services/query-options.js'
 
 export type MutationStatus = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -21,6 +23,8 @@ export interface PagesController {
   error: string | null
   searchQuery: string
   setSearchQuery: (query: string) => void
+  /** True while showing previous search results via `keepPreviousData` during a new search fetch. */
+  isSearchPlaceholder: boolean
   /** Local, client-only sidebar tree filter (never triggers server search). */
   sidebarFilter: string
   setSidebarFilter: (value: string) => void
@@ -182,22 +186,6 @@ export function mergeInsertedPageSummaries(
   return [...summaries, ...current.filter((p) => !incomingIds.has(p.id))]
 }
 
-export interface LoadOwnerState {
-  seq: number
-  mutationEpoch: number
-  controller: AbortController | null
-  debounceTimer: ReturnType<typeof setTimeout> | null
-}
-
-export function cancelLoadOwner(owner: LoadOwnerState): void {
-  if (owner.debounceTimer !== null) {
-    clearTimeout(owner.debounceTimer)
-    owner.debounceTimer = null
-  }
-  owner.controller?.abort()
-  owner.controller = null
-}
-
 export function resolveRelativeMoveTarget(
   pages: readonly PageSummary[],
   id: string,
@@ -357,4 +345,35 @@ export function reconcileSelectedDocument(
     return prev
   }
   return incoming
+}
+
+export function patchTreeCache(
+  queryClient: QueryClient,
+  updater: (prev: PageSummary[]) => PageSummary[]
+): void {
+  queryClient.setQueryData<PagesResult>(pageQueryKeys.tree(), (prev) => {
+    const nextPages = updater(prev?.pages ?? [])
+    return { pages: nextPages, total: nextPages.length }
+  })
+}
+
+export function cancelAffectedTreeAndDoc(queryClient: QueryClient, id?: string): void {
+  void queryClient.cancelQueries({ queryKey: pageQueryKeys.tree(), exact: true }, { silent: true })
+  if (id !== undefined) {
+    void queryClient.cancelQueries(
+      { queryKey: pageQueryKeys.document(id), exact: true },
+      { silent: true }
+    )
+  }
+}
+
+export function invalidateDerivedAfterPageWrite(queryClient: QueryClient, id?: string): void {
+  void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
+  void queryClient.invalidateQueries({ queryKey: pageQueryKeys.links() })
+  if (id !== undefined) {
+    void queryClient.invalidateQueries({
+      queryKey: pageQueryKeys.pageHistory(id),
+      exact: true
+    })
+  }
 }

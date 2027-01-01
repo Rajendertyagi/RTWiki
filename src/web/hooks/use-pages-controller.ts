@@ -1,3 +1,4 @@
+import { useDebouncedValue } from '@mantine/hooks'
 import type {
   BatchMovePageInput,
   PageDocument,
@@ -6,37 +7,38 @@ import type {
 } from '@rtwiki/shared/contracts/pages'
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { pageDocumentToSummary } from '@rtwiki/shared/schemas/pages'
-import { QueryClientContext, useQuery } from '@tanstack/react-query'
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { debugLog } from '../diagnostics/debug-log.js'
 import { ApiError } from '../services/http.js'
 import {
+  assertRestoreFenceOpen,
   getLifecycleGeneration,
-  onLifecycleReset,
   onRestoreFenceReleased
 } from '../services/lifecycle-fence.js'
 import type { MoveReconciliation } from '../services/pages-api.js'
 import * as api from '../services/pages-api.js'
 import {
-  appQueryClient,
   isPageDocumentCurrent,
   pageDocumentQueryOptions,
   pageQueryKeys,
   reconcileDocumentCacheWithSummaries,
   removePageDocumentCache,
-  setPageDocumentCache
+  setPageDocumentCache,
+  useAppQueryClient
 } from '../services/query-client.js'
 import {
   applyMoveToSummaryList,
   arrangeOptimisticMove,
-  cancelLoadOwner,
-  type LoadOwnerState,
+  cancelAffectedTreeAndDoc,
+  invalidateDerivedAfterPageWrite,
   type MutationStatus,
   mergeInsertedPageSummaries,
   mergeSummariesPreservingNewer,
   type PagesController,
   type PagesControllerOptions,
+  patchTreeCache,
   reconcileSelectedDocument,
   recordMainEditorMissingConflict,
   recordMainEditorVersionConflict,
@@ -50,14 +52,12 @@ export type { MutationStatus, PagesController, PagesControllerOptions }
 export { arrangeOptimisticMove }
 
 const SEARCH_DEBOUNCE_MS = 300
+const EMPTY_PAGES: PageSummary[] = []
 
 export function usePagesController(options: PagesControllerOptions = {}): PagesController {
-  const queryClient = useContext(QueryClientContext) ?? appQueryClient
-  const [pages, setPages] = useState<PageSummary[]>([])
+  const queryClient = useAppQueryClient()
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null)
   const [selectedPage, setSelectedPage] = useState<PageDocument | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [sidebarFilter, setSidebarFilter] = useState('')
   const [mutationStatus, setMutationStatus] = useState<MutationStatus>('idle')
@@ -73,21 +73,53 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   }, [])
 
   const mountedRef = useRef(true)
-  const loadOwnerRef = useRef<LoadOwnerState>({
-    seq: 0,
-    mutationEpoch: 0,
-    controller: null,
-    debounceTimer: null
-  })
   const mutationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pagesRef = useRef<PageSummary[]>([])
-  pagesRef.current = pages
   const selectedPageIdRef = useRef<string | null>(null)
   selectedPageIdRef.current = selectedPageId
   const selectedPageRef = useRef<PageDocument | null>(null)
   selectedPageRef.current = selectedPage
   const searchQueryRef = useRef(searchQuery)
   searchQueryRef.current = searchQuery
+
+  const trimmedSearch = searchQuery.trim()
+  const [debouncedSearch] = useDebouncedValue(trimmedSearch, SEARCH_DEBOUNCE_MS)
+  const effectiveSearch = trimmedSearch === '' ? '' : debouncedSearch
+  const isSearching = effectiveSearch.length > 0
+
+  const pagesQuery = useQuery(
+    {
+      queryKey: isSearching ? pageQueryKeys.list({ q: effectiveSearch }) : pageQueryKeys.tree(),
+      queryFn: async ({ signal }) => {
+        const startGen = getLifecycleGeneration()
+        const result = isSearching
+          ? await api.listPages(signal, { q: effectiveSearch })
+          : await api.listTreePages(signal)
+        if (getLifecycleGeneration() !== startGen) {
+          assertRestoreFenceOpen(startGen)
+        }
+        reconcileDocumentCacheWithSummaries(queryClient, result.pages, {
+          isUnfiltered: !isSearching
+        })
+        if (!isSearching) {
+          const previous = queryClient.getQueryData<api.PagesResult>(pageQueryKeys.tree())?.pages
+          if (previous && previous.length > 0) {
+            return {
+              ...result,
+              pages: mergeSummariesPreservingNewer(previous, result.pages)
+            }
+          }
+        }
+        return result
+      },
+      placeholderData: isSearching ? keepPreviousData : undefined
+    },
+    queryClient
+  )
+
+  const pages = pagesQuery.data?.pages ?? EMPTY_PAGES
+  const loading = pagesQuery.isPending
+  const error = pagesQuery.error instanceof Error ? pagesQuery.error.message : null
+  const isSearchPlaceholder = isSearching && pagesQuery.isPlaceholderData
 
   const selectedPageQuery = useQuery(
     {
@@ -97,21 +129,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     queryClient
   )
 
-  useEffect(
-    () =>
-      onLifecycleReset(() => {
-        const owner = loadOwnerRef.current
-        owner.seq += 1
-        cancelLoadOwner(owner)
-      }),
-    []
-  )
-
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      cancelLoadOwner(loadOwnerRef.current)
       if (mutationTimeoutRef.current !== null) {
         clearTimeout(mutationTimeoutRef.current)
         mutationTimeoutRef.current = null
@@ -119,92 +140,17 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     }
   }, [])
 
-  const beginLoad = useCallback(
-    (query: string | undefined, opts?: { debounceMs?: number }): void => {
-      const owner = loadOwnerRef.current
-      cancelLoadOwner(owner)
-      const seq = ++owner.seq
-      setLoading(true)
-      setError(null)
-
-      const startFetch = (): void => {
-        if (!mountedRef.current || seq !== owner.seq) return
-        const controller = new AbortController()
-        owner.controller = controller
-        const startGen = getLifecycleGeneration()
-        const startEpoch = owner.mutationEpoch
-        const load = query
-          ? api.listPages(controller.signal, { q: query })
-          : api.listTreePages(controller.signal)
-        load
-          .then((result) => {
-            if (
-              mountedRef.current &&
-              seq === owner.seq &&
-              !controller.signal.aborted &&
-              getLifecycleGeneration() === startGen
-            ) {
-              if (owner.mutationEpoch !== startEpoch) {
-                startFetch()
-                return
-              }
-              reconcileDocumentCacheWithSummaries(queryClient, result.pages, {
-                isUnfiltered: !query
-              })
-              setPages((prev) => mergeSummariesPreservingNewer(prev, result.pages))
-              setLoading(false)
-              setError(null)
-            }
-          })
-          .catch((err: Error) => {
-            if (
-              mountedRef.current &&
-              seq === owner.seq &&
-              !controller.signal.aborted &&
-              getLifecycleGeneration() === startGen &&
-              err.name !== 'AbortError'
-            ) {
-              setError(err.message)
-              setLoading(false)
-            }
-          })
-          .finally(() => {
-            if (owner.controller === controller) {
-              owner.controller = null
-            }
-          })
-      }
-
-      if (opts?.debounceMs && opts.debounceMs > 0) {
-        owner.debounceTimer = setTimeout(() => {
-          owner.debounceTimer = null
-          startFetch()
-        }, opts.debounceMs)
-      } else {
-        startFetch()
-      }
-    },
-    [queryClient]
-  )
-
   useEffect(
     () =>
       onRestoreFenceReleased(() => {
         if (!mountedRef.current) return
-        beginLoad(searchQueryRef.current.trim() || undefined)
         void queryClient.invalidateQueries({
-          queryKey: pageQueryKeys.documents(),
+          queryKey: pageQueryKeys.all,
           refetchType: 'active'
         })
       }),
-    [beginLoad, queryClient]
+    [queryClient]
   )
-
-  useEffect(() => {
-    const trimmed = searchQuery.trim()
-    beginLoad(trimmed || undefined, trimmed ? { debounceMs: SEARCH_DEBOUNCE_MS } : undefined)
-    return () => cancelLoadOwner(loadOwnerRef.current)
-  }, [searchQuery, beginLoad])
 
   const queryDoc =
     selectedPageId !== null &&
@@ -326,8 +272,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   const refreshPages = useCallback(() => {
-    beginLoad(searchQueryRef.current.trim() || undefined)
-  }, [beginLoad])
+    const trimmed = searchQueryRef.current.trim()
+    const key = trimmed ? pageQueryKeys.list({ q: trimmed }) : pageQueryKeys.tree()
+    void queryClient
+      .cancelQueries({ queryKey: key, exact: true }, { silent: true })
+      .then(() =>
+        queryClient.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: true })
+      )
+  }, [queryClient])
 
   const scheduleReset = useCallback(() => {
     if (mutationTimeoutRef.current) clearTimeout(mutationTimeoutRef.current)
@@ -347,17 +299,18 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   /**
-   * Applies an authoritative move reconciliation to local state: the moved
-   * page plus both affected sibling position sets.
+   * Applies an authoritative move reconciliation to cached tree/document state:
+   * the moved page plus both affected sibling position sets, then invalidates
+   * filtered list queries.
    */
   const applyMoveReconciliation = useCallback(
     (result: MoveReconciliation, expectedLifecycleGen?: number): void => {
       if (expectedLifecycleGen !== undefined && getLifecycleGeneration() !== expectedLifecycleGen) {
         return
       }
-      loadOwnerRef.current.mutationEpoch += 1
+      cancelAffectedTreeAndDoc(queryClient, result.page.id)
       const accepted = setPageDocumentCache(queryClient, result.page, expectedLifecycleGen)
-      setPages((prev) => applyMoveToSummaryList(prev, result))
+      patchTreeCache(queryClient, (prev) => applyMoveToSummaryList(prev, result))
       if (accepted) {
         setSelectedPage((prev) =>
           reconcileSelectedDocument(prev, result.page, {
@@ -366,6 +319,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           })
         )
       }
+      void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
     },
     [queryClient]
   )
@@ -373,8 +327,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   /** Reparents a page, appending it at the end of the destination children. */
   const moveTo = useCallback(
     async (id: string, newParentId: string | null): Promise<boolean> => {
-      // Oversized positions clamp server-side to the destination end, which
-      // is exactly the "append as last child" behaviour the menu promises.
       const startGen = getLifecycleGeneration()
       try {
         const result = await api.movePage(id, {
@@ -396,7 +348,9 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   /** Reorders a page among its own siblings by a relative step. */
   const moveRelative = useCallback(
     async (id: string, delta: number): Promise<boolean> => {
-      const move = resolveRelativeMoveTarget(pagesRef.current, id, delta)
+      const currentPages =
+        queryClient.getQueryData<api.PagesResult>(pageQueryKeys.tree())?.pages ?? EMPTY_PAGES
+      const move = resolveRelativeMoveTarget(currentPages, id, delta)
       if (!move) return false
       const startGen = getLifecycleGeneration()
       try {
@@ -413,17 +367,24 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return false
       }
     },
-    [applyMoveReconciliation, reportMutationError]
+    [applyMoveReconciliation, queryClient, reportMutationError]
   )
 
+  /** Drag-and-drop positional move with optimistic `tree` patch and snapshot rollback on error. */
   const moveToPosition = useCallback(
     async (id: string, newParentId: string | null, newPosition: number): Promise<boolean> => {
       const startGen = getLifecycleGeneration()
-      let rollback: PageSummary[] | null = null
-      setPages((prev) => {
-        rollback = prev
-        return arrangeOptimisticMove(prev, id, newParentId, newPosition)
-      })
+      await queryClient.cancelQueries(
+        { queryKey: pageQueryKeys.tree(), exact: true },
+        { silent: true }
+      )
+      const previousTree = queryClient.getQueryData<api.PagesResult>(pageQueryKeys.tree())
+      if (previousTree) {
+        queryClient.setQueryData<api.PagesResult>(pageQueryKeys.tree(), {
+          ...previousTree,
+          pages: arrangeOptimisticMove(previousTree.pages, id, newParentId, newPosition)
+        })
+      }
       try {
         const result = await api.movePage(id, { newParentId, newPosition })
         if (getLifecycleGeneration() !== startGen) return false
@@ -431,12 +392,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
-        if (rollback) setPages(rollback)
+        if (previousTree) {
+          queryClient.setQueryData<api.PagesResult>(pageQueryKeys.tree(), previousTree)
+        }
         reportMutationError(err, UI_TEXT.errorMovingPage)
         return false
       }
     },
-    [applyMoveReconciliation, reportMutationError]
+    [applyMoveReconciliation, queryClient, reportMutationError]
   )
 
   const movePagesBatch = useCallback(
@@ -449,16 +412,17 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         if (getLifecycleGeneration() !== startGen) return false
         setMutationStatus('saved')
         scheduleReset()
-        refreshPages()
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
         reportMutationError(err, UI_TEXT.errorMovingPages)
-        refreshPages()
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() })
         return false
       }
     },
-    [refreshPages, reportMutationError, scheduleReset]
+    [queryClient, reportMutationError, scheduleReset]
   )
 
   /** Creates an untitled child under an existing parent and opens it. */
@@ -466,8 +430,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     async (parentId: string, pageType: PageType = 'rich'): Promise<void> => {
       const startGen = getLifecycleGeneration()
       try {
-        // Flush BEFORE creating: on refusal nothing is created and the
-        // user stays put, instead of an orphan child left unselected.
         if (!(await flushGate())) return
         if (getLifecycleGeneration() !== startGen) return
         const page = await api.createPage({
@@ -477,13 +439,10 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           parentId
         })
         if (getLifecycleGeneration() !== startGen) return
-        loadOwnerRef.current.mutationEpoch += 1
+        cancelAffectedTreeAndDoc(queryClient, page.id)
         setPageDocumentCache(queryClient, page, startGen)
-        setPages((prev) => [...prev, pageDocumentToSummary(page)])
-        // Flush again before navigating: edits typed while the create
-        // `await` was pending are pending again. On this refusal the
-        // child exists in the tree unselected and the user stays put,
-        // exactly as `handleSelectPage` behaves on a failed flush.
+        patchTreeCache(queryClient, (prev) => [...prev, pageDocumentToSummary(page)])
+        invalidateDerivedAfterPageWrite(queryClient, page.id)
         if (!(await flushGate())) return
         if (getLifecycleGeneration() !== startGen) return
         setSelectedPageId(page.id)
@@ -498,7 +457,9 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
 
   const createSiblingAfter = useCallback(
     async (pageId: string, pageType: PageType): Promise<void> => {
-      const reference = pagesRef.current.find((p) => p.id === pageId)
+      const currentPages =
+        queryClient.getQueryData<api.PagesResult>(pageQueryKeys.tree())?.pages ?? EMPTY_PAGES
+      const reference = currentPages.find((p) => p.id === pageId)
       if (!reference) return
       const parentId = reference.parentId ?? null
       const startGen = getLifecycleGeneration()
@@ -512,15 +473,16 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           parentId
         })
         if (getLifecycleGeneration() !== startGen) return
-        loadOwnerRef.current.mutationEpoch += 1
+        cancelAffectedTreeAndDoc(queryClient, page.id)
         setPageDocumentCache(queryClient, page, startGen)
-        setPages((prev) => [...prev, pageDocumentToSummary(page)])
+        patchTreeCache(queryClient, (prev) => [...prev, pageDocumentToSummary(page)])
         const reconciliation = await api.movePage(page.id, {
           newParentId: parentId,
           newPosition: reference.position + 1
         })
         if (getLifecycleGeneration() !== startGen) return
         applyMoveReconciliation(reconciliation, startGen)
+        invalidateDerivedAfterPageWrite(queryClient, reconciliation.page.id)
         if (!(await flushGate())) return
         if (getLifecycleGeneration() !== startGen) return
         setSelectedPageId(reconciliation.page.id)
@@ -553,9 +515,13 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           templateId !== undefined ? { title, pageType, templateId } : { title, pageType, content }
         )
         if (getLifecycleGeneration() !== startGen) return null
-        loadOwnerRef.current.mutationEpoch += 1
+        cancelAffectedTreeAndDoc(queryClient, page.id)
         setPageDocumentCache(queryClient, page, startGen)
-        setPages((prev) => [pageDocumentToSummary(page), ...prev.filter((p) => p.id !== page.id)])
+        patchTreeCache(queryClient, (prev) => [
+          pageDocumentToSummary(page),
+          ...prev.filter((p) => p.id !== page.id)
+        ])
+        invalidateDerivedAfterPageWrite(queryClient, page.id)
         if (!(await flushGate())) {
           setMutationStatus('idle')
           return page
@@ -574,14 +540,14 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         throw err instanceof Error ? err : new Error(message)
       }
     },
-    [scheduleReset, flushGate, queryClient]
+    [flushGate, queryClient, scheduleReset]
   )
 
   const applyServerPage = useCallback(
     (page: PageDocument, source?: 'main' | 'quick-edit', expectedLifecycleGen?: number): void => {
+      cancelAffectedTreeAndDoc(queryClient, page.id)
       if (!setPageDocumentCache(queryClient, page, expectedLifecycleGen)) return
-      loadOwnerRef.current.mutationEpoch += 1
-      setPages((prev) => updateSummaryListFromDocument(prev, page))
+      patchTreeCache(queryClient, (prev) => updateSummaryListFromDocument(prev, page))
       setSelectedPage((prev) =>
         reconcileSelectedDocument(prev, page, {
           allowHydrateFromNull: false,
@@ -590,6 +556,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
           recordVersionConflict: true
         })
       )
+      invalidateDerivedAfterPageWrite(queryClient, page.id)
     },
     [queryClient]
   )
@@ -597,12 +564,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   const insertPages = useCallback(
     (incoming: Array<PageSummary | PageDocument>): void => {
       if (incoming.length === 0) return
-      const next = mergeInsertedPageSummaries(pagesRef.current, incoming, (doc) =>
-        setPageDocumentCache(queryClient, doc)
+      cancelAffectedTreeAndDoc(queryClient)
+      patchTreeCache(queryClient, (prev) =>
+        mergeInsertedPageSummaries(prev, incoming, (doc) => setPageDocumentCache(queryClient, doc))
       )
-      loadOwnerRef.current.mutationEpoch += 1
-      pagesRef.current = next
-      setPages(next)
+      invalidateDerivedAfterPageWrite(queryClient)
     },
     [queryClient]
   )
@@ -723,8 +689,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       setMutationStatus('saving')
       setMutationError(null)
       try {
-        // Flush BEFORE duplicating, as in `createChild`: on refusal
-        // nothing is duplicated and the caller gets `null`.
         if (!(await flushGate())) {
           setMutationStatus('idle')
           return null
@@ -732,15 +696,15 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         if (getLifecycleGeneration() !== startGen) return null
         const page = await api.duplicatePage(id)
         if (getLifecycleGeneration() !== startGen) return null
-        loadOwnerRef.current.mutationEpoch += 1
+        cancelAffectedTreeAndDoc(queryClient, page.id)
         setPageDocumentCache(queryClient, page, startGen)
-        setPages((prev) => [pageDocumentToSummary(page), ...prev.filter((p) => p.id !== page.id)])
-        // Flush again before navigating, as in `createChild`: duplicating
-        // the open page from the tree used to navigate away from its
-        // unflushed edits, including any typed during the duplicate await.
+        patchTreeCache(queryClient, (prev) => [
+          pageDocumentToSummary(page),
+          ...prev.filter((p) => p.id !== page.id)
+        ])
+        invalidateDerivedAfterPageWrite(queryClient, page.id)
         if (!(await flushGate())) {
           setMutationStatus('idle')
-          refreshPages()
           return page
         }
         if (getLifecycleGeneration() !== startGen) return null
@@ -748,7 +712,6 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         setSelectedPage(page)
         setMutationStatus('saved')
         scheduleReset()
-        refreshPages()
         return page
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
@@ -756,7 +719,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return null
       }
     },
-    [refreshPages, reportMutationError, scheduleReset, flushGate, queryClient]
+    [flushGate, queryClient, reportMutationError, scheduleReset]
   )
 
   const deletePage = useCallback(
@@ -767,14 +730,18 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       try {
         await api.deletePage(id)
         if (getLifecycleGeneration() !== startGen) return false
+        cancelAffectedTreeAndDoc(queryClient, id)
         removePageDocumentCache(queryClient, id)
+        patchTreeCache(queryClient, (prev) => prev.filter((p) => p.id !== id))
         setMutationStatus('saved')
         scheduleReset()
         if (selectedPageIdRef.current === id) {
           setSelectedPageId(null)
           setSelectedPage(null)
         }
-        refreshPages()
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.links() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.trash() })
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
@@ -782,7 +749,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return false
       }
     },
-    [refreshPages, reportMutationError, scheduleReset, queryClient]
+    [queryClient, reportMutationError, scheduleReset]
   )
 
   const deletePages = useCallback(
@@ -793,25 +760,32 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       try {
         const trashedIds = await api.batchDeletePages(ids)
         if (getLifecycleGeneration() !== startGen) return null
+        cancelAffectedTreeAndDoc(queryClient)
+        const trashedSet = new Set(trashedIds)
         for (const trashedId of trashedIds) {
           removePageDocumentCache(queryClient, trashedId)
         }
+        patchTreeCache(queryClient, (prev) => prev.filter((p) => !trashedSet.has(p.id)))
         setMutationStatus('saved')
         scheduleReset()
-        if (selectedPageIdRef.current && trashedIds.includes(selectedPageIdRef.current)) {
+        if (selectedPageIdRef.current && trashedSet.has(selectedPageIdRef.current)) {
           setSelectedPageId(null)
           setSelectedPage(null)
         }
-        refreshPages()
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.links() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.trash() })
         return trashedIds
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return null
         reportMutationError(err, 'Failed to delete pages', false)
-        refreshPages()
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() })
+        void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
         return null
       }
     },
-    [refreshPages, reportMutationError, scheduleReset, queryClient]
+    [queryClient, reportMutationError, scheduleReset]
   )
 
   const {
@@ -839,6 +813,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
     error,
     searchQuery,
     setSearchQuery,
+    isSearchPlaceholder,
     sidebarFilter,
     setSidebarFilter,
     selectPage,

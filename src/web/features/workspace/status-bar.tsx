@@ -113,17 +113,15 @@ export function StatusBar({
   const wordCount = showWordCount ? text.trim().split(/\s+/).filter(Boolean).length : 0
   const charCount = text.length
 
-  // Backlinks and outgoing links come from the shared page-links store
-  // (also used by the right sidebar): one flight per page+updatedAt shared
-  // by both surfaces, cached only on success, so a failed fetch retries on
-  // the next mount/refresh instead of sticking empty. The dropdowns below
-  // read only id/title, as before.
-  const backlinks = useBacklinks(page?.id, page?.updatedAt)
+  // Backlinks and outgoing links come from the shared TanStack Query cache
+  // (also used by the right sidebar): one flight per pageId shared by both
+  // surfaces and invalidated on confirmed page writes.
+  const backlinks = useBacklinks(page?.id)
   const backlinkCount = backlinks?.length ?? 0
 
   // Outgoing links: pages this page points to (Trilium's link relationships),
   // surfaced as a clickable dropdown like the backlinks one.
-  const outgoing = useOutgoingLinks(page?.id, page?.updatedAt)
+  const outgoing = useOutgoingLinks(page?.id)
 
   const outgoingCount = outgoing?.length ?? 0
   const modifiedRelative = page ? formatRelativeTime(page.updatedAt) : ''

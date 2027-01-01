@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { UI_TEXT } from '../src/web/config/index.js'
 import {
   clearDebugLogView,
@@ -6,6 +7,7 @@ import {
   setDebugLogStorageForTests
 } from '../src/web/diagnostics/debug-log.js'
 import { defaultLayoutPreferences } from '../src/web/features/workspace/layout-preferences.js'
+import { appQueryClient, createAppQueryClient } from '../src/web/services/query-client.js'
 import type {
   DesktopSettings,
   ServerPortSettings
@@ -158,6 +160,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
+  appQueryClient.clear()
   serverRead = { ok: true, value: SERVER_OK }
   desktopRead = { ok: true, value: DESKTOP_OK }
   serverCalls = 0
@@ -200,12 +203,12 @@ async function mount(): Promise<Mounted> {
 
   const settle = async (): Promise<void> => {
     await act(async () => {
-      // A rejected read runs `.then` (skipped) then `.catch`, so more than one
-      // microtask turn is needed. The extra turns cost nothing and keep the
-      // helper independent of the current chain length.
+      // A rejected read runs `.then` (skipped) then `.catch`, and TanStack Query
+      // batches observer notifications on a macrotask turn.
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
+      await new Promise<void>((r) => setTimeout(r, 0))
     })
   }
 
@@ -220,19 +223,24 @@ async function mount(): Promise<Mounted> {
     await settle()
   }
 
+  const queryClient = createAppQueryClient()
   await act(async () => {
     root.render(
       React.createElement(
-        MantineProvider,
-        null,
-        React.createElement(SettingsWorkspace, {
-          // The real factory, not a hand-built literal: a partial object would
-          // stop type-checking the moment a field is added, and these tests say
-          // nothing about layout.
-          layoutPrefs: defaultLayoutPreferences(),
-          onLayoutReset: () => {},
-          onClose: () => {}
-        })
+        QueryClientProvider,
+        { client: queryClient },
+        React.createElement(
+          MantineProvider,
+          null,
+          React.createElement(SettingsWorkspace, {
+            // The real factory, not a hand-built literal: a partial object would
+            // stop type-checking the moment a field is added, and these tests say
+            // nothing about layout.
+            layoutPrefs: defaultLayoutPreferences(),
+            onLayoutReset: () => {},
+            onClose: () => {}
+          })
+        )
       )
     )
   })

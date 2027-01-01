@@ -14,17 +14,15 @@ import {
 } from '@mantine/core'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
 import { IconEye, IconHistory, IconRotateClockwise } from '@tabler/icons-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { PageTypeIcon } from '../../components/page-type-icon.js'
 import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
-import {
-  fetchPageRevisions,
-  knownPageType,
-  type PageRevision,
-  restorePageRevision
-} from './page-history-api.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import { pageQueries, pageQueryKeys } from '../../services/query-options.js'
+import { knownPageType, type PageRevision, restorePageRevision } from './page-history-api.js'
 import classes from './page-history-panel.module.css'
 
 interface PageHistoryPanelProps {
@@ -82,56 +80,80 @@ export function PageHistoryPanel({
   onClose,
   onRestored
 }: PageHistoryPanelProps): JSX.Element {
-  const [revisions, setRevisions] = useState<PageRevision[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useAppQueryClient()
   const [success, setSuccess] = useState(false)
   const [previewRevision, setPreviewRevision] = useState<PageRevision | null>(null)
   const [confirmRevision, setConfirmRevision] = useState<PageRevision | null>(null)
-  const [restoring, setRestoring] = useState(false)
 
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true)
-    setError(null)
-    setSuccess(false)
-    const result = await fetchPageRevisions(pageId)
-    if (result.ok) {
-      setRevisions(result.revisions)
-    } else {
-      setRevisions([])
-      setError(UI_TEXT.historyLoadFailed)
-    }
-    setLoading(false)
-  }, [pageId])
+  const revisionsQuery = useQuery(
+    {
+      ...pageQueries.revisions(pageId),
+      enabled: opened
+    },
+    queryClient
+  )
+
+  const restoreMutation = useMutation(
+    {
+      mutationFn: async (revisionId: string) => {
+        const result = await restorePageRevision(pageId, revisionId)
+        if (!result.ok) {
+          // A refused restore never reports success. The expired case gets its own
+          // plain-language sentence; every other refusal stays a visible failure.
+          if (result.status === 410 && result.code === 'recovery_data_expired') {
+            throw new Error(UI_TEXT.historyRecoveryExpired)
+          }
+          if (result.status === 404) {
+            throw new Error(UI_TEXT.historyRestoreUnavailable)
+          }
+          throw new Error(UI_TEXT.historyRestoreFailed)
+        }
+        return result
+      },
+      onSuccess: async () => {
+        setPreviewRevision(null)
+        setSuccess(true)
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() }),
+          queryClient.invalidateQueries({ queryKey: pageQueryKeys.document(pageId), exact: true }),
+          queryClient.invalidateQueries({ queryKey: pageQueryKeys.links() }),
+          queryClient.invalidateQueries({
+            queryKey: pageQueryKeys.pageHistory(pageId),
+            exact: true
+          })
+        ])
+        onRestored?.()
+      },
+      onSettled: () => {
+        setConfirmRevision(null)
+      }
+    },
+    queryClient
+  )
 
   useEffect(() => {
-    if (opened) void load()
-  }, [opened, load])
+    if (opened && pageId) {
+      setSuccess(false)
+      restoreMutation.reset()
+    }
+  }, [opened, pageId, restoreMutation.reset])
+
+  const revisions = revisionsQuery.data ?? []
+  const loading = revisionsQuery.isPending
+  const restoring = restoreMutation.isPending
+  const error =
+    restoreMutation.error instanceof Error
+      ? restoreMutation.error.message
+      : revisionsQuery.isError
+        ? UI_TEXT.historyLoadFailed
+        : null
 
   const handleRestore = async (revision: PageRevision): Promise<void> => {
-    setRestoring(true)
-    setError(null)
     setSuccess(false)
-    const result = await restorePageRevision(pageId, revision.id)
-    setRestoring(false)
-    setConfirmRevision(null)
-
-    if (result.ok) {
-      setPreviewRevision(null)
-      setSuccess(true)
-      await load()
-      onRestored?.()
-      return
-    }
-
-    // A refused restore never reports success. The expired case gets its own
-    // plain-language sentence; every other refusal stays a visible failure.
-    if (result.status === 410 && result.code === 'recovery_data_expired') {
-      setError(UI_TEXT.historyRecoveryExpired)
-    } else if (result.status === 404) {
-      setError(UI_TEXT.historyRestoreUnavailable)
-    } else {
-      setError(UI_TEXT.historyRestoreFailed)
+    try {
+      await restoreMutation.mutateAsync(revision.id)
+    } catch {
+      // Error surfaced via restoreMutation.error
     }
   }
 

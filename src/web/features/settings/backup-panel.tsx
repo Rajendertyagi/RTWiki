@@ -4,7 +4,8 @@ import {
   type BackupSlot,
   type BackupValidationReason
 } from '@rtwiki/shared/constants'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { isRecoverableOpenFailed, useRestoreOperation } from '../../hooks/use-restore-operation.js'
 import {
@@ -12,11 +13,12 @@ import {
   type BackupOverview,
   type BackupPrePresetFile,
   type BackupSlotFile,
-  fetchBackups,
   inspectBackup,
   runBackup,
   saveBackupSettings
 } from '../../services/backup-api.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import { backupQueries, backupQueryKeys } from '../../services/query-options.js'
 import { formatDate, formatRelativeTime } from '../../util/format-date.js'
 import { formatSize } from '../../util/format-size.js'
 import { fetchShutdownToken } from '../shutdown/shutdown-client.js'
@@ -66,9 +68,17 @@ function messageForReason(reason: BackupValidationReason | BackupFailure): strin
  * is mounted, rather than inlined into the settings switch.
  */
 export function BackupPanel(): JSX.Element {
-  const [overview, setOverview] = useState<BackupOverview | null>(null)
+  const queryClient = useAppQueryClient()
+  const overviewQuery = useQuery(backupQueries.overview(), queryClient)
+  const overview = overviewQuery.data ?? null
+
   const [running, setRunning] = useState<BackupSlot | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  /**
+   * Unsaved interval input drafts per slot, kept strictly in local UI state
+   * so typing never mutates the TanStack Query cache per keystroke.
+   */
+  const [intervalDrafts, setIntervalDrafts] = useState<Partial<Record<BackupSlot, string>>>({})
   type RestoreCandidate = Pick<
     BackupSlotFile | BackupPrePresetFile,
     'filename' | 'byteSize' | 'modifiedAt'
@@ -76,27 +86,34 @@ export function BackupPanel(): JSX.Element {
   const [confirming, setConfirming] = useState<RestoreCandidate | null>(null)
   const [submittingRestore, setSubmittingRestore] = useState(false)
   const restore = useRestoreOperation()
-  /**
-   * The last interval the server confirmed, per period.
-   *
-   * Kept apart from `overview` on purpose: `overview` is the live form state and
-   * changes on every keystroke, so it cannot answer "has this been saved?".
-   */
-  const persistedIntervals = useRef<Partial<Record<BackupSlot, number>>>({})
 
-  const reload = useCallback(async () => {
-    const next = await fetchBackups()
-    setOverview(next)
-    if (next !== null) {
-      for (const slot of BACKUP_SLOTS) {
-        persistedIntervals.current[slot] = next.settings.slots[slot].intervalHours
+  const saveSettingsMutation = useMutation(
+    {
+      mutationFn: async (slots: BackupOverview['settings']['slots']) => {
+        const saved = await saveBackupSettings(slots)
+        if (saved === null) {
+          throw new Error(UI_TEXT.backupFailedWrite)
+        }
+        return saved
+      },
+      onSuccess: (saved) => {
+        queryClient.setQueryData<BackupOverview>(backupQueryKeys.overview(), (prev) =>
+          prev ? { ...prev, settings: { slots: saved.slots } } : prev
+        )
       }
-    }
-  }, [])
+    },
+    queryClient
+  )
 
-  useEffect(() => {
-    void reload()
-  }, [reload])
+  const runBackupMutation = useMutation(
+    {
+      mutationFn: (slot: BackupSlot) => runBackup(slot),
+      onSettled: async () => {
+        await queryClient.invalidateQueries({ queryKey: backupQueryKeys.overview() })
+      }
+    },
+    queryClient
+  )
 
   async function handleToggle(slot: BackupSlot, enabled: boolean): Promise<void> {
     if (!overview) return
@@ -105,49 +122,60 @@ export function BackupPanel(): JSX.Element {
       [slot]: { ...overview.settings.slots[slot], enabled }
     }
     setProblem(null)
-    const saved = await saveBackupSettings(next)
-    if (saved === null) {
+    try {
+      await saveSettingsMutation.mutateAsync(next)
+    } catch {
       setProblem(UI_TEXT.backupFailedWrite)
-      return
     }
-    setOverview({ ...overview, settings: { slots: saved.slots } })
   }
 
-  async function handleInterval(slot: BackupSlot, hours: number): Promise<void> {
+  async function handleInterval(slot: BackupSlot, rawValue: string): Promise<void> {
     if (!overview) return
+    const clearDraft = (): void => {
+      setIntervalDrafts((prev) => {
+        if (!(slot in prev)) return prev
+        const nextDrafts = { ...prev }
+        delete nextDrafts[slot]
+        return nextDrafts
+      })
+    }
     // Applied on blur rather than per keystroke: an interval is a whole number
     // of hours, so there is nothing meaningful to save while it is half-typed.
-    if (!Number.isInteger(hours)) return
-    // Compared against the last value the SERVER confirmed, never against
-    // `overview`. The field's onChange writes every keystroke straight into
-    // `overview`, so by the time blur fires that already holds what was typed --
-    // and comparing it against itself meant this check always matched and the
-    // value was silently never saved. A typed setting that does not persist is
-    // the worst kind: it looks applied.
-    if (persistedIntervals.current[slot] === hours) return
+    const hours = Number(rawValue)
+    if (!Number.isInteger(hours)) {
+      clearDraft()
+      return
+    }
+    // Compared directly against the server-confirmed value in query cache
+    // (unsaved keystrokes stay in `intervalDrafts`, never in `overview`).
+    if (overview.settings.slots[slot].intervalHours === hours) {
+      clearDraft()
+      return
+    }
     const next = {
       ...overview.settings.slots,
       [slot]: { ...overview.settings.slots[slot], intervalHours: hours }
     }
     setProblem(null)
-    const saved = await saveBackupSettings(next)
-    if (saved === null) {
+    try {
+      await saveSettingsMutation.mutateAsync(next)
+      clearDraft()
+    } catch {
       setProblem(UI_TEXT.backupFailedWrite)
-      return
     }
-    persistedIntervals.current[slot] = hours
-    setOverview({ ...overview, settings: { slots: saved.slots } })
   }
 
   async function handleRunNow(slot: BackupSlot): Promise<void> {
     setRunning(slot)
     setProblem(null)
-    const failure = await runBackup(slot)
-    setRunning(null)
-    if (failure !== null) {
-      setProblem(messageForReason(failure))
+    try {
+      const failure = await runBackupMutation.mutateAsync(slot)
+      if (failure !== null) {
+        setProblem(messageForReason(failure))
+      }
+    } finally {
+      setRunning(null)
     }
-    await reload()
   }
 
   /** The verdict is fetched before the dialog opens, not after it is confirmed. */
@@ -269,23 +297,13 @@ export function BackupPanel(): JSX.Element {
               <TextInput
                 size="xs"
                 label={UI_TEXT.backupEveryHours.replace('{hours}', '').trim()}
-                value={String(config.intervalHours)}
+                value={intervalDrafts[slot] ?? String(config.intervalHours)}
                 onChange={(event) => {
-                  const parsed = Number(event.currentTarget.value)
-                  if (Number.isFinite(parsed)) {
-                    setOverview({
-                      ...overview,
-                      settings: {
-                        slots: {
-                          ...overview.settings.slots,
-                          [slot]: { ...config, intervalHours: parsed }
-                        }
-                      }
-                    })
-                  }
+                  const raw = event.currentTarget.value
+                  setIntervalDrafts((prev) => ({ ...prev, [slot]: raw }))
                 }}
                 onBlur={(event) => {
-                  void handleInterval(slot, Number(event.currentTarget.value))
+                  void handleInterval(slot, event.currentTarget.value)
                 }}
                 disabled={!config.enabled}
                 w={110}

@@ -2,9 +2,11 @@ import { Combobox, Modal, ScrollArea, Text, TextInput, useCombobox } from '@mant
 import { useDebouncedValue } from '@mantine/hooks'
 import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import { IconSearch } from '@tabler/icons-react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
-import { listPages } from '../../services/pages-api.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import { pageQueries } from '../../services/query-options.js'
 import {
   loadRecentPages,
   type RecentPageEntry,
@@ -45,8 +47,8 @@ interface FinderRow {
 const MAX_PER_GROUP = 6
 
 export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderProps): JSX.Element {
+  const queryClient = useAppQueryClient()
   const [query, setQuery] = useState('')
-  const [contentMatches, setContentMatches] = useState<PageSummary[]>([])
   const [recents, setRecents] = useState<RecentPageEntry[]>([])
   const inputRef = useRef<HTMLInputElement | null>(null)
 
@@ -59,37 +61,30 @@ export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderP
     if (opened) {
       setRecents(loadRecentPages())
       setQuery('')
-      setContentMatches([])
       combobox.resetSelectedOption()
     }
     // resetSelectedOption is a stable handler from useCombobox.
   }, [opened, combobox.resetSelectedOption])
 
-  // Debounced content search against the existing endpoint; never blocks
-  // title results (those render synchronously from `pages`). The cancelled
-  // flag guards against a stale response overwriting a newer query.
+  // Debounced content search via TanStack Query; never blocks title results
+  // (those render synchronously from `pages`). `keepPreviousData` keeps the
+  // previous query's content rows visible while a new search is in flight and
+  // `isPlaceholderData` drives a transitional opacity cue.
   const trimmedQuery = query.trim()
   const [debouncedQuery] = useDebouncedValue(trimmedQuery, 250)
-
-  useEffect(() => {
-    if (!opened) return
-    if (trimmedQuery === '') {
-      setContentMatches([])
-      return
-    }
-    if (debouncedQuery !== trimmedQuery) return
-    let cancelled = false
-    listPages(undefined, { q: debouncedQuery })
-      .then((result) => {
-        if (!cancelled) setContentMatches(result.pages.slice(0, MAX_PER_GROUP))
-      })
-      .catch(() => {
-        if (!cancelled) setContentMatches([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [debouncedQuery, trimmedQuery, opened])
+  const contentQuery = useQuery(
+    {
+      ...pageQueries.list({ q: debouncedQuery }),
+      enabled: opened && debouncedQuery.length > 0,
+      placeholderData: keepPreviousData
+    },
+    queryClient
+  )
+  const contentMatches = useMemo<PageSummary[]>(
+    () => (trimmedQuery === '' ? [] : (contentQuery.data?.pages.slice(0, MAX_PER_GROUP) ?? [])),
+    [trimmedQuery, contentQuery.data]
+  )
+  const isContentPlaceholder = opened && trimmedQuery.length > 0 && contentQuery.isPlaceholderData
 
   const rows = useMemo<FinderRow[]>(() => {
     const q = query.trim().toLowerCase()
@@ -222,8 +217,14 @@ export function QuickFinder({ opened, onClose, pages, onOpenPage }: QuickFinderP
         </Combobox.EventsTarget>
         <ScrollArea.Autosize mah={LAYOUT.panelMaxHeight} type="always" scrollbars="y">
           <Combobox.Options
-            className={classes.results}
+            className={
+              isContentPlaceholder
+                ? `${classes.results} ${classes.resultsPlaceholder}`
+                : classes.results
+            }
             aria-label={UI_TEXT.quickFinderTitle}
+            aria-busy={contentQuery.isFetching || undefined}
+            data-placeholder-results={isContentPlaceholder ? 'true' : undefined}
             data-testid="quick-finder-results"
           >
             {rows.length === 0 ? (

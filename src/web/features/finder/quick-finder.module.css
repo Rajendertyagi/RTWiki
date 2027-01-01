@@ -5,6 +5,10 @@
   margin-top: var(--mantine-spacing-xs);
 }
 
+.resultsPlaceholder {
+  opacity: 0.6;
+}
+
 .groupLabel {
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm) 2px;
   text-transform: uppercase;

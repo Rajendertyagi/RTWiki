@@ -1,6 +1,6 @@
 import type { PageType } from '@rtwiki/shared/contracts/pages'
 import type { RecoveryActor, RevisionCaptureKind } from '@rtwiki/shared/schemas/recovery'
-import { ApiError, errorFromRaw, requestJson, requestRaw } from '../../services/http.js'
+import { errorFromRaw, requestJson, requestRaw } from '../../services/http.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 
 /**
@@ -29,10 +29,6 @@ export interface PageRevision {
   createdAt: string
 }
 
-export type FetchRevisionsResult =
-  | { ok: true; revisions: PageRevision[] }
-  | { ok: false; status: number }
-
 export type RestoreRevisionResult =
   | { ok: true }
   | { ok: false; status: number; code: string | null }
@@ -41,18 +37,15 @@ export function knownPageType(value: string): PageType | null {
   return Object.hasOwn(PAGE_TYPE_REGISTRY, value) ? (value as PageType) : null
 }
 
-export async function fetchPageRevisions(pageId: string): Promise<FetchRevisionsResult> {
-  try {
-    const data = await requestJson<{ revisions: PageRevision[] }>(
-      `/api/pages/${encodeURIComponent(pageId)}/revisions`
-    )
-    return { ok: true, revisions: data.revisions }
-  } catch (err) {
-    if (err instanceof ApiError && err.status !== undefined) {
-      return { ok: false, status: err.status }
-    }
-    return { ok: false, status: 0 }
-  }
+export async function fetchPageRevisions(
+  pageId: string,
+  signal?: AbortSignal
+): Promise<PageRevision[]> {
+  const data = await requestJson<{ revisions: PageRevision[] }>(
+    `/api/pages/${encodeURIComponent(pageId)}/revisions`,
+    { signal, fallbackError: 'Failed to load page revisions' }
+  )
+  return data.revisions
 }
 
 export async function restorePageRevision(

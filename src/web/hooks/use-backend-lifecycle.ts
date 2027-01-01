@@ -2,9 +2,12 @@ import {
   type BackendLifecycleSnapshot,
   parseBackendLifecycleSnapshot
 } from '@rtwiki/shared/schemas/backend-lifecycle.js'
-import { useEffect, useState } from 'react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { useContext, useEffect, useState } from 'react'
 import { type TimerAdapter, withTimeout } from '../services/backup-api.js'
+import { isCloseQuiesced } from '../services/close-quiesce.js'
 import { isNativeMode } from '../services/native-bridge.js'
+import { appQueryClient } from '../services/query-client.js'
 import { subscribeWindowWake } from '../util/window-wake.js'
 
 export const BACKEND_LIFECYCLE_EVENT = 'backend:lifecycle'
@@ -63,6 +66,7 @@ export function resetBackendLifecycleAdapterForTests(): void {
  * continuous background polling.
  */
 export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
+  const queryClient = useContext(QueryClientContext) ?? appQueryClient
   const [snapshot, setSnapshot] = useState<BackendLifecycleSnapshot | null>(null)
 
   useEffect(() => {
@@ -76,6 +80,8 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
     let inFlight = false
     let dirty = false
     let lastAppliedId = -1
+    let wasUnavailable = false
+    let lastRecoveryTransitionId = -1
     let lastReconcileFailed = false
     let retryIndex = 0
     let retryTimer: ReturnType<TimerAdapter['setTimeout']> | null = null
@@ -122,6 +128,16 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
           lastReconcileFailed = false
           if (parsed.transitionId > lastAppliedId) {
             lastAppliedId = parsed.transitionId
+            const isAvailable = parsed.state === 'running' && parsed.serverAvailable
+            if (!isAvailable) {
+              wasUnavailable = true
+            } else if (wasUnavailable && parsed.transitionId !== lastRecoveryTransitionId) {
+              wasUnavailable = false
+              lastRecoveryTransitionId = parsed.transitionId
+              if (!isCloseQuiesced()) {
+                void queryClient.invalidateQueries({ refetchType: 'active' })
+              }
+            }
             setSnapshot(parsed)
           }
           if (!isDegraded()) {
@@ -204,7 +220,7 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
         }
       }
     }
-  }, [])
+  }, [queryClient])
 
   return snapshot
 }

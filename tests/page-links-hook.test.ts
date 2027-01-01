@@ -1,21 +1,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { appQueryClient, pageQueryKeys } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
- * The shared page-links store behind the right sidebar's backlinks and the
- * status bar's backlinks/outgoing dropdowns.
+ * The shared TanStack Query page-links hooks behind the right sidebar's
+ * backlinks and the status bar's backlinks/outgoing dropdowns.
  *
- * Three behaviours are pinned:
- *
- * 1. **Single flight.** Two surfaces mounted for the same page used to issue
- *    the same request twice; now they join one in-flight fetch.
- * 2. **Cache only on success.** A remount after a success does not refetch.
- * 3. **Failure does not poison.** The sidebar used to record its cache key
- *    before fetching, so a failure stuck empty until `updatedDate` changed.
- *    Now a failure caches nothing: the next mount — or a refresh-key change
- *    on a still-mounted consumer — retries.
- *
- * The store is exercised through the real hooks with a counting `fetch`.
+ * Key behaviours pinned:
+ * 1. **Single flight.** Two surfaces mounted for the same page join one in-flight fetch.
+ * 2. **Cache only on success.** A remount after a success does not refetch while fresh.
+ * 3. **Failure does not poison.** A failed fetch degrades to `[]` and retries on remount
+ *    or cache invalidation.
+ * 4. **Targeted invalidation.** `pageQueryKeys.links()` refreshes active link consumers
+ *    after confirmed page writes without needing a stale-prone `updatedAt` key.
  */
 
 let dom: ReturnType<typeof sharedDom>
@@ -54,15 +51,14 @@ async function settle(): Promise<void> {
 
 interface ProbeProps {
   pageId: string
-  refreshKey: string
   probeId: string
 }
 
 /** Module-level so React never remounts it between renders. */
-function Probe({ pageId, refreshKey, probeId }: ProbeProps): JSX.Element {
+function Probe({ pageId, probeId }: ProbeProps): JSX.Element {
   const React = reactModule
-  const backlinks = linksModule.useBacklinks(pageId, refreshKey)
-  const outgoing = linksModule.useOutgoingLinks(pageId, refreshKey)
+  const backlinks = linksModule.useBacklinks(pageId)
+  const outgoing = linksModule.useOutgoingLinks(pageId)
   return React.createElement(
     'div',
     null,
@@ -81,11 +77,10 @@ function Probe({ pageId, refreshKey, probeId }: ProbeProps): JSX.Element {
 
 interface Mount {
   text: (id: string) => string
-  rerender: (refreshKey: string) => Promise<void>
   cleanup: () => void
 }
 
-async function mountProbes(pageId: string, refreshKey: string, probeIds: string[]): Promise<Mount> {
+async function mountProbes(pageId: string, probeIds: string[]): Promise<Mount> {
   const React = reactModule
   const { act } = React as unknown as {
     act: (cb: () => void | Promise<void>) => Promise<void>
@@ -96,28 +91,20 @@ async function mountProbes(pageId: string, refreshKey: string, probeIds: string[
   dom.window.document.body.appendChild(container)
   const root = createRoot(container)
 
-  const render = (key: string): JSX.Element =>
+  const render = (): JSX.Element =>
     React.createElement(
       React.Fragment,
       null,
-      probeIds.map((probeId) =>
-        React.createElement(Probe, { key: probeId, pageId, refreshKey: key, probeId })
-      )
+      probeIds.map((probeId) => React.createElement(Probe, { key: probeId, pageId, probeId }))
     )
 
   await act(async () => {
-    root.render(render(refreshKey))
+    root.render(render())
   })
   await settle()
 
   return {
     text: (id) => container.querySelector(`[data-testid="${id}"]`)?.textContent ?? '(missing)',
-    rerender: async (key) => {
-      await act(async () => {
-        root.render(render(key))
-      })
-      await settle()
-    },
     cleanup: () => {
       act(() => {
         root.unmount()
@@ -150,7 +137,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
-  linksModule.__resetPageLinksCacheForTests()
+  appQueryClient.clear()
   fetchCounts = {}
   backlinksShouldFail = false
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -179,15 +166,16 @@ afterAll(() => {
   delete globals.cancelAnimationFrame
   delete globals.getComputedStyle
   globalThis.fetch = realFetch
+  appQueryClient.clear()
   const root = dom.window.document.documentElement
   for (const name of root.getAttributeNames()) {
     if (name.startsWith('data-')) root.removeAttribute(name)
   }
 })
 
-describe('usePageLinks shared store', () => {
+describe('usePageLinks TanStack Query hooks', () => {
   it('joins concurrent consumers into a single flight per kind', async () => {
-    const mounted = await mountProbes('page-dedup', 'v1', ['a', 'b'])
+    const mounted = await mountProbes('page-dedup', ['a', 'b'])
     try {
       expect(mounted.text('a-backlinks')).toBe('Linking Page')
       expect(mounted.text('b-backlinks')).toBe('Linking Page')
@@ -200,11 +188,11 @@ describe('usePageLinks shared store', () => {
   })
 
   it('serves a remount from the cache without refetching', async () => {
-    const first = await mountProbes('page-cached', 'v1', ['a'])
+    const first = await mountProbes('page-cached', ['a'])
     expect(first.text('a-backlinks')).toBe('Linking Page')
     first.cleanup()
 
-    const second = await mountProbes('page-cached', 'v1', ['a'])
+    const second = await mountProbes('page-cached', ['a'])
     try {
       expect(second.text('a-backlinks')).toBe('Linking Page')
       expect(fetchCounts['/api/pages/page-cached/backlinks']).toBe(1)
@@ -215,13 +203,13 @@ describe('usePageLinks shared store', () => {
 
   it('does not cache a failure: the next mount retries and succeeds', async () => {
     backlinksShouldFail = true
-    const first = await mountProbes('page-retry', 'v1', ['a'])
+    const first = await mountProbes('page-retry', ['a'])
     // Failure degrades to the empty state, as both surfaces always did.
     expect(first.text('a-backlinks')).toBe('')
     first.cleanup()
 
     backlinksShouldFail = false
-    const second = await mountProbes('page-retry', 'v1', ['a'])
+    const second = await mountProbes('page-retry', ['a'])
     try {
       expect(second.text('a-backlinks')).toBe('Linking Page')
       expect(fetchCounts['/api/pages/page-retry/backlinks']).toBe(2)
@@ -230,42 +218,14 @@ describe('usePageLinks shared store', () => {
     }
   })
 
-  it('evicts least-recently-used entries beyond the cache bound', async () => {
-    // Each page caches two entries (backlinks + outgoing). Visit enough
-    // distinct pages to overflow the bound, then prove the oldest page
-    // refetches while the most recent is still served from cache.
-    const bound = linksModule.MAX_PAGE_LINK_CACHE_ENTRIES
-    const pageCount = Math.ceil(bound / 2) + 5
-    const pageId = (i: number): string => `page-evict-${i}`
-    for (let i = 0; i < pageCount; i += 1) {
-      const mounted = await mountProbes(pageId(i), 'v1', ['a'])
-      expect(mounted.text('a-backlinks')).toBe('Linking Page')
-      mounted.cleanup()
-    }
-
-    // Most recent page: still cached, no refetch.
-    const last = await mountProbes(pageId(pageCount - 1), 'v1', ['a'])
-    expect(last.text('a-backlinks')).toBe('Linking Page')
-    last.cleanup()
-    expect(fetchCounts[`/api/pages/${pageId(pageCount - 1)}/backlinks`]).toBe(1)
-
-    // Oldest page: evicted, so a remount refetches.
-    const first = await mountProbes(pageId(0), 'v1', ['a'])
-    try {
-      expect(first.text('a-backlinks')).toBe('Linking Page')
-      expect(fetchCounts[`/api/pages/${pageId(0)}/backlinks`]).toBe(2)
-    } finally {
-      first.cleanup()
-    }
-  })
-
-  it('retries on a refresh-key change while still mounted', async () => {
+  it('refetches active link consumers when pageQueryKeys.links() is invalidated', async () => {
     backlinksShouldFail = true
-    const mounted = await mountProbes('page-refresh', 'v1', ['a'])
+    const mounted = await mountProbes('page-refresh', ['a'])
     try {
       expect(mounted.text('a-backlinks')).toBe('')
       backlinksShouldFail = false
-      await mounted.rerender('v2')
+      await appQueryClient.invalidateQueries({ queryKey: pageQueryKeys.links() })
+      await settle()
       expect(mounted.text('a-backlinks')).toBe('Linking Page')
       expect(fetchCounts['/api/pages/page-refresh/backlinks']).toBe(2)
     } finally {

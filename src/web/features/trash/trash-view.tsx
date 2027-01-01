@@ -24,11 +24,19 @@ import {
   IconTrash,
   IconTrashX
 } from '@tabler/icons-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { EmptyState } from '../../components/workspace-state.js'
 import { UI_TEXT } from '../../config/index.js'
 import { requestJson } from '../../services/http.js'
-import { batchRestorePages, listTrashedPages, restorePage } from '../../services/pages-api.js'
+import { batchRestorePages, restorePage } from '../../services/pages-api.js'
+import { useAppQueryClient } from '../../services/query-client.js'
+import {
+  attachmentQueries,
+  attachmentQueryKeys,
+  pageQueries,
+  pageQueryKeys
+} from '../../services/query-options.js'
 import { PAGE_TYPE_REGISTRY, type PageTypeIconKey } from '../pages/page-type-registry.js'
 import classes from './trash-view.module.css'
 
@@ -60,94 +68,52 @@ interface TrashViewProps {
   onRestorePages?: (pageIds: string[]) => void
 }
 
-/**
- * The trash list as returned by `GET /api/attachments/trash`.
- *
- * Kept local to this feature because the attachment trash endpoints are not yet
- * represented by a shared contract. The fields are exactly those the list needs
- * to render; `deletedAt` is nullable because a row can be restored between the
- * list read and the render.
- */
-interface TrashedAttachment {
-  id: string
-  originalName: string
-  mimeType: string
-  kind: string
-  byteSize: number
-  deletedAt: string | null
-}
-
 type TrashTab = 'pages' | 'attachments'
 
+const EMPTY_PAGES: PageSummary[] = []
+
 export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
-  const [trashedPages, setTrashedPages] = useState<PageSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const queryClient = useAppQueryClient()
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   // Bulk-restore selection (pages tab): ids ticked for one counted restore.
   // Pruned whenever the trash list is refetched, so a page restored or
   // permanently deleted elsewhere can never linger as a phantom selection.
   const [selectedPageIds, setSelectedPageIds] = useState<ReadonlySet<string>>(new Set())
   const [confirmRestoreSelected, setConfirmRestoreSelected] = useState(false)
-  // True while a batch restore is in flight: disables (and shows loading on)
-  // the confirmation modal's actions so a double-click cannot fire a
-  // duplicate batch, mirroring DeleteConfirmModal's `confirming` pattern.
-  const [restoring, setRestoring] = useState(false)
   // The header badge reports the collection the reader is actually looking at,
   // so the tab has to be controlled rather than left to Mantine's internal state.
   const [activeTab, setActiveTab] = useState<TrashTab>('pages')
-
-  const [trashedAttachments, setTrashedAttachments] = useState<TrashedAttachment[]>([])
-  const [attachmentsLoading, setAttachmentsLoading] = useState(true)
-  const [attachmentsError, setAttachmentsError] = useState<string | null>(null)
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null)
+  const [pageActionError, setPageActionError] = useState<string | null>(null)
+  const [attachmentActionError, setAttachmentActionError] = useState<string | null>(null)
 
-  // Stable identity so the effect below can depend on it. It closes over nothing
-  // but the state setters, which are themselves stable, so an empty dependency
-  // list is accurate rather than merely convenient.
-  const fetchTrash = useCallback(async (): Promise<void> => {
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await listTrashedPages()
-      setTrashedPages(data.pages)
-      setSelectedPageIds((prev) => {
-        const present = new Set(data.pages.map((page) => page.id))
-        const pruned = new Set([...prev].filter((id) => present.has(id)))
-        return pruned.size === prev.size ? prev : pruned
-      })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  const trashedPagesQuery = useQuery(pageQueries.trash(), queryClient)
+  const trashedAttachmentsQuery = useQuery(attachmentQueries.trash(), queryClient)
 
-  const fetchTrashedAttachments = useCallback(async (): Promise<void> => {
-    setAttachmentsLoading(true)
-    setAttachmentsError(null)
-    try {
-      const data = await requestJson<{ attachments: TrashedAttachment[] }>(
-        '/api/attachments/trash',
-        { fallbackError: UI_TEXT.attachmentLoadFailed }
-      )
-      setTrashedAttachments(data.attachments)
-    } catch {
-      // A transport failure and a refused response both leave the list empty;
-      // one clear sentence is more useful than a raw network error string.
-      setAttachmentsError(UI_TEXT.attachmentLoadFailed)
-    } finally {
-      setAttachmentsLoading(false)
-    }
-  }, [])
+  const trashedPages = trashedPagesQuery.data?.pages ?? EMPTY_PAGES
+  const loading = trashedPagesQuery.isPending
+  const error =
+    pageActionError ??
+    (trashedPagesQuery.isError
+      ? trashedPagesQuery.error instanceof Error
+        ? trashedPagesQuery.error.message
+        : String(trashedPagesQuery.error)
+      : null)
+
+  const trashedAttachments = trashedAttachmentsQuery.data ?? []
+  const attachmentsLoading = trashedAttachmentsQuery.isPending
+  const attachmentsError =
+    attachmentActionError ?? (trashedAttachmentsQuery.isError ? UI_TEXT.attachmentLoadFailed : null)
 
   useEffect(() => {
-    void fetchTrash()
-  }, [fetchTrash])
-
-  useEffect(() => {
-    void fetchTrashedAttachments()
-  }, [fetchTrashedAttachments])
+    const pages = trashedPagesQuery.data?.pages
+    if (!pages) return
+    setSelectedPageIds((prev) => {
+      const present = new Set(pages.map((page) => page.id))
+      const pruned = new Set([...prev].filter((id) => present.has(id)))
+      return pruned.size === prev.size ? prev : pruned
+    })
+  }, [trashedPagesQuery.data])
 
   const removeFromSelection = (id: string): void => {
     setSelectedPageIds((prev) => {
@@ -158,16 +124,116 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     })
   }
 
-  const handleRestore = async (id: string): Promise<void> => {
-    try {
-      await restorePage(id)
-      setTrashedPages((prev) => prev.filter((p) => p.id !== id))
-      removeFromSelection(id)
-      onRestorePages?.([id])
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+  const invalidateAfterPageTrashChange = async (): Promise<void> => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: pageQueryKeys.trash() }),
+      queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() }),
+      queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() }),
+      queryClient.invalidateQueries({ queryKey: pageQueryKeys.links() })
+    ])
   }
+
+  const restorePageMutation = useMutation(
+    {
+      mutationFn: (id: string) => restorePage(id),
+      onSuccess: async (_data, id) => {
+        setPageActionError(null)
+        removeFromSelection(id)
+        await invalidateAfterPageTrashChange()
+        onRestorePages?.([id])
+      },
+      onError: (err: unknown) => {
+        setPageActionError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    queryClient
+  )
+
+  const batchRestoreMutation = useMutation(
+    {
+      mutationFn: (ids: string[]) => batchRestorePages(ids),
+      onSuccess: async (restoredIds) => {
+        setConfirmRestoreSelected(false)
+        setSelectedPageIds(new Set())
+        setPageActionError(null)
+        await invalidateAfterPageTrashChange()
+        onRestorePages?.(restoredIds)
+      },
+      onError: async (_err, ids) => {
+        setConfirmRestoreSelected(false)
+        await invalidateAfterPageTrashChange()
+        onRestorePages?.(ids)
+        setPageActionError(UI_TEXT.trashRestoreFailed)
+      }
+    },
+    queryClient
+  )
+
+  const permanentDeletePageMutation = useMutation(
+    {
+      mutationFn: async (id: string) => {
+        // The query parameter is the deliberate speed bump for every irreversible
+        // delete, exactly as the attachment purge below does. The server refuses
+        // the call with 400 confirmation_required without it.
+        const url = `/api/pages/${encodeURIComponent(id)}/permanent?confirm=permanent`
+        await requestJson<void>(url, {
+          method: 'DELETE',
+          fallbackError: 'Failed to permanently delete page'
+        })
+      },
+      onSuccess: async (_data, id) => {
+        setPageActionError(null)
+        removeFromSelection(id)
+        setConfirmDeleteId(null)
+        await invalidateAfterPageTrashChange()
+      },
+      onError: (err: unknown) => {
+        setPageActionError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    queryClient
+  )
+
+  const restoreAttachmentMutation = useMutation(
+    {
+      mutationFn: async (id: string) => {
+        const url = `/api/attachments/${encodeURIComponent(id)}/restore`
+        await requestJson<void>(url, { method: 'POST' })
+      },
+      onSuccess: async () => {
+        setAttachmentActionError(null)
+        await queryClient.invalidateQueries({ queryKey: attachmentQueryKeys.trash() })
+      },
+      onError: () => {
+        setAttachmentActionError(UI_TEXT.attachmentRestoreFailed)
+      }
+    },
+    queryClient
+  )
+
+  const purgeAttachmentMutation = useMutation(
+    {
+      mutationFn: async (id: string) => {
+        // The query parameter is the deliberate speed bump for every irreversible
+        // delete. It is sent only after the confirmation modal was accepted.
+        const url = `/api/attachments/${encodeURIComponent(id)}/permanent?confirm=permanent`
+        await requestJson<void>(url, { method: 'DELETE' })
+      },
+      onSuccess: async () => {
+        setConfirmPurgeId(null)
+        setAttachmentActionError(null)
+        await queryClient.invalidateQueries({ queryKey: attachmentQueryKeys.trash() })
+      },
+      onError: () => {
+        setAttachmentActionError(UI_TEXT.attachmentPurgeFailed)
+      }
+    },
+    queryClient
+  )
+
+  const restoring = batchRestoreMutation.isPending
+
+  const handleRestore = (id: string): void => restorePageMutation.mutate(id)
 
   const togglePageSelection = (id: string, selected: boolean): void => {
     setSelectedPageIds((prev) => {
@@ -182,79 +248,22 @@ export function TrashView({ onRestorePages }: TrashViewProps): JSX.Element {
     setSelectedPageIds(selected ? new Set(trashedPages.map((page) => page.id)) : new Set())
   }
 
-  /**
-   * Bulk restore of the ticked pages through the chunked batch-restore API.
-   * On success the selection clears and both lists refresh: the trash list
-   * from the server (the batch may have skipped ids) and the page tree via
-   * a single `onRestorePages` call carrying every restored id, exactly as
-   * the single-row restore does — one tree refresh per batch, not one per
-   * page. On failure a later chunk may have failed after earlier chunks
-   * committed, so the trash list is refetched AND the page tree refreshed
-   * to reconcile before the error is shown.
-   */
-  const handleRestoreSelected = async (): Promise<void> => {
-    if (restoring) return
-    const ids = [...selectedPageIds]
-    if (ids.length === 0) return
-    setRestoring(true)
-    setError(null)
-    try {
-      const restoredIds = await batchRestorePages(ids)
-      setConfirmRestoreSelected(false)
-      setSelectedPageIds(new Set())
-      await fetchTrash()
-      onRestorePages?.(restoredIds)
-    } catch {
-      setConfirmRestoreSelected(false)
-      await fetchTrash()
-      onRestorePages?.(ids)
-      setError(UI_TEXT.trashRestoreFailed)
-    } finally {
-      setRestoring(false)
-    }
+  const handleRestoreSelected = (): void => {
+    if (restoring || selectedPageIds.size === 0) return
+    setPageActionError(null)
+    batchRestoreMutation.mutate([...selectedPageIds])
   }
 
-  const handlePermanentDelete = async (id: string): Promise<void> => {
-    try {
-      // The query parameter is the deliberate speed bump for every irreversible
-      // delete, exactly as the attachment purge below does. The server refuses
-      // the call with 400 confirmation_required without it.
-      const url = `/api/pages/${encodeURIComponent(id)}/permanent?confirm=permanent`
-      await requestJson<void>(url, {
-        method: 'DELETE',
-        fallbackError: 'Failed to permanently delete page'
-      })
-      setTrashedPages((prev) => prev.filter((p) => p.id !== id))
-      removeFromSelection(id)
-      setConfirmDeleteId(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+  const handlePermanentDelete = (id: string): void => permanentDeletePageMutation.mutate(id)
+
+  const handleRestoreAttachment = (id: string): void => {
+    setAttachmentActionError(null)
+    restoreAttachmentMutation.mutate(id)
   }
 
-  const handleRestoreAttachment = async (id: string): Promise<void> => {
-    setAttachmentsError(null)
-    try {
-      const url = `/api/attachments/${encodeURIComponent(id)}/restore`
-      await requestJson<void>(url, { method: 'POST' })
-      await fetchTrashedAttachments()
-    } catch {
-      setAttachmentsError(UI_TEXT.attachmentRestoreFailed)
-    }
-  }
-
-  const handlePurgeAttachment = async (id: string): Promise<void> => {
-    setAttachmentsError(null)
-    try {
-      // The query parameter is the deliberate speed bump for every irreversible
-      // delete. It is sent only after the confirmation modal was accepted.
-      const url = `/api/attachments/${encodeURIComponent(id)}/permanent?confirm=permanent`
-      await requestJson<void>(url, { method: 'DELETE' })
-      setConfirmPurgeId(null)
-      await fetchTrashedAttachments()
-    } catch {
-      setAttachmentsError(UI_TEXT.attachmentPurgeFailed)
-    }
+  const handlePurgeAttachment = (id: string): void => {
+    setAttachmentActionError(null)
+    purgeAttachmentMutation.mutate(id)
   }
 
   const renderTypeIcon = (type: PageSummary['pageType']): JSX.Element => {

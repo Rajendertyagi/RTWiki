@@ -70,12 +70,11 @@ export function RightSidebar({
   onCollapse,
   width = LAYOUT.rightSidebarWidth
 }: RightSidebarProps): JSX.Element {
-  // Backlinks come from the shared page-links store (also used by the
-  // status bar): one flight per page+updatedDate, cached only on success,
-  // so a failed fetch retries on the next mount instead of sticking empty.
+  // Backlinks come from the shared TanStack Query cache (also used by the
+  // status bar): one flight per pageId, invalidated on confirmed page writes.
   // A null list means "not loaded / not applicable"; errors degrade to the
   // empty state rather than blocking the sidebar.
-  const backlinks = useBacklinks(pageId, updatedDate)
+  const backlinks = useBacklinks(pageId)
   return (
     <aside
       className={classes.panel}

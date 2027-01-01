@@ -860,13 +860,16 @@ describe('P2-3 audit regression coverage', () => {
     }
   })
 
-  it('returns null for malformed BackupOverview payloads and parses valid ones', async () => {
+  it('rejects malformed BackupOverview payloads with ApiError', async () => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ backups: 'not-an-array', settings: {}, due: [] }), {
         status: 200,
         headers: { 'content-type': 'application/json' }
       })) as unknown as typeof fetch
-    expect(await fetchBackups()).toBeNull()
+    await expect(fetchBackups()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
 
     globalThis.fetch = (async () =>
       new Response(
@@ -886,7 +889,10 @@ describe('P2-3 audit regression coverage', () => {
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       )) as unknown as typeof fetch
-    expect(await fetchBackups()).toBeNull()
+    await expect(fetchBackups()).rejects.toMatchObject({
+      name: 'ApiError',
+      code: 'invalid_response'
+    })
   })
 
   it('rejects malformed DesktopSettings responses on read and update endpoints', async () => {

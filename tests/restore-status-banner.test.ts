@@ -7,6 +7,7 @@ import {
   __setRestoreStartupReadyForTests
 } from '../src/web/hooks/use-restore-operation.js'
 import type { RestoreOperation, StartupRecoveryPayload } from '../src/web/services/backup-api.js'
+import { appQueryClient } from '../src/web/services/query-client.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 let dom: ReturnType<typeof sharedDom>
@@ -87,6 +88,7 @@ async function flush(): Promise<void> {
   const { act } = await actEnvironment()
   await act(async () => {
     for (let i = 0; i < 8; i += 1) await Promise.resolve()
+    await new Promise<void>((r) => setTimeout(r, 0))
   })
 }
 
@@ -153,6 +155,7 @@ afterAll(() => {
 })
 
 beforeEach(() => {
+  appQueryClient.clear()
   __resetRestoreOperationForTests()
   dom.window.document.body.innerHTML = ''
   globalThis.fetch = ((input: RequestInfo | URL) => {

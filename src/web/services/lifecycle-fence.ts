@@ -16,7 +16,12 @@ let lifecycleGeneration = 1
 let restoreBlocked = false
 const resetListeners = new Set<() => void>()
 const releaseListeners = new Set<() => void>()
-const RESTORE_EXEMPT_PREFIXES = ['/api/backups/restore', '/api/health', '/api/diagnostics'] as const
+const RESTORE_EXEMPT_PREFIXES = [
+  '/api/backup/restore',
+  '/health',
+  '/api/client-errors',
+  '/api/client-debug-events'
+] as const
 
 /** Returns true for endpoints that must remain callable while restoration is active. */
 export function isRestoreExemptUrl(url: string): boolean {
