@@ -11,16 +11,16 @@ Full audit of `package.json`, `src-tauri/Cargo.toml`, `docs/adr/ADR-047-diagram-
   - **Core & UI:** React `19.3`, Vite `8.4`, TypeScript `7.0`, Biome `2.6`, Zod `4.6`, Mantine `9.8`, Tabler Icons `3.52`.
   - **Editors & Viewers:** BlockNote `0.57` (best React 19 + Mantine Notion-style block editor), CodeMirror `6`, Shiki `4.6`, Micromark `4`, `oxbox` (WASM JSX/TSX worker compiler), `pdfjs-dist` `6.5`, `@p10node/office-engine`.
   - **Official Diagram Engines:** Keep `@viz-js/viz@3.32.0` (Graphviz 16.1.3 WASM worker) and `@plantuml/core@1.2026.10` (official PlantUML TeaVM JS, MIT) as the single engines across ALL surfaces.
-  - **Scoped keep:** retain exact `@dnd-kit/core@6.3.1` as the selected `react-arborist@5.3.1` peer and for diagram-block reordering; do not add a second DnD framework.
+  - **Scoped keep:** retain exact `@dnd-kit/core@6.3.1` as the selected `react-arborist@5.3.4` peer and for diagram-block reordering; do not add a second DnD framework.
 - **REPLACE / UPGRADE (only 3 foundation changes needed):**
-  1. **Sidebar Tree (§12):** Replace `wunderbaum` (`0.15.0`) → **exact `react-arborist@5.3.1`**. The authoritative implementation requirements are in `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` §0A `WP-3A`; that decision supersedes the older headless-tree research in this file.
+  1. **Sidebar Tree (§12):** Replace `wunderbaum` (`0.15.0`) → **exact `react-arborist@5.3.4`**. The authoritative implementation requirements are in `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` §0A `WP-3A`; that decision supersedes the older headless-tree research in this file.
   2. **Workspace Tabs & Split Panes (§13):** Replace custom `TabStrip` → **`dockview-react` (`8.11.1`, MIT)** for Trilium/Obsidian-grade tabs, splits, colored tab groups, maximize, and `toJSON`/`fromJSON` persistence.
   3. **Diagrams (§9D + §9G):** Upgrade `mermaid` `12.3.0` → **`13.0.x`** (DOM-free core, lazy 34-diagram loading or `@mermaid-js/mermaid-max` if HTML labels/math/ELK plugins are needed), **AND retire duplicate `@p10node/graphviz` + `@p10node/plantuml`** by switching the last remaining inert HTML preview path (`preview-document.ts:258`) to host-side `DOMParser` pre-rendering through the single official dispatcher (`renderDiagramSvg`).
 
 ### Locked Execution Order (Zero Throwaway Work)
 1. **Finish Rust backend migration (Phases 1–3)** on `feature/rust-backend-migration`.
 2. **Land the 3 frontend foundation upgrades** in isolated commits:
-   - Step A: `wunderbaum` → exact `react-arborist@5.3.1` (authoritative details in the unified roadmap §0A `WP-3A`)
+   - Step A: `wunderbaum` → exact `react-arborist@5.3.4` (authoritative details in the unified roadmap §0A `WP-3A`)
    - Step B: Custom `TabStrip` → `dockview-react` + slim `WindowChrome` + per-panel flush `Map` (§1, §5, §13)
    - Step C: `mermaid` `12.3.0` → `13.0.x` + retire `@p10node/graphviz` & `@p10node/plantuml` via inert host-side pre-rendering (§9D, §9G)
 3. **Apply all visual/UX tweaks (§2–§11)** cleanly on top of the final foundation.
@@ -307,7 +307,7 @@ Confirmed from read-only inspection of `src/web/features/pages/page-workspace.ts
 
 ## 12. Historical Tree Research — Superseded by Unified Roadmap WP-3A
 
-> This earlier section evaluated `@headless-tree` before the owner selected `react-arborist@5.3.1`. It is retained as research history only. Do not implement its package stack or use its comparison as the current decision. Follow `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` §0A `WP-3A` for the controlled-data architecture, API contract, parity checks, and acceptance gates.
+> This earlier section evaluated `@headless-tree` before the owner selected `react-arborist@5.3.4`. It is retained as research history only. Do not implement its package stack or use its comparison as the current decision. Follow `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` §0A `WP-3A` for the controlled-data architecture, API contract, parity checks, and acceptance gates.
 
 Evaluated on 2026-12-20 against RTWiki's actual sidebar contract (`src/web/features/sidebar/wb-tree-host.ts`, `wb-adapter.ts`, `page-tree.tsx`, `page-tree.module.css`).
 
