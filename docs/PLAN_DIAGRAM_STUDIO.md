@@ -305,3 +305,14 @@ Tests must inspect real element counts, text labels, connector bindings, persist
 - **Mermaid-to-Excalidraw:** https://github.com/excalidraw/mermaid-to-excalidraw · https://plus.excalidraw.com/docs/mermaid-to-excalidraw/supported-diagrams
 - **Excaliplant:** https://github.com/grethel-labs/excaliplant · https://grethel-labs.github.io/excaliplant/#play · https://www.npmjs.com/package/@grethel-labs/excaliplant
 - **RTWiki ADRs:** `ADR-012`, `ADR-019`, `ADR-039`, `ADR-041`, `ADR-046`, `ADR-047`, `ADR-049`, `ADR-051`, `ADR-060`
+
+---
+
+## 11. Stage 3 (`WP-3B`) Diagram Package Consolidation Addendum (2027-01-01)
+
+Folded in from [`docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md`](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) (`WP-3B`) so all diagram package changes execute once under this studio plan:
+
+- **Retire duplicate Graphviz/PlantUML packages (atomic):** Remove `@p10node/graphviz@0.21.0` and `@p10node/plantuml@0.21.1` from `package.json`, `bun.lock`, `scripts/copy-viewer-assets.ts`, and `NOTICE` (keep `@viz-js/viz@3.32.0`, `@plantuml/core@1.2026.10`, and `@p10node/office-engine@0.21.1`).
+- **Remove the 1.36 MB generated iframe diagram runtime (owner-gated):** Replace iframe runtime injection in `src/web/features/html/preview-document.ts` with host-side pre-rendering via `renderDiagramSvg`, then delete `src/web/features/html/diagram-frame-runtime.ts`, `src/web/features/html/diagram-runtime-source.ts`, `scripts/build-diagram-runtime.ts`, `scripts/check-diagram-runtime-drift.ts`, and the `check:diagram-runtime` script/CI step. **Pre-condition:** `diagram-frame-runtime.ts` currently attaches a `MutationObserver` to hydrate dynamically script-injected PlantUML/Graphviz blocks inside HTML preview iframes; confirm parity or owner-approved removal of dynamic hydration before deleting it.
+- **Mermaid v13 stability gate:** Keep `mermaid@12.3.0` until `mermaid@13.x` is promoted from npm `v13-beta` to `latest`/stable (or explicit owner approval to pin `13.0.0` exact in D4).
+- **D0 baseline note:** Re-verify Hono sidecar status in D0 before writing any `src/server/` parity code (the Rust backend migration removed legacy Bun/Hono paths after Revision 4 was authored).

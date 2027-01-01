@@ -55,33 +55,31 @@ Full audit of `package.json`, `src-tauri/Cargo.toml`, `docs/adr/ADR-047-diagram-
     - Give ancestor crumbs muted color with clean hover pill, and make the current page title slightly bolder (`font-weight: 500`) and full contrast.
 - **Files to check before coding:** `src/web/features/workspace/status-bar.tsx`, `src/web/features/workspace/status-bar.module.css`, `src/web/config/index.ts`, `src/web/layout/app-shell.tsx`.
 
-## 4. Left-Hand Tree Pane Fixes (Scrollbar, Top Icons, Search Box)
-Confirmed from screenshot (`image_99db7b.png`) and read-only inspection of `src/web/layout/sidebar.tsx` + `src/web/layout/sidebar.module.css`:
+## 4. Left-Hand Tree Pane Redesign (Synced with Unified Roadmap `WP-3A`)
+Confirmed from screenshots (`image_99db7b.png`, `image_a76858.png`, Trilium reference `image_a7601d.png`) and live disk inspection of `src/web/layout/sidebar.tsx`, `src/web/layout/sidebar.module.css`, `src/web/features/sidebar/page-tree.module.css`, and `src/web/theme/customization.css`:
 
-### 4A. Scrollbar arrow showing when not needed + stops below "Root"
-- **Root cause:** In `sidebar.tsx:371-428`, the `Root` row sits **outside** `<PageTree>` (Wunderbaum), and Wunderbaum owns its own internal scrollbar starting below `Root`. Also the vertical scrollbar track/arrow (`▼`) is showing at the bottom of the pane even when items don't need scrolling.
+### 4A. Ghost scrollbar arrows (`▲`/`▼`) & scrollbar stuck below "Root"
+- **Verified root causes:**
+  1. Wunderbaum forces `overflow-y: scroll` on its container (`src/web/features/sidebar/` has zero `overflow-y` rules), so even an **empty 0-page tree** renders a dead vertical scrollbar starting below `Root` and `"Create your first page to get started."`.
+  2. `.rtwiki-scroll` (`src/web/theme/customization.css:380-412`) omits `::-webkit-scrollbar-button { display: none; }`, leaving Windows WebView2 native arrow buttons visible app-wide.
+  3. `Root` (`sidebar.tsx:369-382`) sits as a separate `<UnstyledButton>` outside `<PageTree>`, using a fake `--wb-icon-outer-width` spacer hack (`sidebar.module.css:105`).
+- **Planned fix (`WP-3A`):**
+  - Add `.rtwiki-scroll::-webkit-scrollbar-button { display: none; }` in `src/web/theme/customization.css` (fixes phantom arrows app-wide).
+  - Replace Wunderbaum with `react-arborist@5.3.1` inside one clean `overflow-y: auto; overflow-x: hidden;` region — mount **no** scrollable tree container when `pages.length === 0`.
+  - Keep `Root` outside sorting/filtering/`Ctrl+A`/drag-reordering while driving both `Root` and every Arborist row from **one shared RTWiki row token set** (zero `--wb-*` leftovers).
+
+### 4B. Replace the 4-icon row with one quiet bottom-right `⋮` button (Trilium style)
+- **What's currently cluttering the top (`sidebar.tsx:222-319`):** `.treeToolbar` renders 4 buttons (`Locate active`, bright blue `Follow active` square, `Collapse all`, `Settings` gear) directly under `Search pages...`.
+- **Planned fix (`WP-3A`):**
+  - Delete `.treeToolbar` completely (saves vertical space and removes the distracting filled active toggle).
+  - Anchor **one subtle circular `⋮` trigger** in the **bottom-right corner** of the tree pane (with bottom scroll padding inside the tree list so the last row always scrolls clear of the button — avoiding SiYuan `#9750`).
+  - Clicking it opens a clean, grouped popover menu: **Actions** (`Locate active`, `Expand all`, `Collapse all`), **Behavior** (`Follow active` switch, `Backlink counts` switch, **`Tree guide lines` switch** to show/hide indent lines, persisted in `layout-preferences.ts`), and **View** (`Sort order`, `Row density`).
+  - Row UX details (Trilium + SiYuan benchmarks + preview sign-off): crisp rotating Tabler SVG chevrons on every parent (`node.children.length > 0`, equal-width invisible spacer on leaves), subtle toggleable vertical indent guide lines, quiet collapsed child counts on folded parents, quiet hover/focus **`+`** (add child) and **`⋯`** (menu) actions without shifting titles, clear drag-drop zones (row middle = nest as child; hairline between rows = reorder as sibling), live search highlighting, and native React JSX escaping for titles/tooltips.
+
+### 4C. Sleeker tree search box (alone at the top)
+- **Current code:** Bare `SearchInput` (`src/web/components/search-input.tsx`) sitting above the old 4-icon row.
 - **Planned fix:**
-  - Hide scrollbar arrow buttons (`::-webkit-scrollbar-button { display: none; }`) and use `overflow-y: auto` (never `scroll`) so no scrollbar or arrow appears when content fits.
-  - Ensure the scrollbar spans the full scrollable tree region (either wrap `Root` + `PageTree` inside one clean scroll container or keep `Root` sticky inside the scroll region so the scrollbar track runs all the way to the top cleanly).
-- **Files to check before coding:** `src/web/layout/sidebar.tsx`, `src/web/layout/sidebar.module.css`, `src/web/features/sidebar/page-tree.module.css` (and shared `.rtwiki-scroll` styles).
-
-### 4B. Clean up the 4 awkward icons below the search box
-- **What the 4 icons actually are (`sidebar.tsx:224-321`):**
-  1. `IconFocusCentered` — **Locate active page** (disabled on Root/Home; only needed when Follow is off)
-  2. `IconNavigation` (bright green square) — **Follow active page toggle** (on by default, `variant="filled"`, visually distracting)
-  3. `IconFoldDown` — **Collapse all**
-  4. `IconSettings` — **Tree settings popover** (Sort order, Row density, Backlink counts)
-- **Planned fix (remove standalone icon row):**
-  - Drop the extra `.treeToolbar` row below the search box completely (saves vertical space and removes the loud green square).
-  - Put a single subtle **Tree Settings** gear button (`IconSettings`, or plus a subtle **Collapse All** icon if desired) inline beside the search input or on the right edge of the `Root` row.
-  - Move **Follow Active Page** (toggle switch) and **Locate Active Page** / **Collapse All** into that clean Tree Settings popover.
-
-### 4C. Better tree search box
-- **Current code:** Bare `SearchInput` (`src/web/components/search-input.tsx`) sitting alone at the top edge (`sidebar.tsx:211-213`).
-- **Planned fix:**
-  - Sleeker input styling (softer surface, subtle focus ring instead of heavy grey box border, better vertical padding).
-  - Crisp search icon, clear (`×`) button when a query is entered, and a subtle keyboard-shortcut badge (`Ctrl+K` or `Ctrl+F`) when empty.
-  - Align cleanly in one compact header row with the subtle Tree Settings icon button.
+  - Soft borderless tonal surface with subtle focus ring, crisp search icon, clear (`×`) button when non-empty, and subtle shortcut hint (`Ctrl+F` / `Ctrl+K`) when empty — sitting cleanly alone at the top of the pane.
 
 ## 5. Clear Surface Separation: Window Bar → Dockview Tab Header → Toolbar → Info Bar → Page Canvas
 *(Aligned with §13 Dockview architecture.)*
