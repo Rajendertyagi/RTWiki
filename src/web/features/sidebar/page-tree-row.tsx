@@ -101,6 +101,7 @@ function HighlightedTitle({ title, query }: { title: string; query: string }): J
 function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element {
   const ctx = useContext(TreeRenderContext)
   const [draft, setDraft] = useState(node.data.page.title)
+  const initialTitleRef = useRef(node.data.page.title)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const committedRef = useRef(false)
   const onRenameStartRef = useRef(ctx?.onRenameStart)
@@ -118,7 +119,7 @@ function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element
     if (committedRef.current) return
     committedRef.current = true
     const next = draft.trim()
-    if (next.length === 0 || next === node.data.page.title) {
+    if (next.length === 0 || next === initialTitleRef.current) {
       ctx?.onRenameCancel(node.id)
       node.reset()
     } else {
@@ -140,7 +141,7 @@ function InlineRenameInput({ node }: { node: NodeApi<ForestNode> }): JSX.Element
         onBlur={commit}
         onKeyDown={(event) => {
           event.stopPropagation()
-          if (event.nativeEvent.isComposing) return
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === 'Enter') {
             event.preventDefault()
             commit()

@@ -1,5 +1,5 @@
 import { UnstyledButton } from '@mantine/core'
-import type { BatchMovePageInput, PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   forwardRef,
   type JSX,
@@ -18,7 +18,7 @@ import { debugLog } from '../../diagnostics/debug-log.js'
 import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
-import type { TreeDensity, TreeSort } from '../workspace/layout-preferences.js'
+import type { TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
 import { usePageTreePrefetch } from './page-tree-prefetch.js'
 import {
@@ -57,92 +57,15 @@ const ROW_HEIGHT_RELAXED = 30
 const ROW_HEIGHT_DENSE = 26
 const TREE_PADDING_BOTTOM = 44
 
-export interface MoveTarget {
-  id: string
-  label: string
-}
+import type {
+  ContextMenuState,
+  MoveTarget,
+  PageTreeControllerHooks,
+  PageTreeImperative,
+  PageTreeProps
+} from './page-tree-types.js'
 
-export interface PageTreeControllerHooks {
-  onRename: (id: string, title: string, expectedVersion?: number) => Promise<boolean>
-  onDuplicate: (id: string) => void
-  /** Toggles template marking (context menu check-state item). */
-  onToggleTemplate?: (id: string, next: boolean, expectedVersion?: number) => void
-  /** Toggles snippet marking (context menu check-state item). */
-  onToggleSnippet?: (id: string, next: boolean, expectedVersion?: number) => void
-  onDelete: (id: string) => void
-  /** Bulk soft-delete for a multi-selection (selection bar / context menu). */
-  onDeleteMany?: (ids: string[]) => void
-  onCreateChild: (parentId: string) => void
-  onCreateChildHtml?: (parentId: string) => void
-  /** Creates a child of any type (Diagram / Mind Map entry points). */
-  onCreateChildOfType?: (parentId: string, pageType: PageType) => void
-  /** Creates a sibling of `pageId` of any type, placed directly after it. */
-  onCreateAfterOfType?: (pageId: string, pageType: PageType) => void
-  onMoveTo: (id: string, newParentId: string | null) => Promise<boolean>
-  onMoveRelative: (id: string, delta: number) => Promise<boolean>
-  /** Positional move used by drag-and-drop (optimistic + rollback). */
-  onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
-  /** Batch positional move for a multi-page drag or paste. */
-  onDropMoves?: (moves: BatchMovePageInput[]) => Promise<boolean>
-  /** Authoritative page-list refetch to reconcile partial sequential moves. */
-  onRefreshPages?: () => void
-  /** Opens the OS file picker for a Markdown import (root context menu). */
-  onRequestImport?: () => void
-  /** Exports the given page (page context menu). */
-  onExportPage?: (pageId: string) => void
-  /** Opens the Quick Edit popup for a page (context menu / Ctrl+right-click). */
-  onQuickEdit?: (id: string) => void
-}
-
-interface PageTreeProps {
-  pages: PageSummary[]
-  activePageId: string | null
-  onOpen: (id: string) => void
-  hooks: PageTreeControllerHooks
-  /** Creates a new ROOT page from the tree's empty-space context menu. */
-  onCreateRoot?: (pageType: PageType) => void
-  /** Session-restoration seed for the expansion set. */
-  seedExpandedIds?: ReadonlySet<string>
-  /** Expansion observation for session persistence. */
-  onExpandedChange?: (ids: ReadonlySet<string>) => void
-  /** Local sidebar filter text applied in place without reloading data. */
-  filter?: string
-  /** Filter display mode ('hide' collapses non-matches; 'dim' keeps all rows). */
-  filterMode?: 'hide' | 'dim'
-  /** True while a page mutation is in flight; disables the selection bar. */
-  busy?: boolean
-  /** When true (default), navigating to a page expands/scrolls to reveal it. */
-  followActive?: boolean
-  /** Global display sort (display-only; never rewrites server `position`). */
-  treeSort?: TreeSort
-  /** Row density ('relaxed' = 30px, 'dense' = 26px). */
-  treeDensity?: TreeDensity
-  /** Backlink/reference count pill visibility (default off). */
-  showBacklinkCounts?: boolean
-  /** Vertical indent guide lines visibility (default on). */
-  showTreeGuides?: boolean
-}
-
-type ContextMenuState =
-  | { kind: 'root'; x: number; y: number }
-  | {
-      kind: 'page'
-      pageId: string
-      pageIds: string[]
-      x: number
-      y: number
-    }
-
-/** Imperative helpers the composition root drives through the ref. */
-export interface PageTreeImperative {
-  expandPage: (pageId: string) => void
-  restoreFocus: (preferredId: string | null) => void
-  getSelectedIds: () => string[]
-  clearSelection: () => void
-  locatePage: (pageId: string) => void
-  expandAll: () => void
-  collapseAll: () => void
-}
+export type { MoveTarget, PageTreeControllerHooks, PageTreeImperative }
 
 /**
  * Declarative page tree powered by `react-arborist@5.3.4` and `tree-model.ts`.
@@ -207,6 +130,28 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     initialOpenStateRef.current = map
   }
   const initialOpenState = initialOpenStateRef.current
+
+  // Apply late-arriving session-restored expansion once (App.tsx populates
+  // seedExpandedIds in a post-load effect after <PageTree> has mounted).
+  const appliedSeedRef = useRef<ReadonlySet<string> | null>(
+    seedExpandedIds && seedExpandedIds.size > 0 ? seedExpandedIds : null
+  )
+  useEffect(() => {
+    if (!seedExpandedIds || seedExpandedIds.size === 0) return
+    if (appliedSeedRef.current === seedExpandedIds) return
+    const tree = treeRef.current
+    if (!tree) return
+    appliedSeedRef.current = seedExpandedIds
+    suppressToggleEmitRef.current = true
+    try {
+      for (const id of seedExpandedIds) {
+        tree.open(id, false)
+      }
+      tree.redrawList()
+    } finally {
+      suppressToggleEmitRef.current = false
+    }
+  }, [seedExpandedIds])
 
   // Controlled forest data — memoized so unrelated state updates never rebuild.
   const forest = useMemo(
@@ -328,9 +273,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const tree = treeRef.current
       if (!tree) return
       runBulkToggle(() => {
-        tree.openParents(pageId)
+        void tree.scrollTo(pageId, 'smart')
       })
-      void tree.scrollTo(pageId, 'smart')
       tree.focus(pageId)
     },
     [runBulkToggle]
@@ -388,9 +332,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     const tree = treeRef.current
     if (!tree) return
     runBulkToggle(() => {
-      tree.openParents(activePageId)
+      void tree.scrollTo(activePageId, 'smart')
     })
-    void tree.scrollTo(activePageId, 'smart')
     followedActiveRef.current = activePageId
   }, [activePageId, followActive, pages, runBulkToggle])
 
@@ -477,7 +420,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (effectiveTreeSort(parentId, treeSort, branchSorts) !== 'manual') return
       const checker = buildDescendantChecker(currentPages)
       const deduped = dedupeAncestorIds(currentPages, dragIds)
-      const validIds = deduped.filter((id) => {
+      const allValid = deduped.every((id) => {
         const page = currentPages.find((p) => p.id === id)
         if (!page) return false
         if (effectiveTreeSort(page.parentId ?? null, treeSort, branchSorts) !== 'manual') {
@@ -485,14 +428,14 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         }
         return parentId === null || !checker(id, parentId)
       })
-      if (validIds.length === 0) return
+      if (deduped.length === 0 || !allValid) return
 
       const siblingIds = currentPages
         .filter((p) => (p.parentId ?? null) === parentId)
         .sort(comparePages)
         .map((p) => p.id)
 
-      const orderSet = new Set(validIds)
+      const orderSet = new Set(deduped)
       const orderedIds = flattenForestOrder(currentPages).filter((id) => orderSet.has(id))
       const moves: BatchMovePageInput[] = planBatchDropMoves(
         siblingIds,
@@ -540,7 +483,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
     const allowed = allowedSelectionIdsRef.current
-    setSelectedIds(new Set(nodes.map((n) => n.id).filter((id) => allowed.has(id))))
+    const rawIds = treeRef.current ? [...treeRef.current.selectedIds] : nodes.map((n) => n.id)
+    setSelectedIds(new Set(rawIds.filter((id) => allowed.has(id))))
   }, [])
 
   // Keyboard hierarchy & clipboard helpers
@@ -1108,9 +1052,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             disableDrag={(data) =>
               effectiveTreeSort(data.page.parentId ?? null, treeSort, branchSorts) !== 'manual'
             }
-            disableDrop={({ parentNode }) =>
-              effectiveTreeSort(parentNode?.id ?? null, treeSort, branchSorts) !== 'manual'
-            }
+            disableDrop={({ parentNode, dragNodes }) => {
+              const targetParentId = parentNode?.id ?? null
+              if (effectiveTreeSort(targetParentId, treeSort, branchSorts) !== 'manual') return true
+              const checker = buildDescendantChecker(pagesRef.current)
+              return dragNodes.some((dn) => {
+                if (
+                  effectiveTreeSort(dn.data.page.parentId ?? null, treeSort, branchSorts) !==
+                  'manual'
+                ) {
+                  return true
+                }
+                return targetParentId !== null && checker(dn.id, targetParentId)
+              })
+            }}
             onMove={handleMove}
             onRename={handleRename}
             onSelect={handleSelect}

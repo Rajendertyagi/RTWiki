@@ -466,4 +466,267 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     await new Promise((r) => setTimeout(r, 180))
     expect(prefetchSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('Selection: preserves intentional collapsed-descendant selection and ancestor badges across sibling clicks', () => {
+    const pages = [
+      summary('folder', { title: 'Parent Folder', position: 0 }),
+      summary('child', { title: 'Nested Child', parentId: 'folder', position: 0 }),
+      summary('sibling', { title: 'Root Sibling', position: 1 })
+    ]
+    const treeRef = createRef<PageTreeImperative>()
+    const hooks = makeHooks()
+
+    const container = mountTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId="sibling"
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set(['folder'])}
+      />
+    )
+
+    // Select child while folder is expanded.
+    const childRow = container.querySelector<HTMLElement>('[data-page-id="child"] > div')
+    expect(childRow).not.toBeNull()
+    act(() => {
+      childRow?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    expect(treeRef.current?.getSelectedIds()).toEqual(['child'])
+
+    // Collapse folder -> child stays selected and folder displays collapsed selection badge "1".
+    const expander = container.querySelector<HTMLButtonElement>(
+      '[data-page-id="folder"] [data-testid="tree-expander"]'
+    )
+    expect(expander).not.toBeNull()
+    act(() => {
+      expander?.click()
+    })
+    expect(container.querySelector('[data-page-id="child"]')).toBeNull()
+    expect(
+      container.querySelector('[data-page-id="folder"] [data-badge-kind="selection"]')?.textContent
+    ).toBe('1')
+
+    // Ctrl+click visible root sibling -> collapsed child must stay selected alongside sibling.
+    const siblingRow = container.querySelector<HTMLElement>('[data-page-id="sibling"] > div')
+    expect(siblingRow).not.toBeNull()
+    act(() => {
+      siblingRow?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    expect(treeRef.current?.getSelectedIds().sort()).toEqual(['child', 'sibling'])
+    expect(
+      container.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('2')
+    expect(
+      container.querySelector('[data-page-id="folder"] [data-badge-kind="selection"]')?.textContent
+    ).toBe('1')
+  })
+
+  it('Navigation: Follow Active reveals collapsed descendants without stealing editor focus', () => {
+    const pages = [
+      summary('folder', { title: 'Folder', position: 0 }),
+      summary('deep', { title: 'Deep Note', parentId: 'folder', position: 0 }),
+      summary('other', { title: 'Other', position: 1 })
+    ]
+    const hooks = makeHooks()
+    const editorInput = document.createElement('input')
+    document.body.appendChild(editorInput)
+    try {
+      const container = mountTree(
+        <PageTreeComp
+          pages={pages}
+          activePageId="other"
+          onOpen={() => {}}
+          hooks={hooks}
+          followActive={true}
+        />
+      )
+      editorInput.focus()
+      expect(document.activeElement).toBe(editorInput)
+
+      // Navigating to collapsed descendant expands folder but must leave focus in editor.
+      rerenderTree(
+        <PageTreeComp
+          pages={pages}
+          activePageId="deep"
+          onOpen={() => {}}
+          hooks={hooks}
+          followActive={true}
+        />
+      )
+      expect(container.querySelector('[data-page-id="deep"]')).not.toBeNull()
+      expect(document.activeElement).toBe(editorInput)
+    } finally {
+      editorInput.remove()
+    }
+  })
+
+  it('Inline rename: guards IME Enter, supports Escape cancel, blur commit, and failed saves', async () => {
+    const pages = [summary('a', { title: 'Original', version: 5, position: 0 })]
+    const onRename = mock(async () => false)
+    const hooks = makeHooks({ onRename })
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="a" onOpen={() => {}} hooks={hooks} />
+    )
+    const host = container.querySelector<HTMLElement>('[data-testid="page-tree"]')
+
+    // 1. Escape cancels without calling onRename.
+    act(() => {
+      host?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    let input = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(input).not.toBeNull()
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onRename).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
+
+    // 2. IME composition Enter (isComposing / keyCode 229) must not submit.
+    act(() => {
+      host?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+    input = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(input).not.toBeNull()
+    act(() => {
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          'value'
+        )?.set
+        setter?.call(input, 'Draft IME')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        const imeEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+        Object.defineProperty(imeEvent, 'isComposing', { value: true })
+        input.dispatchEvent(imeEvent)
+      }
+    })
+    expect(onRename).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).not.toBeNull()
+
+    // 3. Blur commits with captured version; failed save (returns false) keeps authoritative title.
+    await act(async () => {
+      input?.blur()
+      await Promise.resolve()
+    })
+    expect(onRename).toHaveBeenCalledTimes(1)
+    expect(onRename).toHaveBeenCalledWith('a', 'Draft IME', 5)
+    expect(container.querySelector('[data-testid="tree-row-title"]')?.textContent).toBe('Original')
+  })
+
+  it('Expansion: deeply nested tree persists one snapshot per bulk op and restores session after search clear', () => {
+    const pages: PageSummary[] = []
+    for (let i = 0; i < 12; i++) {
+      pages.push(
+        summary(`n${i}`, {
+          title: i === 11 ? 'Deep Needle' : `Branch ${i}`,
+          parentId: i === 0 ? null : `n${i - 1}`,
+          position: 0
+        })
+      )
+    }
+    const treeRef = createRef<PageTreeImperative>()
+    const onExpandedChange = mock((_ids: ReadonlySet<string>) => {})
+    const hooks = makeHooks()
+
+    const container = mountTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set(['n0'])}
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    onExpandedChange.mockClear()
+
+    // Bulk expand all 11 nested parents emits exactly 1 snapshot.
+    act(() => {
+      treeRef.current?.expandAll()
+    })
+    expect(onExpandedChange).toHaveBeenCalledTimes(1)
+    expect(onExpandedChange.mock.calls[0]?.[0]?.size).toBe(11)
+
+    // Bulk collapse all emits exactly 1 empty snapshot.
+    onExpandedChange.mockClear()
+    act(() => {
+      treeRef.current?.collapseAll()
+    })
+    expect(onExpandedChange).toHaveBeenCalledTimes(1)
+    expect(onExpandedChange.mock.calls[0]?.[0]?.size).toBe(0)
+
+    // Search in hide mode temporarily reveals Deep Needle without emitting expansion;
+    // clearing search returns to collapsed state.
+    onExpandedChange.mockClear()
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        filter="Deep Needle"
+        filterMode="hide"
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    expect(container.querySelector('[data-page-id="n11"]')).not.toBeNull()
+    expect(onExpandedChange).not.toHaveBeenCalled()
+
+    rerenderTree(
+      <PageTreeComp
+        ref={treeRef}
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        filter=""
+        filterMode="hide"
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    expect(container.querySelector('[data-page-id="n11"]')).toBeNull()
+    expect(onExpandedChange).not.toHaveBeenCalled()
+  })
+
+  it('Session restoration: applies late-arriving seedExpandedIds after initial mount without extra persist writes', () => {
+    const pages = [
+      summary('p1', { title: 'Parent 1', position: 0 }),
+      summary('c1', { title: 'Child 1', parentId: 'p1', position: 0 })
+    ]
+    const onExpandedChange = mock((_ids: ReadonlySet<string>) => {})
+    const hooks = makeHooks()
+    // Initial render mimics App.tsx before post-load session restoration runs.
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set()}
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    expect(container.querySelector('[data-page-id="c1"]')).toBeNull()
+
+    // Session restoration populates seedExpandedIds on the next render.
+    rerenderTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set(['p1'])}
+        onExpandedChange={onExpandedChange}
+      />
+    )
+    expect(container.querySelector('[data-page-id="c1"]')).not.toBeNull()
+    expect(container.querySelector('[data-page-id="p1"]')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    )
+    expect(onExpandedChange).not.toHaveBeenCalled()
+  })
 })
