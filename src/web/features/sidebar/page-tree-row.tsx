@@ -487,3 +487,34 @@ export function buildMoveTargets(pages: PageSummary[]): Array<{ id: string; labe
       label: `${page.title || UI_TEXT.untitledPage} (${pageTypeLabel(page.pageType)})`
     }))
 }
+
+/**
+ * Schedules a focus-restoration callback after Arborist's `TreeApi.submit()`
+ * finishes `dispatch(edit(null))` and its internal `setTimeout(() => onFocus())`,
+ * canceling any pending timer/frame on re-schedule or component unmount.
+ */
+export function usePostEditFocusRestore(): (task: () => void) => void {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const frameRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current)
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+    },
+    []
+  )
+  return useMemo(
+    () => (task: () => void) => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current)
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null
+        frameRef.current = requestAnimationFrame(() => {
+          frameRef.current = null
+          task()
+        })
+      }, 0)
+    },
+    []
+  )
+}

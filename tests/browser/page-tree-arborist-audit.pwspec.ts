@@ -219,6 +219,12 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
 
       const afterSave = (await listPages(request)).find((p) => p.id === target.id)
       expect(afterSave?.title).toBe(renamedTitle)
+      await expect(input).toHaveCount(0)
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute('data-page-id') ?? null)
+        )
+        .toBe(target.id)
 
       // Start F2 rename (captures current version), externally mutate via API, then submit -> 409 Conflict.
       await rowById(page, target.id).focus()
@@ -239,9 +245,17 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       const conflictResp = await conflictRespPromise
       expect(conflictResp.status()).toBe(409)
 
-      // Backend must still hold the external concurrent edit, not the stale overwrite.
+      // Backend must still hold the external concurrent edit, not the stale overwrite,
+      // and focus must return to the tree row after the failed rename closes edit mode.
       const afterConflict = (await listPages(request)).find((p) => p.id === target.id)
       expect(afterConflict?.title).toBe(externalTitle)
+      await expect(input).toHaveCount(0)
+      await expect(rowById(page, target.id).getByTestId('tree-row-title')).toHaveText(externalTitle)
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute('data-page-id') ?? null)
+        )
+        .toBe(target.id)
     } finally {
       await deletePages(request, created)
     }

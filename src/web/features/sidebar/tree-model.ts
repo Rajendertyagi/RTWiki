@@ -367,24 +367,37 @@ export interface TreeDropValidationContext {
   hasBatchMove: boolean
 }
 
+/**
+ * Shared all-or-nothing drop validator used by both `isTreeDropDisabled` (hover
+ * eligibility) and `planValidatedTreeDrop` (drop execution) so they never disagree.
+ */
+function validateDropTargets(
+  ctx: TreeDropValidationContext,
+  dragIds: readonly string[],
+  parentId: string | null
+): string[] | null {
+  if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return null
+  const deduped = dedupeAncestorIds(ctx.pages, dragIds)
+  if (deduped.length === 0) return null
+  if (deduped.length > 1 && !ctx.hasBatchMove) return null
+  const allValid = deduped.every((id) => {
+    const page = ctx.pageById.get(id)
+    if (!page) return false
+    if (effectiveTreeSort(page.parentId ?? null, ctx.treeSort, ctx.branchSorts) !== 'manual') {
+      return false
+    }
+    return parentId === null || !ctx.isDescendant(id, parentId)
+  })
+  return allValid ? deduped : null
+}
+
 /** Returns true when dropping `dragIds` under `parentId` is disallowed. */
 export function isTreeDropDisabled(
   ctx: TreeDropValidationContext,
   dragIds: readonly string[],
   parentId: string | null
 ): boolean {
-  if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return true
-  if (!ctx.hasBatchMove && dragIds.length > 1 && dedupeAncestorIds(ctx.pages, dragIds).length > 1) {
-    return true
-  }
-  return dragIds.some((id) => {
-    const page = ctx.pageById.get(id)
-    if (!page) return true
-    if (effectiveTreeSort(page.parentId ?? null, ctx.treeSort, ctx.branchSorts) !== 'manual') {
-      return true
-    }
-    return parentId !== null && ctx.isDescendant(id, parentId)
-  })
+  return validateDropTargets(ctx, dragIds, parentId) === null
 }
 
 /** Validates an all-or-nothing tree drop and plans sequential batch moves. */
@@ -394,18 +407,8 @@ export function planValidatedTreeDrop(
   parentId: string | null,
   index: number
 ): BatchMovePageInput[] {
-  if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return []
-  const deduped = dedupeAncestorIds(ctx.pages, dragIds)
-  const allValid = deduped.every((id) => {
-    const page = ctx.pageById.get(id)
-    if (!page) return false
-    if (effectiveTreeSort(page.parentId ?? null, ctx.treeSort, ctx.branchSorts) !== 'manual') {
-      return false
-    }
-    return parentId === null || !ctx.isDescendant(id, parentId)
-  })
-  if (deduped.length === 0 || !allValid) return []
-  if (deduped.length > 1 && !ctx.hasBatchMove) return []
+  const deduped = validateDropTargets(ctx, dragIds, parentId)
+  if (!deduped) return []
 
   const siblingIds = ctx.pages
     .filter((p) => (p.parentId ?? null) === parentId)

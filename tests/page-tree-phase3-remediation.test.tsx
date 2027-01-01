@@ -920,8 +920,7 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
 
     await act(async () => {
       input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-      await Promise.resolve()
-      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 30))
     })
 
     expect(onRename).toHaveBeenCalledWith('p1', 'Rejected New Title', 4)
@@ -965,6 +964,26 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(planValidatedTreeDrop(withBatch, ['a', 'b'], null, 3)).toEqual([
       { id: 'a', newParentId: null, newPosition: 2 },
       { id: 'b', newParentId: null, newPosition: 2 }
+    ])
+
+    // Parity: dragging a manual-branch parent together with its child under a non-manual
+    // branch sort must produce identical eligibility and execution results.
+    const nestedPages = [
+      summary('p', { title: 'Parent', position: 0 }),
+      summary('c', { title: 'Child', parentId: 'p', position: 0 }),
+      summary('t', { title: 'Target', position: 1 })
+    ]
+    const nestedCtx = {
+      pages: nestedPages,
+      pageById: new Map(nestedPages.map((p) => [p.id, p])),
+      isDescendant: buildDescendantChecker(nestedPages),
+      treeSort: 'manual' as const,
+      branchSorts: new Map([['p', 'title-asc' as const]]),
+      hasBatchMove: false
+    }
+    expect(isTreeDropDisabled(nestedCtx, ['p', 'c'], null)).toBe(false)
+    expect(planValidatedTreeDrop(nestedCtx, ['p', 'c'], null, 2)).toEqual([
+      { id: 'p', newParentId: null, newPosition: 1 }
     ])
   })
 })

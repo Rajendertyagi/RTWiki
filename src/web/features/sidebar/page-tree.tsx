@@ -32,7 +32,8 @@ import {
   type TreeRenderContextValue,
   TreeRow,
   titleOnlySearchMatch,
-  typeFromAction
+  typeFromAction,
+  usePostEditFocusRestore
 } from './page-tree-row.js'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
 import {
@@ -129,6 +130,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   onExpandedChangeRef.current = onExpandedChange
   const suppressToggleEmitRef = useRef(false)
   const renameVersionRef = useRef<Map<string, number>>(new Map())
+  const schedulePostEditFocus = usePostEditFocusRestore()
 
   // Seed initialOpenState once on mount from session-restored expanded ids.
   const initialOpenStateRef = useRef<Record<string, boolean> | null>(null)
@@ -515,7 +517,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         treeRef.current?.redrawList(treeRef.current.get(id)?.rowIndex ?? 0)
       }
       if (hadTreeFocus) {
-        queueMicrotask(() => {
+        schedulePostEditFocus(() => {
+          if (treeRef.current?.isEditing) return
           const active = document.activeElement
           if (!active || active === document.body || containerRef.current?.contains(active)) {
             restoreFocus(id)
@@ -523,7 +526,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         })
       }
     },
-    [hooks, restoreFocus]
+    [hooks, restoreFocus, schedulePostEditFocus]
   )
 
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
