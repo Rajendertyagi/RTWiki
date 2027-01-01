@@ -5,7 +5,7 @@
  * Keeps hierarchy assembly, display sorting, cycle/orphan safety, descendant
  * checks, and positional keyboard moves reusable across tree hosts and tests.
  */
-import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import type { BatchMovePageInput, PageSummary } from '@rtwiki/shared/contracts/pages'
 import { UI_TEXT } from '../../config/index.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 
@@ -356,4 +356,63 @@ export function computeAllowedSelectionIds(
     }
   }
   return allowed
+}
+
+export interface TreeDropValidationContext {
+  pages: readonly PageSummary[]
+  pageById: ReadonlyMap<string, PageSummary>
+  isDescendant: (ancestorId: string, candidateId: string) => boolean
+  treeSort: TreeSort
+  branchSorts: ReadonlyMap<string, TreeSort>
+  hasBatchMove: boolean
+}
+
+/** Returns true when dropping `dragIds` under `parentId` is disallowed. */
+export function isTreeDropDisabled(
+  ctx: TreeDropValidationContext,
+  dragIds: readonly string[],
+  parentId: string | null
+): boolean {
+  if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return true
+  if (!ctx.hasBatchMove && dragIds.length > 1 && dedupeAncestorIds(ctx.pages, dragIds).length > 1) {
+    return true
+  }
+  return dragIds.some((id) => {
+    const page = ctx.pageById.get(id)
+    if (!page) return true
+    if (effectiveTreeSort(page.parentId ?? null, ctx.treeSort, ctx.branchSorts) !== 'manual') {
+      return true
+    }
+    return parentId !== null && ctx.isDescendant(id, parentId)
+  })
+}
+
+/** Validates an all-or-nothing tree drop and plans sequential batch moves. */
+export function planValidatedTreeDrop(
+  ctx: TreeDropValidationContext,
+  dragIds: readonly string[],
+  parentId: string | null,
+  index: number
+): BatchMovePageInput[] {
+  if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return []
+  const deduped = dedupeAncestorIds(ctx.pages, dragIds)
+  const allValid = deduped.every((id) => {
+    const page = ctx.pageById.get(id)
+    if (!page) return false
+    if (effectiveTreeSort(page.parentId ?? null, ctx.treeSort, ctx.branchSorts) !== 'manual') {
+      return false
+    }
+    return parentId === null || !ctx.isDescendant(id, parentId)
+  })
+  if (deduped.length === 0 || !allValid) return []
+  if (deduped.length > 1 && !ctx.hasBatchMove) return []
+
+  const siblingIds = ctx.pages
+    .filter((p) => (p.parentId ?? null) === parentId)
+    .sort(comparePages)
+    .map((p) => p.id)
+
+  const orderSet = new Set(deduped)
+  const orderedIds = flattenForestOrder(ctx.pages).filter((id) => orderSet.has(id))
+  return planBatchDropMoves(siblingIds, orderedIds, parentId, index)
 }

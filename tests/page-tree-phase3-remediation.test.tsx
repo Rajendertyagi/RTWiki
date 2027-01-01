@@ -7,6 +7,11 @@ import type {
   PageTreeControllerHooks,
   PageTreeImperative
 } from '../src/web/features/sidebar/page-tree.js'
+import {
+  buildDescendantChecker,
+  isTreeDropDisabled,
+  planValidatedTreeDrop
+} from '../src/web/features/sidebar/tree-model.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 let MantineProviderComp: typeof import('@mantine/core').MantineProvider
@@ -833,4 +838,133 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       )
     })
   }
+
+  it('Re-audit P1: Follow Active does not latch while active page is hidden by filter and retries when filter clears without stealing editor focus', async () => {
+    const pages = [
+      summary('root', { title: 'Root Folder', position: 0 }),
+      summary('child', { title: 'Hidden Target', parentId: 'root', position: 0 }),
+      summary('other', { title: 'Visible Alpha', position: 1 })
+    ]
+    const hooks = makeHooks()
+    const editor = document.createElement('textarea')
+    document.body.appendChild(editor)
+    editor.focus()
+
+    try {
+      const container = mountTree(
+        <PageTreeComp
+          pages={pages}
+          activePageId="child"
+          onOpen={() => {}}
+          hooks={hooks}
+          followActive
+          filter="Alpha"
+          filterMode="hide"
+        />
+      )
+
+      // Active page is excluded by the hide filter: parent must stay collapsed and child absent.
+      expect(container.querySelector('[role="treeitem"][data-page-id="child"]')).toBeNull()
+      expect(document.activeElement).toBe(editor)
+
+      // Clearing the filter must retry Follow Active, open 'root', and reveal 'child' without stealing focus.
+      rerenderTree(
+        <PageTreeComp
+          pages={pages}
+          activePageId="child"
+          onOpen={() => {}}
+          hooks={hooks}
+          followActive
+          filter=""
+          filterMode="hide"
+        />
+      )
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+
+      expect(container.querySelector('[role="treeitem"][data-page-id="child"]')).not.toBeNull()
+      expect(document.activeElement).toBe(editor)
+    } finally {
+      editor.remove()
+    }
+  })
+
+  it('failed rename retains authoritative title, handles rejection cleanly, and restores tree focus', async () => {
+    const pages = [summary('p1', { title: 'Authoritative Title', version: 4, position: 0 })]
+    const onRename = mock(async () => false)
+    const hooks = makeHooks({ onRename })
+
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="p1" onOpen={() => {}} hooks={hooks} />
+    )
+
+    const row = container.querySelector<HTMLElement>('[role="treeitem"][data-page-id="p1"]')
+    expect(row).not.toBeNull()
+
+    // Trigger inline rename via F2.
+    act(() => {
+      row?.focus()
+      row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }))
+    })
+
+    const input = container.querySelector<HTMLInputElement>('[data-testid="tree-rename-input"]')
+    expect(input).not.toBeNull()
+
+    await act(async () => {
+      if (!input) return
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, 'Rejected New Title')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    await act(async () => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onRename).toHaveBeenCalledWith('p1', 'Rejected New Title', 4)
+    expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
+    const titleEl = container.querySelector(
+      '[role="treeitem"][data-page-id="p1"] [data-testid="tree-row-title"]'
+    )
+    expect(titleEl?.textContent?.trim()).toBe('Authoritative Title')
+    expect(container.contains(document.activeElement)).toBe(true)
+  })
+
+  it('rejects multi-row drop completely when onDropMoves is unavailable (no single-page fallback)', () => {
+    const pages = [
+      summary('a', { title: 'A', position: 0 }),
+      summary('b', { title: 'B', position: 1 }),
+      summary('c', { title: 'C', position: 2 })
+    ]
+    const pageById = new Map(pages.map((p) => [p.id, p]))
+    const baseCtx = {
+      pages,
+      pageById,
+      isDescendant: buildDescendantChecker(pages),
+      treeSort: 'manual' as const,
+      branchSorts: new Map(),
+      hasBatchMove: false
+    }
+
+    // Multi-row drop without batch callback must be disabled and plan zero moves.
+    expect(isTreeDropDisabled(baseCtx, ['a', 'b'], null)).toBe(true)
+    expect(planValidatedTreeDrop(baseCtx, ['a', 'b'], null, 3)).toEqual([])
+
+    // Single-row drop without batch callback remains allowed.
+    expect(isTreeDropDisabled(baseCtx, ['a'], null)).toBe(false)
+    expect(planValidatedTreeDrop(baseCtx, ['a'], null, 3)).toEqual([
+      { id: 'a', newParentId: null, newPosition: 2 }
+    ])
+
+    // Multi-row drop with batch callback enabled plans all moves.
+    const withBatch = { ...baseCtx, hasBatchMove: true }
+    expect(isTreeDropDisabled(withBatch, ['a', 'b'], null)).toBe(false)
+    expect(planValidatedTreeDrop(withBatch, ['a', 'b'], null, 3)).toEqual([
+      { id: 'a', newParentId: null, newPosition: 2 },
+      { id: 'b', newParentId: null, newPosition: 2 }
+    ])
+  })
 })

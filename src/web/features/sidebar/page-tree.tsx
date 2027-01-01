@@ -1,5 +1,5 @@
 import { UnstyledButton } from '@mantine/core'
-import type { BatchMovePageInput, PageSummary } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   forwardRef,
   type JSX,
@@ -39,14 +39,14 @@ import {
   ancestorChain,
   buildDescendantChecker,
   buildForest,
-  comparePages,
   computeAllowedSelectionIds,
   type DropMove,
   dedupeAncestorIds,
   effectiveTreeSort,
   type ForestNode,
   flattenForestOrder,
-  planBatchDropMoves,
+  isTreeDropDisabled,
+  planValidatedTreeDrop,
   resolveIndentMove,
   resolveOutdentMove,
   selectedDescendantCounts,
@@ -330,22 +330,46 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     [expandPage, restoreFocus, getSelectedIds, clearSelection, locatePage, expandAll, collapseAll]
   )
 
-  // Follow Active Page: resolve through canonical pages, open ancestors, then scroll.
+  // Follow Active Page: only follow when activePageId is visible in the current
+  // filter view, open ancestors once, and latch only after the node is visible.
   const followedActiveRef = useRef<string | null>(null)
   useEffect(() => {
     if (!followActive || !activePageId) {
       followedActiveRef.current = null
       return
     }
+    if (!allowedSelectionIds.has(activePageId)) {
+      if (followedActiveRef.current === activePageId) {
+        followedActiveRef.current = null
+      }
+      return
+    }
     if (followedActiveRef.current === activePageId) return
-    if (!pages.some((p) => p.id === activePageId)) return
     const tree = treeRef.current
     if (!tree) return
+
+    let cancelled = false
+    let scrollPromise: Promise<void> | undefined
     runBulkToggle(() => {
-      void tree.scrollTo(activePageId, 'smart')
+      scrollPromise = tree.scrollTo(activePageId, 'smart')
     })
-    followedActiveRef.current = activePageId
-  }, [activePageId, followActive, pages, runBulkToggle])
+
+    if (tree.get(activePageId) !== null) {
+      followedActiveRef.current = activePageId
+      return
+    }
+
+    void scrollPromise?.then(() => {
+      if (cancelled) return
+      if (treeRef.current?.get(activePageId) !== null) {
+        followedActiveRef.current = activePageId
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activePageId, followActive, allowedSelectionIds, runBulkToggle])
 
   // Reconcile Arborist's authoritative selection against deleted and filter-hidden pages.
   useEffect(() => {
@@ -434,46 +458,29 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       parentId: string | null
       index: number
     }): Promise<void> => {
-      const currentPages = pagesRef.current
-      if (effectiveTreeSort(parentId, treeSort, branchSorts) !== 'manual') return
-      const checker = descendantCheckerRef.current
-      const byId = pageByIdRef.current
-      const deduped = dedupeAncestorIds(currentPages, dragIds)
-      const allValid = deduped.every((id) => {
-        const page = byId.get(id)
-        if (!page) return false
-        if (effectiveTreeSort(page.parentId ?? null, treeSort, branchSorts) !== 'manual') {
-          return false
-        }
-        return parentId === null || !checker(id, parentId)
-      })
-      if (deduped.length === 0 || !allValid) return
-
-      const siblingIds = currentPages
-        .filter((p) => (p.parentId ?? null) === parentId)
-        .sort(comparePages)
-        .map((p) => p.id)
-
-      const orderSet = new Set(deduped)
-      const orderedIds = flattenForestOrder(currentPages).filter((id) => orderSet.has(id))
-      const moves: BatchMovePageInput[] = planBatchDropMoves(
-        siblingIds,
-        orderedIds,
+      const moves = planValidatedTreeDrop(
+        {
+          pages: pagesRef.current,
+          pageById: pageByIdRef.current,
+          isDescendant: descendantCheckerRef.current,
+          treeSort,
+          branchSorts,
+          hasBatchMove: Boolean(hooks.onDropMoves)
+        },
+        dragIds,
         parentId,
         index
       )
       if (moves.length === 0) return
       if (parentId !== null) expandPage(parentId)
-
-      if (moves.length === 1 || !hooks.onDropMoves) {
+      if (moves.length === 1) {
         const only = moves[0]
         if (only !== undefined) {
           await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
         }
         return
       }
-
-      await hooks.onDropMoves(moves)
+      await hooks.onDropMoves?.(moves)
     },
     [treeSort, branchSorts, expandPage, hooks]
   )
@@ -495,9 +502,28 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const capturedVersion = renameVersionRef.current.get(id)
       renameVersionRef.current.delete(id)
       const expectedVersion = capturedVersion ?? pageByIdRef.current.get(id)?.version
-      await hooks.onRename(id, name, expectedVersion)
+      const hadTreeFocus = Boolean(
+        document.activeElement && containerRef.current?.contains(document.activeElement)
+      )
+      let saved = false
+      try {
+        saved = await hooks.onRename(id, name, expectedVersion)
+      } catch {
+        saved = false
+      }
+      if (!saved) {
+        treeRef.current?.redrawList(treeRef.current.get(id)?.rowIndex ?? 0)
+      }
+      if (hadTreeFocus) {
+        queueMicrotask(() => {
+          const active = document.activeElement
+          if (!active || active === document.body || containerRef.current?.contains(active)) {
+            restoreFocus(id)
+          }
+        })
+      }
     },
-    [hooks]
+    [hooks, restoreFocus]
   )
 
   const handleSelect = useCallback((nodes: NodeApi<ForestNode>[]): void => {
@@ -1069,20 +1095,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             disableDrag={(data) =>
               effectiveTreeSort(data.page.parentId ?? null, treeSort, branchSorts) !== 'manual'
             }
-            disableDrop={({ parentNode, dragNodes }) => {
-              const targetParentId = parentNode?.id ?? null
-              if (effectiveTreeSort(targetParentId, treeSort, branchSorts) !== 'manual') return true
-              const checker = descendantCheckerRef.current
-              return dragNodes.some((dn) => {
-                if (
-                  effectiveTreeSort(dn.data.page.parentId ?? null, treeSort, branchSorts) !==
-                  'manual'
-                ) {
-                  return true
-                }
-                return targetParentId !== null && checker(dn.id, targetParentId)
-              })
-            }}
+            disableDrop={({ parentNode, dragNodes }) =>
+              isTreeDropDisabled(
+                {
+                  pages: pagesRef.current,
+                  pageById: pageByIdRef.current,
+                  isDescendant: descendantCheckerRef.current,
+                  treeSort,
+                  branchSorts,
+                  hasBatchMove: Boolean(hooks.onDropMoves)
+                },
+                dragNodes.map((dn) => dn.id),
+                parentNode?.id ?? null
+              )
+            }
             onMove={handleMove}
             onRename={handleRename}
             onSelect={handleSelect}
