@@ -1,11 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { closestCenter, DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
-import {
-  horizontalListSortingStrategy,
-  rectSortingStrategy,
-  SortableContext,
-  useSortable
-} from '@dnd-kit/sortable'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   act,
@@ -15,12 +8,17 @@ import {
   useRef,
   useState
 } from 'react'
-import { type NodeApi, type NodeRendererProps, Tree, type TreeApi } from 'react-arborist'
-import { createRoot, type Root } from 'react-dom/client'
+import type { NodeApi, NodeRendererProps, TreeApi } from 'react-arborist'
+import type { Root } from 'react-dom/client'
 import { LAYOUT } from '../src/web/config/index.js'
 import { buildForest, type ForestNode } from '../src/web/features/sidebar/tree-model.js'
 import type { TreeDensity, TreeSort } from '../src/web/features/workspace/layout-preferences.js'
 import { sharedDom } from './utils/dom-harness.js'
+
+let TreeComponent: typeof import('react-arborist').Tree
+let createRootFn: typeof import('react-dom/client').createRoot
+let dndCore: typeof import('@dnd-kit/core')
+let dndSortable: typeof import('@dnd-kit/sortable')
 
 const TITLE_ONLY_MATCH = (node: NodeApi<ForestNode>, term: string): boolean => {
   const q = term.trim().toLowerCase()
@@ -305,7 +303,7 @@ function ArboristSpikeTree({
       style={{ width, height, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       onKeyDownCapture={handleKeyDownCapture}
     >
-      <Tree<ForestNode>
+      <TreeComponent<ForestNode>
         ref={(api) => {
           const next = api ?? null
           treeRef.current = next
@@ -337,7 +335,7 @@ function ArboristSpikeTree({
             onActiveChange={setActive}
           />
         )}
-      </Tree>
+      </TreeComponent>
     </div>
   )
 }
@@ -345,7 +343,7 @@ function ArboristSpikeTree({
 const EMPTY_SET: ReadonlySet<string> = new Set()
 
 function SortableStub({ id, testId }: { id: string; testId: string }) {
-  const { attributes, listeners, setNodeRef } = useSortable({ id })
+  const { attributes, listeners, setNodeRef } = dndSortable.useSortable({ id })
   return (
     <div ref={setNodeRef} data-testid={testId} {...attributes} {...listeners}>
       {id}
@@ -360,6 +358,8 @@ function DndCoexistenceHarness({
   pages: readonly PageSummary[]
   onFileDrop: (names: string[]) => void
 }) {
+  const { DndContext, PointerSensor, closestCenter, useSensor, useSensors } = dndCore
+  const { SortableContext, horizontalListSortingStrategy, rectSortingStrategy } = dndSortable
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }))
   return (
     <div data-testid="coexistence-shell">
@@ -396,9 +396,26 @@ function DndCoexistenceHarness({
 let container: HTMLDivElement | null = null
 let root: Root | null = null
 
-beforeAll(() => {
+const savedGlobals: Record<string, unknown> = {}
+const GLOBAL_KEYS = [
+  'IS_REACT_ACT_ENVIRONMENT',
+  'KeyboardEvent',
+  'MouseEvent',
+  'Event',
+  'HTMLElement',
+  'SVGElement',
+  'getComputedStyle',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'ResizeObserver'
+] as const
+
+beforeAll(async () => {
   const dom = sharedDom()
   const g = globalThis as unknown as Record<string, unknown>
+  for (const key of GLOBAL_KEYS) {
+    savedGlobals[key] = g[key]
+  }
   g.IS_REACT_ACT_ENVIRONMENT = true
   g.KeyboardEvent = dom.window.KeyboardEvent
   g.MouseEvent = dom.window.MouseEvent
@@ -413,6 +430,27 @@ beforeAll(() => {
       observe(): void {}
       unobserve(): void {}
       disconnect(): void {}
+    }
+  }
+  const [arboristMod, reactDomClientMod, coreMod, sortableMod] = await Promise.all([
+    import('react-arborist'),
+    import('react-dom/client'),
+    import('@dnd-kit/core'),
+    import('@dnd-kit/sortable')
+  ])
+  TreeComponent = arboristMod.Tree
+  createRootFn = reactDomClientMod.createRoot
+  dndCore = coreMod
+  dndSortable = sortableMod
+})
+
+afterAll(() => {
+  const g = globalThis as unknown as Record<string, unknown>
+  for (const key of GLOBAL_KEYS) {
+    if (savedGlobals[key] === undefined) {
+      delete g[key]
+    } else {
+      g[key] = savedGlobals[key]
     }
   }
 })
@@ -433,7 +471,7 @@ afterEach(() => {
 function mount(element: React.ReactElement): HTMLDivElement {
   container = document.createElement('div')
   document.body.appendChild(container)
-  root = createRoot(container)
+  root = createRootFn(container)
   act(() => {
     root?.render(element)
   })

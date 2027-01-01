@@ -7,20 +7,8 @@ import {
 import type { NoteColor, NoteIcon } from '@rtwiki/shared/schemas/note-identity'
 import { RESTORE_UI_TEXT } from './restore-text.js'
 
-/**
- * Shell layout dimensions. Single source of truth so the AppShell navbar
- * width, the rail column and the collapse toggle all agree.
- *
- * Slice 2 extends this with pane geometry: defaults, minimums, maximums and
- * the divider hit-area. Every resizable boundary reads these values — no
- * scattered widths in CSS or TSX. Minimums also derive the temporary
- * narrow-window collapse threshold (no fixed breakpoint).
- */
-// Base primitives for derived composite heights.
-// The band and the tab row deliberately share one value: they are the same row.
-// A taller band leaves the 40px tab row top-aligned in dead space (measured 9px
-// at 50px) while the 46x49 caption buttons fill the full band height, so the
-// tabs and the window controls stop lining up.
+/** Shell layout dimensions and resizable pane geometry — single source of truth. */
+// Base primitives: band and tab row share 40px so tabs and window controls stay aligned.
 const TAB_STRIP_HEIGHT = 40
 
 /**
@@ -487,7 +475,12 @@ export const UI_TEXT = {
   treeLocateActive: 'Locate active page',
   treeFollowActive: 'Follow active page',
   treeCollapseAll: 'Collapse all',
+  treeExpandAll: 'Expand all',
   treeSettings: 'Tree settings',
+  treeSettingsActionsGroup: 'Actions',
+  treeSettingsBehaviorGroup: 'Behavior',
+  treeSettingsViewGroup: 'View',
+  treeShowGuideLines: 'Tree guide lines',
   treeExpandSubtree: 'Expand subtree',
   treeCollapseSubtree: 'Collapse subtree',
   // Tree display sorting (plan Phase 12): the global switcher in the header
@@ -522,6 +515,9 @@ export const UI_TEXT = {
   // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
   // at the call site with the parent page's title.
   createChildAction: 'Create child under {title}',
+  createRootPageAction: 'Create new page',
+  rowActionsLabel: 'Page actions for {title}',
+  searchClearLabel: 'Clear filter',
   errorLoadingPages: 'Failed to load pages.',
   errorCreatingPage: 'Failed to create page.',
   errorDeletingPage: 'Failed to delete page.',

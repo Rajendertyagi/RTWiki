@@ -34,7 +34,7 @@ import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 import type { MoveTarget } from './page-tree.js'
 import classes from './page-tree.module.css'
-import { TREE_SORT_KEYS, TREE_SORT_LABELS } from './wb-adapter.js'
+import { TREE_SORT_KEYS, TREE_SORT_LABELS } from './tree-model.js'
 
 export type TreeContextMenuState =
   | { kind: 'root'; x: number; y: number }
@@ -149,15 +149,8 @@ const IMPORT_ITEMS: ReadonlyArray<TypeItem> = [
 ]
 
 /**
- * RTWiki's tree context menu, built on Mantine's `Menu` for a polished,
- * accessible, hover-driven experience that matches the rest of the app.
- *
- * Rendered with a zero-size fixed anchor at the cursor so the dropdown paints
- * at the click point and flips near viewport edges. Submenus open on hover
- * (no extra click) and every row carries a Tabler icon. Root space opens the
- * new-page submenu (any type) and Markdown import; a page row opens Open /
- * Insert-note-after / Insert-child-note submenus / Rename / Duplicate /
- * Delete plus Move and an Export submenu (Markdown pages export their source).
+ * RTWiki's portalled tree context menu built on Mantine's `Menu`.
+ * Root space opens new-page/import actions; page rows open per-page and multi-selection actions.
  */
 export function TreeContextMenu({
   menu,
@@ -174,12 +167,14 @@ export function TreeContextMenu({
   onExportPage
 }: TreeContextMenuProps): JSX.Element | null {
   const [query, setQuery] = useState('')
+  const [sortSubOpen, setSortSubOpen] = useState(false)
 
-  // Reset the move-to search whenever the menu identity changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: stable setter
+  // Reset transient submenu/search state whenever the menu identity changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: stable setters
   useEffect(() => {
     setQuery('')
-  }, [menu, setQuery])
+    setSortSubOpen(false)
+  }, [menu, setQuery, setSortSubOpen])
 
   if (menu === null) return null
 
@@ -215,7 +210,7 @@ export function TreeContextMenu({
 
   // Import is a submenu so future sources can slot in without changing the layout.
   const renderImportSubmenu = (): JSX.Element => (
-    <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+    <Menu.Sub openDelay={0} closeDelay={150} transitionProps={{ duration: 0 }} safeAreaPolygon>
       <Menu.Sub.Target>
         <Menu.Sub.Item leftSection={<IconFileImport size={16} />}>
           {UI_TEXT.importSubmenu}
@@ -271,7 +266,7 @@ export function TreeContextMenu({
       >
         {UI_TEXT.quickEditLabel}
       </Menu.Item>
-      <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+      <Menu.Sub openDelay={0} closeDelay={150} transitionProps={{ duration: 0 }} safeAreaPolygon>
         <Menu.Sub.Target>
           <Menu.Sub.Item leftSection={<IconArrowDownLeft size={16} />} disabled={isRoot}>
             {UI_TEXT.newAfterSubmenu}
@@ -279,7 +274,7 @@ export function TreeContextMenu({
         </Menu.Sub.Target>
         <Menu.Sub.Dropdown>{renderTypeItems(AFTER_ITEMS)}</Menu.Sub.Dropdown>
       </Menu.Sub>
-      <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+      <Menu.Sub openDelay={0} closeDelay={150} transitionProps={{ duration: 0 }} safeAreaPolygon>
         <Menu.Sub.Target>
           <Menu.Sub.Item leftSection={<IconCornerDownRight size={16} />}>
             {UI_TEXT.newChildSubmenu}
@@ -346,12 +341,26 @@ export function TreeContextMenu({
       {/* Per-branch display sort (plan Phase 12, Q14 session-only): sets an
           override for this page's children; the check mark shows the
           effective sort (override ?? global). */}
-      <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+      <Menu.Sub
+        opened={sortSubOpen}
+        onChange={setSortSubOpen}
+        openDelay={0}
+        closeDelay={200}
+        position="right-start"
+        transitionProps={{ duration: 0 }}
+        safeAreaPolygon
+      >
         <Menu.Sub.Target>
           <Menu.Sub.Item
             leftSection={<IconArrowsSort size={16} />}
             disabled={isRoot}
             data-testid="tree-sort-children"
+            onMouseEnter={() => {
+              if (!isRoot) setSortSubOpen(true)
+            }}
+            onClick={() => {
+              if (!isRoot) setSortSubOpen((prev) => !prev)
+            }}
           >
             {UI_TEXT.treeSortChildrenBy}
           </Menu.Sub.Item>
@@ -416,7 +425,13 @@ export function TreeContextMenu({
       >
         {UI_TEXT.moveDownLabel}
       </Menu.Item>
-      <Menu.Sub openDelay={80} closeDelay={120} position="right-start" safeAreaPolygon>
+      <Menu.Sub
+        openDelay={0}
+        closeDelay={150}
+        position="right-start"
+        transitionProps={{ duration: 0 }}
+        safeAreaPolygon
+      >
         <Menu.Sub.Target>
           <Menu.Sub.Item leftSection={<IconFolder size={16} />} disabled={singlePageOnlyDisabled}>
             {UI_TEXT.moveToPickerLabel}
@@ -443,7 +458,7 @@ export function TreeContextMenu({
           )}
         </Menu.Sub.Dropdown>
       </Menu.Sub>
-      <Menu.Sub openDelay={80} closeDelay={120} safeAreaPolygon>
+      <Menu.Sub openDelay={0} closeDelay={150} transitionProps={{ duration: 0 }} safeAreaPolygon>
         <Menu.Sub.Target>
           <Menu.Sub.Item
             leftSection={<IconFileExport size={16} />}

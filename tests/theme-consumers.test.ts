@@ -456,11 +456,11 @@ const THIRD_PARTY_SURFACES: readonly ThirdPartySurface[] = [
     note: 'swatch paint bridged from BlockNote vars to Mantine tokens (swatch-panel.tsx:136)'
   },
   {
-    name: 'Wunderbaum page tree',
+    name: 'React Arborist page tree',
     file: 'features/sidebar/page-tree.module.css',
     disposition: 'bridged-to-theme',
-    pattern: ['--wb-', 'var(--rtwiki-', 'var(--mantine-color-'],
-    note: 'Wunderbaum --wb-* vars bridged to RTWiki/Mantine tokens (page-tree.module.css:70-127)'
+    pattern: ['var(--rtwiki-', 'var(--mantine-color-'],
+    note: 'declarative React Arborist page tree built on RTWiki/Mantine tokens (page-tree.module.css)'
   },
   {
     name: 'CodeMirror chrome theme',

@@ -409,6 +409,11 @@ body,
   .rtwiki-scroll::-webkit-scrollbar-corner {
     background: var(--rtwiki-scrollbar-track);
   }
+
+  /* Hide WebKit/Chromium scrollbar arrow buttons for a clean sidebar rail. */
+  .rtwiki-scroll::-webkit-scrollbar-button {
+    display: none;
+  }
 }
 
 /*

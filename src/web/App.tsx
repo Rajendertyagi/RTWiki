@@ -1210,18 +1210,20 @@ export function App(): JSX.Element {
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
             followActive={layoutPrefs.followActiveTree}
-            onFollowActiveChange={(next) =>
-              persistLayoutPrefs({ ...prefsRef.current, followActiveTree: next })
+            onFollowActiveChange={(v) =>
+              persistLayoutPrefs({ ...prefsRef.current, followActiveTree: v })
             }
             treeSort={layoutPrefs.treeSort}
-            onTreeSortChange={(next) => persistLayoutPrefs({ ...prefsRef.current, treeSort: next })}
+            onTreeSortChange={(v) => persistLayoutPrefs({ ...prefsRef.current, treeSort: v })}
             treeDensity={layoutPrefs.treeDensity}
-            onTreeDensityChange={(next) =>
-              persistLayoutPrefs({ ...prefsRef.current, treeDensity: next })
-            }
+            onTreeDensityChange={(v) => persistLayoutPrefs({ ...prefsRef.current, treeDensity: v })}
             showBacklinkCounts={layoutPrefs.showBacklinkCounts}
-            onShowBacklinkCountsChange={(next) =>
-              persistLayoutPrefs({ ...prefsRef.current, showBacklinkCounts: next })
+            onShowBacklinkCountsChange={(v) =>
+              persistLayoutPrefs({ ...prefsRef.current, showBacklinkCounts: v })
+            }
+            showTreeGuides={layoutPrefs.showTreeGuides}
+            onShowTreeGuidesChange={(v) =>
+              persistLayoutPrefs({ ...prefsRef.current, showTreeGuides: v })
             }
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
@@ -1229,10 +1231,7 @@ export function App(): JSX.Element {
           />
         }
       >
-        {/* Layout pass-through only: fills .mainContent so the dashboard scroll
-          region and page workspaces bind to a definite height. Never a
-          scroll container — scrolling belongs to the dashboard region and
-          the per-page-type editor surfaces. */}
+        {/* Layout pass-through only: fills .mainContent; scrolling belongs to child panes. */}
         <Stack ref={registerMainContainer} gap={0} flex={1} mih={0} miw={0}>
           {controller.mutationError ? (
             <Alert

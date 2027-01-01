@@ -47,6 +47,8 @@ export interface LayoutPreferences {
   showBacklinkCounts: boolean
   /** Global tree display sort (plan Phase 12 switcher in the tree settings popover). */
   treeSort: TreeSort
+  /** Vertical indent guide lines on nested tree rows. Default on. */
+  showTreeGuides: boolean
 }
 
 export function defaultLayoutPreferences(): LayoutPreferences {
@@ -59,7 +61,8 @@ export function defaultLayoutPreferences(): LayoutPreferences {
     followActiveTree: true,
     treeDensity: 'relaxed',
     showBacklinkCounts: false,
-    treeSort: 'manual'
+    treeSort: 'manual',
+    showTreeGuides: true
   }
 }
 
@@ -90,7 +93,8 @@ const LayoutPreferencesSchema = z.object({
   followActiveTree: z.boolean().catch(true),
   treeDensity: TreeDensitySchema.catch('relaxed'),
   showBacklinkCounts: z.boolean().catch(false),
-  treeSort: TreeSortSchema.catch('manual')
+  treeSort: TreeSortSchema.catch('manual'),
+  showTreeGuides: z.boolean().catch(true)
 })
 
 function readStorage(): string | null {
