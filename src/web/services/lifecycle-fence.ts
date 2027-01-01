@@ -15,8 +15,10 @@ import { ApiError } from './api-error.js'
 let lifecycleGeneration = 1
 let restoreBlocked = false
 let closeReadsSuppressed = false
+export type RestoreReleaseReason = 'completed' | 'refused'
+
 const resetListeners = new Set<() => void>()
-const releaseListeners = new Set<() => void>()
+const releaseListeners = new Set<(reason: RestoreReleaseReason) => void>()
 const RESTORE_EXEMPT_PREFIXES = [
   '/api/backup/restore',
   '/health',
@@ -69,7 +71,9 @@ export function onLifecycleReset(listener: () => void): () => void {
   }
 }
 
-export function onRestoreFenceReleased(listener: () => void): () => void {
+export function onRestoreFenceReleased(
+  listener: (reason: RestoreReleaseReason) => void
+): () => void {
   releaseListeners.add(listener)
   return () => {
     releaseListeners.delete(listener)
@@ -86,10 +90,10 @@ function notifyResetListeners(): void {
   }
 }
 
-function notifyReleaseListeners(): void {
+function notifyReleaseListeners(reason: RestoreReleaseReason): void {
   for (const listener of releaseListeners) {
     try {
-      listener()
+      listener(reason)
     } catch {
       // A failing release listener must never block other subscribers from restarting.
     }
@@ -116,7 +120,7 @@ export function completeRestoreFence(): number {
   restoreBlocked = false
   lifecycleGeneration += 1
   notifyResetListeners()
-  notifyReleaseListeners()
+  notifyReleaseListeners('completed')
   return lifecycleGeneration
 }
 
@@ -129,7 +133,7 @@ export function completeRestoreFence(): number {
 export function releaseRestoreBlock(): number {
   restoreBlocked = false
   lifecycleGeneration += 1
-  notifyReleaseListeners()
+  notifyReleaseListeners('refused')
   return lifecycleGeneration
 }
 

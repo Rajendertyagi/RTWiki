@@ -1,10 +1,5 @@
 import type { PageDocument, PageSummary } from '@rtwiki/shared/contracts/pages'
-import {
-  QueryClient,
-  QueryClientContext,
-  type QueryObserver,
-  queryOptions
-} from '@tanstack/react-query'
+import { QueryClient, QueryClientContext, queryOptions } from '@tanstack/react-query'
 import { useContext } from 'react'
 import {
   assertRestoreFenceOpen,
@@ -29,7 +24,6 @@ export { pageQueryKeys }
  * - Explicit `staleTime` and built-in `gcTime` only (no custom cache eviction).
  */
 const trackedClients = new Set<WeakRef<QueryClient>>()
-const detachedObserversByClient = new WeakMap<QueryClient, Set<QueryObserver>>()
 
 function forEachTrackedClient(fn: (client: QueryClient) => void): void {
   for (const ref of trackedClients) {
@@ -322,25 +316,12 @@ export function reconcileDocumentCacheWithSummaries(
   }
 }
 
-function reconcileActiveQueriesAfterRelease(client: QueryClient): void {
-  const detached = detachedObserversByClient.get(client)
-  if (detached && detached.size > 0) {
-    for (const observer of detached) {
-      if (observer.hasListeners()) {
-        observer.setOptions(observer.options)
-      }
-    }
-    detached.clear()
-  }
-  void client.invalidateQueries({ refetchType: 'active' })
-}
-
 /**
  * Toggles close-quiescence read suppression across all tracked `QueryClient`
  * instances. While engaged, in-flight queries are cancelled silently and new
  * reads (including invalidations triggered by flush saves) are suppressed
  * without blocking dirty-editor flush mutations. On release, any active
- * queries that were invalidated or detached while quiesced are reconciled.
+ * queries that became stale while quiesced are reconciled.
  */
 export function setQueryClientCloseQuiesced(quiesced: boolean): void {
   setCloseReadsSuppressed(quiesced)
@@ -352,46 +333,37 @@ export function setQueryClientCloseQuiesced(quiesced: boolean): void {
   }
   if (isRestoreBlocked()) return
   forEachTrackedClient((client) => {
-    const detached = detachedObserversByClient.get(client)
-    if (detached && detached.size > 0) {
-      reconcileActiveQueriesAfterRelease(client)
-    } else {
-      void client.refetchQueries({ type: 'active', stale: true })
-    }
+    void client.refetchQueries({ type: 'active', stale: true })
   })
 }
 
-// Cancel in-flight queries (silently; never abort/roll back running writes) and
-// wipe cached documents/observed versions whenever database restoration begins
-// or completes. Active observers are recorded before `clear()` so a restore
-// refusal or completion can re-attach and reload all active queries (not only
-// page queries).
+// Cancel in-flight queries (silently; never abort/roll back running writes),
+// purge inactive cached entries, and mark active queries stale without
+// detaching mounted observers whenever database restoration begins or completes.
 onLifecycleReset(() => {
   forEachTrackedClient((client) => {
-    let detached = detachedObserversByClient.get(client)
-    if (!detached) {
-      detached = new Set<QueryObserver>()
-      detachedObserversByClient.set(client, detached)
-    }
-    for (const query of client.getQueryCache().getAll()) {
-      for (const observer of query.observers) {
-        if (observer.hasListeners()) {
-          detached.add(observer)
-        }
-      }
-    }
     knownSummaryVersionsByClient.get(client)?.clear()
     void client.cancelQueries(undefined, { silent: true })
-    client.clear()
+    client.removeQueries({ type: 'inactive' })
+    void client.invalidateQueries({ refetchType: 'none' })
   })
   api.resetObservedPageVersions()
 })
 
 // Reconcile all active queries (pages, settings, schedule, trash, backups,
-// links, history) whenever the restore barrier releases (completion or refusal).
-onRestoreFenceReleased(() => {
+// links, history) whenever the restore barrier releases:
+// - On completion (DB swapped), reset active queries so pre-restore data is
+//   cleared and refetched from the restored database.
+// - On refusal (DB untouched), invalidate active queries so mounted surfaces
+//   reload cleanly without detaching observers.
+onRestoreFenceReleased((reason) => {
   if (isCloseReadsSuppressed()) return
   forEachTrackedClient((client) => {
-    reconcileActiveQueriesAfterRelease(client)
+    if (reason === 'completed') {
+      client.removeQueries({ type: 'inactive' })
+      void client.resetQueries()
+    } else {
+      void client.invalidateQueries({ refetchType: 'active' })
+    }
   })
 })

@@ -506,10 +506,12 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
     })
 
     let queryFetches = 0
-    let invalidateCalls = 0
+    let activeInvalidateCalls = 0
     const origInvalidate = client.invalidateQueries.bind(client)
     client.invalidateQueries = ((...args: Parameters<typeof client.invalidateQueries>) => {
-      invalidateCalls += 1
+      if (args[0]?.refetchType !== 'none') {
+        activeInvalidateCalls += 1
+      }
       return origInvalidate(...args)
     }) as typeof client.invalidateQueries
 
@@ -535,7 +537,7 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       })
       await flushUi()
       expect(queryFetches).toBe(1)
-      expect(invalidateCalls).toBe(0)
+      expect(activeInvalidateCalls).toBe(0)
 
       // Enter restore fence and simulate backend restart completing before completeRestoreFence().
       beginRestoreFence()
@@ -547,7 +549,8 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       }
       lifecycleBox.emit?.()
       await flushUi()
-      expect(invalidateCalls).toBe(0)
+      expect(queryFetches).toBe(1)
+      expect(activeInvalidateCalls).toBe(0)
 
       currentSnapshot = {
         ...currentSnapshot,
@@ -559,7 +562,8 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
       await flushUi()
 
       // Must NOT fire recovery invalidation while restore fence is still closed.
-      expect(invalidateCalls).toBe(0)
+      expect(queryFetches).toBe(1)
+      expect(activeInvalidateCalls).toBe(0)
     } finally {
       completeRestoreFence()
       await act(async () => {
@@ -1156,12 +1160,18 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
       await flushUi(30)
       expect(counts).toEqual({ settings: 1, schedule: 1, trash: 1, backup: 1, disabled: 0 })
 
-      // Restore starts (clears shared query cache) then is refused before swapping DB.
+      // Seed an inactive cached query to verify inactive entries are purged on restore start.
+      client.setQueryData(['wp2e-inactive-cache'], 'stale-inactive')
+      expect(client.getQueryData(['wp2e-inactive-cache'])).toBe('stale-inactive')
+
+      // Restore starts (cancels reads, purges inactive cache, marks active queries stale)
+      // then is refused before swapping DB.
       await act(async () => {
         beginRestoreFence()
       })
       await flushUi(20)
-      expect(client.getQueryCache().getAll().length).toBe(0)
+      expect(client.getQueryData(['wp2e-inactive-cache'])).toBeUndefined()
+      expect(counts).toEqual({ settings: 1, schedule: 1, trash: 1, backup: 1, disabled: 0 })
 
       await act(async () => {
         releaseRestoreBlock()
@@ -1170,6 +1180,15 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
 
       expect(counts).toEqual({ settings: 2, schedule: 2, trash: 2, backup: 2, disabled: 0 })
       expect(latestValues).toEqual({ settings: 2, schedule: 2, trash: 2, backup: 2 })
+
+      // Completed restore (DB swapped) resets and refetches all active queries without touching disabled ones.
+      await act(async () => {
+        beginRestoreFence()
+        completeRestoreFence()
+      })
+      await flushUi(40)
+      expect(counts).toEqual({ settings: 3, schedule: 3, trash: 3, backup: 3, disabled: 0 })
+      expect(latestValues).toEqual({ settings: 3, schedule: 3, trash: 3, backup: 3 })
     } finally {
       await act(async () => {
         root.unmount()
