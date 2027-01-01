@@ -407,6 +407,89 @@ describe('WP-2-E: One-shot backend restart recovery & close-quiesce safety', () 
     }
   })
 
+  it('skips recovery invalidation when backend returns to running while restore fence is closed (isRestoreBlocked)', async () => {
+    const client = createAppQueryClient()
+    const lifecycleBox: { emit: (() => void) | null } = { emit: null }
+    let currentSnapshot: BackendLifecycleSnapshot = {
+      transitionId: 1,
+      state: 'running',
+      initiatingCause: null,
+      effectiveAction: null,
+      fatal: false,
+      serverAvailable: true,
+      resourcesSettled: false,
+      message: null,
+      failureReason: null,
+      at: '2026-12-28T12:00:00.000Z'
+    }
+
+    setBackendLifecycleAdapterForTests({
+      isNative: () => true,
+      invoke: async () => currentSnapshot,
+      listen: async (_event, handler) => {
+        lifecycleBox.emit = handler
+        return () => {
+          lifecycleBox.emit = null
+        }
+      }
+    })
+
+    let queryFetches = 0
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(RecoveryHarness, {
+              onQuery: () => {
+                queryFetches += 1
+                return queryFetches
+              },
+              onMutation: () => {},
+              onReady: () => {}
+            })
+          )
+        )
+      })
+      await flushUi()
+      expect(queryFetches).toBe(1)
+
+      // Enter restore fence and simulate backend restart completing before completeRestoreFence().
+      beginRestoreFence()
+      currentSnapshot = {
+        ...currentSnapshot,
+        state: 'starting',
+        serverAvailable: false,
+        transitionId: 2
+      }
+      lifecycleBox.emit?.()
+      await flushUi()
+      expect(queryFetches).toBe(1)
+
+      currentSnapshot = {
+        ...currentSnapshot,
+        state: 'running',
+        serverAvailable: true,
+        transitionId: 3
+      }
+      lifecycleBox.emit?.()
+      await flushUi()
+
+      // Must NOT fire active invalidation while restore fence is still closed.
+      expect(queryFetches).toBe(1)
+    } finally {
+      completeRestoreFence()
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
   it('close-quiesce cancels background queries silently without blocking FlushableSurface.flush()', async () => {
     let abortedSignal: AbortSignal | undefined
     const pendingRead = deferred<string>()
@@ -633,6 +716,94 @@ describe('WP-2-E: Per-mutation cache reconciliation & isPlaceholderData search U
       expect(client.getQueryState(scheduleQueryKeys.entries())?.dataUpdatedAt).toBeGreaterThan(0)
       expect(client.getQueryState(scheduleQueryKeys.reminders())?.dataUpdatedAt).toBeGreaterThan(0)
       expect(client.getQueryState(scheduleQueryKeys.presets())?.dataUpdatedAt).toBeGreaterThan(0)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  it('useScheduleController clears prior mutation errors on subsequent mutations and on refresh()', async () => {
+    const client = createAppQueryClient()
+    let failDelete = true
+    let entriesGets = 0
+
+    globals.fetch = async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      const method = init?.method ?? 'GET'
+      if (url.endsWith('/api/schedule/entries') && method === 'GET') {
+        entriesGets += 1
+        return jsonResponse({ entries: [] })
+      }
+      if (url.endsWith('/api/schedule/reminders') && method === 'GET') {
+        return jsonResponse({ reminders: [] })
+      }
+      if (url.endsWith('/api/schedule/presets') && method === 'GET') {
+        return jsonResponse({ presets: [] })
+      }
+      if (url.includes('/api/schedule/entries/') && method === 'DELETE') {
+        if (failDelete) {
+          return jsonResponse({ error: 'Delete entry failed' }, 500)
+        }
+        return new Response(null, { status: 204 })
+      }
+      if (url.endsWith('/api/schedule/presets/apply') && method === 'POST') {
+        return new Response(null, { status: 204 })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    }
+
+    let ctrl!: ReturnType<typeof useScheduleController>
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    const root = createRootFn(container)
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            QueryClientProvider,
+            { client },
+            React.createElement(ScheduleControllerHarness, {
+              onController: (next) => {
+                ctrl = next
+              }
+            })
+          )
+        )
+      })
+      await flushUi(20)
+      expect(ctrl.error).toBeNull()
+
+      // First mutation fails and surfaces the error.
+      await act(async () => {
+        await ctrl.deleteEntry('entry-1')
+      })
+      await flushUi()
+      expect(ctrl.error).toContain('Delete entry failed')
+
+      // A different succeeding mutation clears the prior error.
+      await act(async () => {
+        await ctrl.applyPreset({ type: 'builtin', key: 'morning-routine' }, 'replace')
+      })
+      await flushUi()
+      expect(ctrl.error).toBeNull()
+
+      // Fail again, then confirm refresh() clears the error and invalidates queries.
+      const getsBeforeRefresh = entriesGets
+      await act(async () => {
+        await ctrl.deleteEntry('entry-2')
+      })
+      await flushUi()
+      expect(ctrl.error).toContain('Delete entry failed')
+
+      failDelete = false
+      await act(async () => {
+        ctrl.refresh()
+      })
+      await flushUi(20)
+      expect(ctrl.error).toBeNull()
+      expect(entriesGets).toBeGreaterThan(getsBeforeRefresh)
     } finally {
       await act(async () => {
         root.unmount()

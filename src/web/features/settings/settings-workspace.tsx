@@ -354,6 +354,8 @@ export function SettingsWorkspace({
    * rather than to close it — the same affordance the connection error uses.
    */
   const retrySettingsLoad = (): void => {
+    appearanceMutation.reset()
+    aiToolsMutation.reset()
     void queryClient
       .cancelQueries({ queryKey: settingsQueryKeys.all, fetchStatus: 'fetching' }, { silent: true })
       .then(() =>

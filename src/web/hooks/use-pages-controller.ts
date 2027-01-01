@@ -12,11 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { debugLog } from '../diagnostics/debug-log.js'
 import { ApiError } from '../services/http.js'
-import {
-  assertRestoreFenceOpen,
-  getLifecycleGeneration,
-  onRestoreFenceReleased
-} from '../services/lifecycle-fence.js'
+import { getLifecycleGeneration, onRestoreFenceReleased } from '../services/lifecycle-fence.js'
 import type { MoveReconciliation } from '../services/pages-api.js'
 import * as api from '../services/pages-api.js'
 import {
@@ -28,6 +24,7 @@ import {
   setPageDocumentCache,
   useAppQueryClient
 } from '../services/query-client.js'
+import { pageQueries } from '../services/query-options.js'
 import {
   applyMoveToSummaryList,
   arrangeOptimisticMove,
@@ -86,17 +83,16 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   const effectiveSearch = trimmedSearch === '' ? '' : debouncedSearch
   const isSearching = effectiveSearch.length > 0
 
+  const basePagesQuery = isSearching ? pageQueries.list({ q: effectiveSearch }) : pageQueries.tree()
+
   const pagesQuery = useQuery(
     {
-      queryKey: isSearching ? pageQueryKeys.list({ q: effectiveSearch }) : pageQueryKeys.tree(),
-      queryFn: async ({ signal }) => {
-        const startGen = getLifecycleGeneration()
-        const result = isSearching
-          ? await api.listPages(signal, { q: effectiveSearch })
-          : await api.listTreePages(signal)
-        if (getLifecycleGeneration() !== startGen) {
-          assertRestoreFenceOpen(startGen)
+      ...basePagesQuery,
+      queryFn: async (ctx) => {
+        if (typeof basePagesQuery.queryFn !== 'function') {
+          throw new Error('Pages query function is not available')
         }
+        const result = await basePagesQuery.queryFn(ctx)
         reconcileDocumentCacheWithSummaries(queryClient, result.pages, {
           isUnfiltered: !isSearching
         })

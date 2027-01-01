@@ -13,9 +13,9 @@ import type {
   SchedulePresetData
 } from '@rtwiki/shared/contracts/schedule'
 import { expandForWeek, getWeekStart } from '@rtwiki/shared/schedule/calendar'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery } from '@tanstack/react-query'
 import dayjs from 'dayjs'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { useAppQueryClient } from '../services/query-client.js'
 import { scheduleQueries, scheduleQueryKeys } from '../services/query-options.js'
 import * as api from '../services/schedule-api.js'
@@ -51,8 +51,58 @@ function todayDateString(): string {
   return dayjs().format('YYYY-MM-DD')
 }
 
+function formatError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function useScheduleAction<TArgs extends unknown[], TData>(
+  queryClient: QueryClient,
+  mutationFn: (...args: TArgs) => Promise<TData>,
+  onSuccess: (data: TData, args: TArgs) => Promise<void> | void,
+  onStart: () => void,
+  onError: (err: unknown) => void
+): (...args: TArgs) => Promise<TData | null> {
+  const { mutateAsync } = useMutation(
+    {
+      mutationFn: (args: TArgs) => mutationFn(...args),
+      onMutate: () => onStart(),
+      onSuccess: (data, args) => onSuccess(data, args),
+      onError: (err) => onError(err)
+    },
+    queryClient
+  )
+
+  return useCallback(
+    async (...args: TArgs): Promise<TData | null> => {
+      try {
+        return await mutateAsync(args)
+      } catch {
+        return null
+      }
+    },
+    [mutateAsync]
+  )
+}
+
+function useScheduleVoidAction<TArgs extends unknown[]>(
+  queryClient: QueryClient,
+  mutationFn: (...args: TArgs) => Promise<unknown>,
+  onSuccess: (data: unknown, args: TArgs) => Promise<void> | void,
+  onStart: () => void,
+  onError: (err: unknown) => void
+): (...args: TArgs) => Promise<void> {
+  const run = useScheduleAction(queryClient, mutationFn, onSuccess, onStart, onError)
+  return useCallback(
+    async (...args: TArgs): Promise<void> => {
+      await run(...args)
+    },
+    [run]
+  )
+}
+
 export function useScheduleController(): ScheduleController {
   const queryClient = useAppQueryClient()
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const entriesQuery = useQuery(scheduleQueries.entries(), queryClient)
   const remindersQuery = useQuery(scheduleQueries.reminders(), queryClient)
@@ -63,268 +113,141 @@ export function useScheduleController(): ScheduleController {
   const presets = presetsQuery.data ?? EMPTY_PRESETS
   const loading = entriesQuery.isPending || remindersQuery.isPending || presetsQuery.isPending
 
-  const createEntryMutation = useMutation(
-    {
-      mutationFn: (input: api.ScheduleEntryPayload) => api.createEntry(input),
-      onSuccess: (entry) => {
-        queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
-          prev ? [...prev, entry] : [entry]
-        )
-      }
+  const clearActionError = useCallback(() => setActionError(null), [])
+  const recordActionError = useCallback((err: unknown) => setActionError(formatError(err)), [])
+
+  const createEntry = useScheduleAction(
+    queryClient,
+    (input: api.ScheduleEntryPayload) => api.createEntry(input),
+    (entry) => {
+      queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
+        prev ? [...prev, entry] : [entry]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const updateEntryMutation = useMutation(
-    {
-      mutationFn: ({ id, input }: { id: string; input: api.ScheduleEntryPayload }) =>
-        api.updateEntry(id, input),
-      onSuccess: (entry, { id }) => {
-        queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
-          prev ? prev.map((e) => (e.id === id ? entry : e)) : [entry]
-        )
-      }
+  const updateEntry = useScheduleAction(
+    queryClient,
+    (id: string, input: api.ScheduleEntryPayload) => api.updateEntry(id, input),
+    (entry, [id]) => {
+      queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
+        prev ? prev.map((e) => (e.id === id ? entry : e)) : [entry]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const deleteEntryMutation = useMutation(
-    {
-      mutationFn: (id: string) => api.deleteEntry(id),
-      onSuccess: (_data, id) => {
-        queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
-          prev ? prev.filter((e) => e.id !== id) : EMPTY_ENTRIES
-        )
-      }
+  const deleteEntry = useScheduleVoidAction(
+    queryClient,
+    (id: string) => api.deleteEntry(id),
+    (_data, [id]) => {
+      queryClient.setQueryData<ScheduleEntry[]>(scheduleQueryKeys.entries(), (prev) =>
+        prev ? prev.filter((e) => e.id !== id) : EMPTY_ENTRIES
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const createReminderMutation = useMutation(
-    {
-      mutationFn: (input: api.ReminderPayload) => api.createReminder(input),
-      onSuccess: (reminder) => {
-        queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
-          prev ? [...prev, reminder] : [reminder]
-        )
-      }
+  const createReminder = useScheduleAction(
+    queryClient,
+    (input: api.ReminderPayload) => api.createReminder(input),
+    (reminder) => {
+      queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
+        prev ? [...prev, reminder] : [reminder]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const updateReminderMutation = useMutation(
-    {
-      mutationFn: ({ id, input }: { id: string; input: api.ReminderPayload }) =>
-        api.updateReminder(id, input),
-      onSuccess: (reminder, { id }) => {
-        queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
-          prev ? prev.map((r) => (r.id === id ? reminder : r)) : [reminder]
-        )
-      }
+  const updateReminder = useScheduleAction(
+    queryClient,
+    (id: string, input: api.ReminderPayload) => api.updateReminder(id, input),
+    (reminder, [id]) => {
+      queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
+        prev ? prev.map((r) => (r.id === id ? reminder : r)) : [reminder]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const deleteReminderMutation = useMutation(
-    {
-      mutationFn: (id: string) => api.deleteReminder(id),
-      onSuccess: (_data, id) => {
-        queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
-          prev ? prev.filter((r) => r.id !== id) : EMPTY_REMINDERS
-        )
-      }
+  const deleteReminder = useScheduleVoidAction(
+    queryClient,
+    (id: string) => api.deleteReminder(id),
+    (_data, [id]) => {
+      queryClient.setQueryData<Reminder[]>(scheduleQueryKeys.reminders(), (prev) =>
+        prev ? prev.filter((r) => r.id !== id) : EMPTY_REMINDERS
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const createPresetMutation = useMutation(
-    {
-      mutationFn: ({ name, data }: { name: string; data: SchedulePresetData }) =>
-        api.createPreset(name, data),
-      onSuccess: (preset) => {
-        queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
-          prev ? [...prev, preset] : [preset]
-        )
-      }
+  const createPreset = useScheduleVoidAction(
+    queryClient,
+    (name: string, data: SchedulePresetData) => api.createPreset(name, data),
+    (preset) => {
+      const created = preset as SchedulePreset
+      queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
+        prev ? [...prev, created] : [created]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const updatePresetMutation = useMutation(
-    {
-      mutationFn: ({
-        id,
-        patch
-      }: {
-        id: string
-        patch: { name?: string; data?: SchedulePresetData }
-      }) => api.updatePreset(id, patch),
-      onSuccess: (preset, { id }) => {
-        queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
-          prev ? prev.map((p) => (p.id === id ? preset : p)) : [preset]
-        )
-      }
+  const updatePreset = useScheduleVoidAction(
+    queryClient,
+    (id: string, patch: { name?: string; data?: SchedulePresetData }) =>
+      api.updatePreset(id, patch),
+    (preset, [id]) => {
+      const updated = preset as SchedulePreset
+      queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
+        prev ? prev.map((p) => (p.id === id ? updated : p)) : [updated]
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const deletePresetMutation = useMutation(
-    {
-      mutationFn: (id: string) => api.deletePreset(id),
-      onSuccess: (_data, id) => {
-        queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
-          prev ? prev.filter((p) => p.id !== id) : EMPTY_PRESETS
-        )
-      }
+  const deletePreset = useScheduleVoidAction(
+    queryClient,
+    (id: string) => api.deletePreset(id),
+    (_data, [id]) => {
+      queryClient.setQueryData<SchedulePreset[]>(scheduleQueryKeys.presets(), (prev) =>
+        prev ? prev.filter((p) => p.id !== id) : EMPTY_PRESETS
+      )
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const applyPresetMutation = useMutation(
-    {
-      mutationFn: ({ source, mode }: { source: PresetSource; mode: PresetApplyMode }) =>
-        api.applyPreset(source, mode),
-      onSuccess: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.entries() }),
-          queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.reminders() }),
-          queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.presets() })
-        ])
-      }
+  const applyPreset = useScheduleVoidAction(
+    queryClient,
+    (source: PresetSource, mode: PresetApplyMode) => api.applyPreset(source, mode),
+    async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.entries() }),
+        queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.reminders() }),
+        queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.presets() })
+      ])
     },
-    queryClient
+    clearActionError,
+    recordActionError
   )
 
-  const firstError =
-    createEntryMutation.error ??
-    updateEntryMutation.error ??
-    deleteEntryMutation.error ??
-    createReminderMutation.error ??
-    updateReminderMutation.error ??
-    deleteReminderMutation.error ??
-    createPresetMutation.error ??
-    updatePresetMutation.error ??
-    deletePresetMutation.error ??
-    applyPresetMutation.error ??
-    entriesQuery.error ??
-    remindersQuery.error ??
-    presetsQuery.error
-  const error =
-    firstError instanceof Error ? firstError.message : firstError ? String(firstError) : null
+  const queryError = entriesQuery.error ?? remindersQuery.error ?? presetsQuery.error
+  const error = actionError ?? (queryError ? formatError(queryError) : null)
 
   const refresh = useCallback(() => {
+    setActionError(null)
     void queryClient.invalidateQueries({ queryKey: scheduleQueryKeys.all })
   }, [queryClient])
-
-  const createEntry = useCallback(
-    async (input: api.ScheduleEntryPayload) => {
-      try {
-        return await createEntryMutation.mutateAsync(input)
-      } catch {
-        return null
-      }
-    },
-    [createEntryMutation.mutateAsync]
-  )
-
-  const updateEntry = useCallback(
-    async (id: string, input: api.ScheduleEntryPayload) => {
-      try {
-        return await updateEntryMutation.mutateAsync({ id, input })
-      } catch {
-        return null
-      }
-    },
-    [updateEntryMutation.mutateAsync]
-  )
-
-  const deleteEntry = useCallback(
-    async (id: string) => {
-      try {
-        await deleteEntryMutation.mutateAsync(id)
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [deleteEntryMutation.mutateAsync]
-  )
-
-  const createReminder = useCallback(
-    async (input: api.ReminderPayload) => {
-      try {
-        return await createReminderMutation.mutateAsync(input)
-      } catch {
-        return null
-      }
-    },
-    [createReminderMutation.mutateAsync]
-  )
-
-  const updateReminder = useCallback(
-    async (id: string, input: api.ReminderPayload) => {
-      try {
-        return await updateReminderMutation.mutateAsync({ id, input })
-      } catch {
-        return null
-      }
-    },
-    [updateReminderMutation.mutateAsync]
-  )
-
-  const deleteReminder = useCallback(
-    async (id: string) => {
-      try {
-        await deleteReminderMutation.mutateAsync(id)
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [deleteReminderMutation.mutateAsync]
-  )
-
-  const createPreset = useCallback(
-    async (name: string, data: SchedulePresetData) => {
-      try {
-        await createPresetMutation.mutateAsync({ name, data })
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [createPresetMutation.mutateAsync]
-  )
-
-  const updatePreset = useCallback(
-    async (id: string, patch: { name?: string; data?: SchedulePresetData }) => {
-      try {
-        await updatePresetMutation.mutateAsync({ id, patch })
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [updatePresetMutation.mutateAsync]
-  )
-
-  const deletePreset = useCallback(
-    async (id: string) => {
-      try {
-        await deletePresetMutation.mutateAsync(id)
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [deletePresetMutation.mutateAsync]
-  )
-
-  const applyPreset = useCallback(
-    async (source: PresetSource, mode: PresetApplyMode) => {
-      try {
-        await applyPresetMutation.mutateAsync({ source, mode })
-      } catch {
-        // Error surfaced via mutation.error -> controller.error
-      }
-    },
-    [applyPresetMutation.mutateAsync]
-  )
 
   const currentPresetData = useCallback((): SchedulePresetData => {
     return {

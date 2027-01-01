@@ -6,6 +6,7 @@ import { QueryClientContext } from '@tanstack/react-query'
 import { useContext, useEffect, useState } from 'react'
 import { type TimerAdapter, withTimeout } from '../services/backup-api.js'
 import { isCloseQuiesced } from '../services/close-quiesce.js'
+import { isRestoreBlocked } from '../services/lifecycle-fence.js'
 import { isNativeMode } from '../services/native-bridge.js'
 import { appQueryClient } from '../services/query-client.js'
 import { subscribeWindowWake } from '../util/window-wake.js'
@@ -134,7 +135,7 @@ export function useBackendLifecycle(): BackendLifecycleSnapshot | null {
             } else if (wasUnavailable && parsed.transitionId !== lastRecoveryTransitionId) {
               wasUnavailable = false
               lastRecoveryTransitionId = parsed.transitionId
-              if (!isCloseQuiesced()) {
+              if (!isCloseQuiesced() && !isRestoreBlocked()) {
                 void queryClient.invalidateQueries({ refetchType: 'active' })
               }
             }
