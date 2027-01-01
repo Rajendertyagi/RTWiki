@@ -308,3 +308,86 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked --profile release-test 
 | Mixed title + unchanged large content | `p50 4.755 ms` / `p95 7.233 ms`, `140` changes (`7.0/save`), `version=61` | `p50 4.641 ms` / `p95 6.381 ms`, `100` changes (`5.0/save`), `version=41` | `p50 3.815 ms` / `p95 7.465 ms`, `100` changes (`5.0/save`), `version=41` | **`p50 3.269 ms` / `p95 4.298 ms`**, **`100` changes (`5.0/save`)**, `version=41` | **1.45x faster P50 (-31.3%), -28.6% total changes (`-2.0/save`, single search extraction + skips `page_links` / `page_preview`)** |
 
 *(Raw Final Post-Audit `release-test` timings — unchanged save: `min=2.024ms p50=2.236ms p95=3.156ms max=3.259ms | total_changes=0 (0.0/save) version_after=1`; metadata-only save: `min=2.180ms p50=2.442ms p95=3.186ms max=3.225ms | total_changes=79 (4.0/save) version_after=21`; mixed title + unchanged large content: `min=2.697ms p50=3.269ms p95=4.298ms max=12.766ms | total_changes=100 (5.0/save) version_after=41`.)*
+
+---
+
+## 9. WP-2-F Final Stage 2 Measurements (Before vs. After)
+
+Captured on `2027-01-01` against final Stage 2 code commit `0566515` (`feature/rust-backend-migration`, `WP-2-0` through `WP-2-E` complete) under identical Windows release-build conditions as `WP-2-0` (`1880824`) and `WP-2-B0` (`0d73669`). Release shell binary: `src-tauri/target/release/rtwiki.exe` (`32,393,728` bytes); staged portable package: `71,127,650` bytes (`67.83 MiB`) across `607` files (`RTWiki.exe` + `606` files under `web/`, including `383` files in `web/assets/`, `4,031`-byte `web/index.html`, and `5` theme files).
+
+### 9.1 Bundle Size Comparison (`bun scripts/measure-bundle.ts`)
+
+| Bucket | WP-2-0 (`1880824`) Files / Raw / Gzip | WP-2-F (`0566515`) Files / Raw / Gzip | Delta (Raw / Gzip) |
+|---|---|---|---|
+| HTML-referenced JS | 42 / 2,057,532 B / 648,348 B | **40 / 2,105,838 B / 662,698 B** | +48,306 B / +14,350 B (+2.2% gzip; `@tanstack/react-query@5.109.0`) |
+| Non-entry JS | 232 / 22,896,818 B / 6,934,196 B | **233 / 22,908,742 B / 6,938,525 B** | +11,924 B / +4,329 B (+0.06% gzip) |
+| App JS total (non-worker `.js`/`.mjs`) | 274 / 24,954,350 B / 7,582,544 B | **273 / 25,014,580 B / 7,601,223 B** | +60,230 B / +18,679 B (+0.25% gzip) |
+| Legacy all `assets/*.js` total | 277 / 29,656,540 B / 9,181,012 B | **276 / 29,716,770 B / 9,199,691 B** | +60,230 B / +18,679 B (+0.20% gzip) |
+| HTML-referenced CSS | 6 / 347,304 B / 56,434 B | **6 / 347,345 B / 56,451 B** | +41 B / +17 B (+0.03% gzip) |
+| Non-entry CSS | 23 / 516,220 B / 82,514 B | **23 / 516,220 B / 82,514 B** | 0 B / 0 B (0.0%) |
+| CSS total | 29 / 863,524 B / 138,948 B | **29 / 863,565 B / 138,965 B** | +41 B / +17 B (+0.01% gzip) |
+| Worker / WASM total (incl. 202 `pdf-assets/*`) | 208 / 10,797,635 B / 5,167,366 B | **208 / 10,797,635 B / 5,167,366 B** | 0 B / 0 B (byte-identical) |
+
+### 9.2 Packaged Windows Desktop Smoke, Startup & RAM Comparison (5 Cold/Warm Pairs)
+
+Executed via `scripts/ci/package-desktop.ps1` + `scripts/ci/windows-smoke-desktop.ps1` in an isolated temp directory outside the repository (`5/5` pairs `DESKTOP SMOKE TEST PASSED`, `0` leaked `RTWiki.exe` processes):
+
+| Metric | WP-2-0 Cold Median (`1880824`) | WP-2-B0 Cold Median (§6.1) | WP-2-F Cold Median (Range) | WP-2-0 Warm Median (`1880824`) | WP-2-B0 Warm Median (§6.1) | WP-2-F Warm Median (Range) |
+|---|---|---|---|---|---|---|
+| `time_to_health_ms` | 3,439 ms | 3,250 ms (`3,233–3,291`) | **3,401 ms** (`3,387–3,407 ms`) | 3,021 ms | 3,014 ms (`3,013–3,023`) | **3,019 ms** (`3,008–3,028 ms`) |
+| Shell Private WS (`MiB`) | 9.30 MiB | 9.28 MiB (`9.21–9.80`) | **9.61 MiB** (`9.52–10.16 MiB`) | 9.49 MiB | 9.63 MiB (`9.34–9.78`) | **9.52 MiB** (`9.31–9.63 MiB`) |
+| WebView2 Private WS (`MiB`) | 137.75 MiB | 137.46 MiB (`136.55–138.55`) | **133.73 MiB** (`133.22–134.67 MiB`) | 137.91 MiB | 138.45 MiB (`136.73–141.94`) | **134.33 MiB** (`133.57–135.82 MiB`) |
+| Combined Private WS (`MiB`) | 147.05 MiB | 146.92 MiB (`145.96–147.77`) | **143.25 MiB** (`142.84–144.83 MiB`) | 147.40 MiB | 148.08 MiB (`146.37–151.71`) | **143.89 MiB** (`143.07–145.35 MiB`) |
+
+*(Combined Private WS improved by **-3.80 MiB** cold and **-3.51 MiB** warm vs. `WP-2-0`, and **-3.67 MiB** cold / **-4.19 MiB** warm vs. `WP-2-B0`, with warm startup health latency steady at `3,019 ms`.)*
+
+#### Raw WP-2-F Desktop Smoke Observations
+
+| Pair | Cold Health (ms) | Cold Shell (MiB) | Cold WebView2 (MiB, procs) | Cold Combined (MiB) | Warm Health (ms) | Warm Shell (MiB) | Warm WebView2 (MiB, procs) | Warm Combined (MiB) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3,393 | 10.16 | 134.67 (6) | 144.83 | 3,018 | 9.53 | 135.82 (6) | 145.35 |
+| 2 | 3,387 | 9.62 | 133.22 (6) | 142.84 | 3,021 | 9.49 | 133.57 (6) | 143.07 |
+| 3 | 3,401 | 9.56 | 133.86 (6) | 143.41 | 3,028 | 9.63 | 134.33 (6) | 143.95 |
+| 4 | 3,402 | 9.61 | 133.31 (6) | 142.91 | 3,008 | 9.52 | 133.81 (6) | 143.33 |
+| 5 | 3,407 | 9.52 | 133.73 (6) | 143.25 | 3,019 | 9.31 | 134.57 (6) | 143.89 |
+
+### 9.3 Backend 1k / 5k SQL & Wire Benchmarks (`stage2_baseline_benchmarks`, `--release --locked`)
+
+```bash
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml --test stage2_baseline_bench stage2_baseline_benchmarks -- --ignored --exact --nocapture
+```
+
+| Tier | Operation | WP-2-B0 P50 (ms) | WP-2-F P50 (ms) | Latency Delta | WP-2-B0 Wire Bytes | WP-2-F Wire Bytes | Payload Delta |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1k | `count_backlinks_by_target_core` (200 IDs) | 1.942 | **2.710** | +0.768 ms | — | — | — |
+| 1k | `count_backlinks_by_target_core` (all 980 living IDs) | 4.848 | **5.961** | +1.113 ms | — | — | — |
+| 1k | Paginated `list_pages(limit=50)` full load (20 reqs) | 172.996 | **84.191** | **2.05x faster (-51.3%)** | 2,326,658 B (`2.22 MiB`) | **419,114 B (`0.40 MiB`)** | **-82.0%** |
+| 1k | `get_page_core` + JSON serialize (20 pages) | 0.006 | **0.005** | -0.001 ms | 2,346 B avg | **2,479 B avg** | +5.7% |
+| 5k | `count_backlinks_by_target_core` (200 IDs) | 14.977 | **18.915** | +3.938 ms | — | — | — |
+| 5k | `count_backlinks_by_target_core` (all 4,880 living IDs) | 73.115 | **101.875** | +28.760 ms | — | — | — |
+| 5k | Paginated `list_pages(limit=50)` full load (98 reqs) | 5,261.086 | **2,274.927** | **2.31x faster (-56.8%)** | 11,591,025 B (`11.05 MiB`) | **2,092,241 B (`2.00 MiB`)** | **-81.9%** |
+| 5k | `get_page_core` + JSON serialize (20 pages) | 0.004 | **0.005** | +0.001 ms | 2,346 B avg | **2,479 B avg** | +5.7% |
+
+*(Raw WP-2-F release timings — 1k [`pages=1000, living=980, trashed=20, links=3000, db_bytes=6,152,192`]: backlinks-200 min `2.009` / p50 `2.710` / p95 `4.787` / max `5.581` ms; backlinks-980 min `4.987` / p50 `5.961` / p95 `8.068` / max `8.645` ms, `living_backlinks_sum=2900`; list_pages min `65.440` / p50 `84.191` / p95 `102.296` / max `102.296` ms; get_page min `0.004` / p50 `0.005` / p95 `0.005` / max `0.012` ms. 5k [`pages=5000, living=4880, trashed=120, links=15000, db_bytes=29,278,208`]: backlinks-200 min `16.592` / p50 `18.915` / p95 `27.388` / max `28.486` ms; backlinks-4880 min `80.026` / p50 `101.875` / p95 `126.430` / max `148.290` ms, `living_backlinks_sum=14400`; list_pages min `2,132.894` / p50 `2,274.927` / p95 `2,604.663` / max `2,604.663` ms; get_page min `0.004` / p50 `0.005` / p95 `0.005` / max `0.017` ms.)*
+
+### 9.4 Live Chromium 1k / 5k Initial Load, Wire Bytes, First-Tree Render & Document-Open (`scripts/measure-stage2-baseline.ts`)
+
+Measured in headless Chromium (`1440x900`, `2027-01-01T05:44:28Z`) against release `src-tauri/target/release/rtwiki.exe` (`32,393,728` bytes) + `build/web` on the exact same seeded 1k and 5k corpora:
+
+| Tier | Metric | WP-2-B0 | WP-2-F (`0566515`) | Delta |
+|---|---|---:|---:|---:|
+| 1k (`980` living) | Initial page requests | 20 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-95.0%** (`0` list calls) |
+| 1k (`980` living) | Total initial wire bytes | 2,326,658 B (`2.22 MiB`) | **418,677 B (`0.40 MiB`)** | **-82.0%** |
+| 1k (`980` living) | First-tree render P50 / P95 (n=5) | 1,019.08 / 1,274.86 ms | **1,105.01 / 1,183.53 ms** | +8.4% P50 / **-7.2% P95** |
+| 1k (`980` living) | Document-open P50 / P95 (n=20) | 100.39 / 119.17 ms | **111.63 / 132.85 ms** (`min 95.80 / max 186.91`) | +11.24 ms P50 (on-demand `GET /api/pages/:id`) |
+| 5k (`4,880` living) | Initial page requests | 98 (`/api/pages`) | **1 (`/api/pages/tree`)** | **-99.0%** (`0` list calls) |
+| 5k (`4,880` living) | Total initial wire bytes | 11,591,025 B (`11.05 MiB`) | **2,089,913 B (`1.99 MiB`)** | **-82.0%** |
+| 5k (`4,880` living) | First-tree render P50 / P95 (n=5) | 7,820.74 / 8,539.85 ms | **3,018.12 / 3,125.92 ms** | **2.59x faster (-61.4% P50 / -63.4% P95)** |
+| 5k (`4,880` living) | Document-open P50 / P95 (n=20) | 91.26 / 105.67 ms | **109.90 / 131.10 ms** (`min 93.24 / max 133.40`) | +18.64 ms P50 (on-demand `GET /api/pages/:id`) |
+
+#### Raw WP-2-F Browser Observations
+
+- **1k first-tree render (`ms`, 5 fresh contexts):** `1105.01`, `918.75`, `1183.53`, `1164.59`, `905.72` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `418,677` wire bytes).
+- **1k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `186.91`, `112.62`, `121.49`, `103.25`, `109.02`, `107.06`, `99.19`, `125.73`, `128.95`, `97.95`, `96.82`, `96.79`, `106.01`, `102.01`, `111.63`, `132.85`, `113.42`, `115.14`, `124.62`, `95.80`.
+- **5k first-tree render (`ms`, 5 fresh contexts):** `3032.67`, `3125.92`, `3018.12`, `2906.67`, `2893.00` (all 5 reps: `0` `/api/pages` list requests, `1` `/api/pages/tree` request, `2,089,913` wire bytes).
+- **5k document-open (`ms`, 20 distinct clicks `page-00000`–`page-00019`):** `131.10`, `128.56`, `116.07`, `119.41`, `133.40`, `101.24`, `96.61`, `98.42`, `114.56`, `104.66`, `96.48`, `111.36`, `109.90`, `93.24`, `98.27`, `125.46`, `105.03`, `100.98`, `113.39`, `95.66`.

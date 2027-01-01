@@ -1,9 +1,9 @@
 # RTWiki — Stage 2 Execution Plan Amendment
 
-**Status:** `WP-2-A` through `WP-2-C` complete and green on Windows CI (`WP-2-B4` at `c319093`, run `52932355573`, 9/9 green; `WP-2-C` at `342fdc7`, run `53016285098`, 9/9 green); `WP-2-D` implemented and pushed — paused before `WP-2-E` awaiting independent audit.  
+**Status:** `WP-2-0` through `WP-2-F` complete and locally verified (`WP-2-E` at `0566515`, CI `53091073116`, 9/9 green; `WP-2-F` closeout measurements recorded in `docs/STAGE_2_BASELINE_REPORT.md` §9) — paused before Stage 3 awaiting independent Stage 2 approval.  
 **Repository:** `Rajendertyagi/RTWiki` (`D:\Temp\RTWiki`)  
 **Branch:** `feature/rust-backend-migration`  
-**Audited Reference HEAD:** `342fdc7` (`WP-2-0` at `3d253b3`; `WP-2-A` at `0d73669`, CI `52774691808`; `WP-2-B2` at `21a2332`, CI `52804937252`; `WP-2-B3` at `82b8472`, CI `52886908376`; `WP-2-B4` complete at `c319093`, CI `52932355573` 9/9 green; `WP-2-C` complete at `342fdc7`, CI `53016285098` 9/9 green).
+**Audited Reference HEAD:** `0566515` (`WP-2-0` at `3d253b3`; `WP-2-A` at `0d73669`, CI `52774691808`; `WP-2-B2` at `21a2332`, CI `52804937252`; `WP-2-B3` at `82b8472`, CI `52886908376`; `WP-2-B4` complete at `c319093`, CI `52932355573` 9/9 green; `WP-2-C` complete at `342fdc7`, CI `53016285098` 9/9 green; `WP-2-D` complete at `ef39ac7` / `21c40b9`, CI `53030307339` green; `WP-2-E` complete at `0566515`, CI `53091073116` 9/9 green; `WP-2-F` closeout commit follows).
 **Scope:** Windows-only desktop application. Supersedes Stage 2 ordering in [`docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md`](RTWiki_Frontend_Rust_Integration_Durability_Plan.md) §0A; retains other stages except §10 below.
 
 ---
@@ -78,9 +78,9 @@ Verified directly against `0d73669` (2026-12-30):
 | **2-B3** | Atomic `PageSummary`/`PageDocument` API & frontend cutover (`GET /api/pages/tree`, TanStack Query document queries & recursive includes, wire contracts, both AI manifest tests, Bun page/pages-API fixture retirement) | **DONE & CI green (`82b8472`, run `52886908376`)** |
 | **2-B4** | Integration & acceptance verification (DB/backup/migration/preview/include/contract/CI/measurement gates) | **DONE & CI green (`c319093`, run `52932355573`, 9/9; re-audit PASS)** |
 | **2-C** | Version-safe no-op writes in service + repo core + diagram edit + import callers + behavioral regression tests & write-reduction measurements | **DONE & CI green (`342fdc7`, run `53016285098`, 9/9)** |
-| **2-D** | Retire remaining 8 Bun-era `phase0_*` fixtures & expand contract coverage | **Implemented & pushed — awaiting independent audit** |
-| **2-E** | Migrate remaining controllers onto `@tanstack/react-query@5.109.0` and delete redundant fetch/cache/abort plumbing | Depends on `2-D` |
-| **2-F** | Full Windows CI verification, packaged desktop smoke, and comparable post-change measurements | Depends on `2-E` |
+| **2-D** | Retire remaining 8 Bun-era `phase0_*` fixtures & expand contract coverage | **DONE & CI green (`ef39ac7`, run `53030307339`; `21c40b9` verified in `WP-2-E` CI)** |
+| **2-E** | Migrate remaining controllers onto `@tanstack/react-query@5.109.0` and delete redundant fetch/cache/abort plumbing | **DONE & CI green (`0566515`, run `53091073116`, 9/9)** |
+| **2-F** | Full Windows CI verification, packaged desktop smoke, and comparable post-change measurements | **DONE (all gates, 39/39 targeted Playwright, 5/5 desktop smoke, 4/4 benchmark suites recorded in `docs/STAGE_2_BASELINE_REPORT.md` §9; final closeout CI dispatched)** |
 
 **Rules:** Each package must remain independently buildable and testable. No unrelated upgrades, temporary compatibility layers, duplicate caches, or patch fixes. Stop immediately on unexplained contract changes.
 
