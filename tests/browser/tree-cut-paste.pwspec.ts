@@ -95,7 +95,7 @@ async function expandRow(page: Page, id: string): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   if ((await row.getAttribute('aria-expanded')) === 'true') return
-  await row.locator('i.wb-expander').click()
+  await row.getByTestId('tree-expander').click()
   await expect(row).toHaveAttribute('aria-expanded', 'true')
 }
 

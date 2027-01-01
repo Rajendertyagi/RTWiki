@@ -113,7 +113,7 @@ export function AppShellLayout({
         const target = event.target as HTMLElement | null
         // A rename edit in progress owns this Escape (the tree host
         // discards the edit); peek stays open for the next press.
-        if (target !== null && target.closest('input.wb-input-edit') !== null) return
+        if (target !== null && target.closest('[data-testid="tree-rename-input"]') !== null) return
         // An open Mantine layer (context menu, popover, dialog) owns this
         // Escape and closes on it; peek closes on the next press. Mantine
         // unmounts closed dropdowns, so presence in the DOM means open.

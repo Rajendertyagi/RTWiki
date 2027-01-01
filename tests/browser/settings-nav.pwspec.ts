@@ -46,7 +46,7 @@ test('the settings sections are a list of rows, not a stack of headings', async 
     const items = Array.from(
       document.querySelectorAll('[data-testid="settings-workspace"] nav button')
     ) as HTMLElement[]
-    const treeRow = document.querySelector('div.wb-row:has(span.wb-node)') as HTMLElement | null
+    const treeRow = document.querySelector('[role="treeitem"][data-page-id]') as HTMLElement | null
     return {
       count: items.length,
       allHaveIcon: items.every((i) => !!i.querySelector('svg')),

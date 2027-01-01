@@ -28,13 +28,12 @@ const VISUAL_PAGE_BLOCK_CHROME_HEIGHT = 29
  * Page-tree row heights (plan Phase 14): the single source for every tree
  * row measurement. Relaxed is the default density; dense is the compact
  * alternative selected by the `treeDensity` layout preference. The inner
- * height is always the row height minus 2px (the offset Wunderbaum's
- * constructor applies to `--wb-row-inner-height`), and subfile rows step
+ * height is always the row height minus 2px, and subfile rows step
  * down a further 2px from the inner height (row height minus 4px), so
  * deriving them here keeps the three tokens from drifting apart when a
  * row height changes. Published to stylesheets as `--rtwiki-tree-row-*`
- * by the theme resolver (`theme/css-variables.ts`); the tree host reads
- * the same numbers for Wunderbaum's `rowHeightPx` layout math.
+ * by the theme resolver (`theme/css-variables.ts`); the page tree reads
+ * the same numbers for React Arborist's `rowHeight` layout math.
  */
 const TREE_ROW_HEIGHT = 32
 const TREE_ROW_HEIGHT_DENSE = 26
@@ -158,7 +157,7 @@ export const LAYOUT = {
    * - Mantine `ScrollArea` for containers RTWiki owns. Its `scrollbarSize` prop
    *   sets the overlay's track and thumb together.
    * - Native scrollbars, restyled, for containers a library owns (the
-   *   Wunderbaum tree, the BlockNote editor) or that scroll horizontally inside
+   *   React Arborist tree, the BlockNote editor) or that scroll horizontally inside
    *   a text flow. Those are driven by the `--rtwiki-scrollbar-*` custom
    *   properties published from this object in `theme/index.ts`.
    *

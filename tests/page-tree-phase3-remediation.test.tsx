@@ -239,7 +239,8 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     })
     expect(treeRef.current?.getSelectedIds().sort()).toEqual(['a', 'b'])
 
-    // Apply hide filter matching only Alpha — Beta is hidden and must be removed from selection.
+    // Apply hide filter matching only Alpha — filtering clears selection so hidden Beta
+    // can never remain selected or be deleted while hidden.
     rerenderTree(
       <PageTreeComp
         ref={treeRef}
@@ -252,11 +253,20 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       />
     )
 
-    expect(treeRef.current?.getSelectedIds()).toEqual(['a'])
+    expect(treeRef.current?.getSelectedIds()).toEqual([])
     const host = container.querySelector<HTMLElement>('[data-testid="page-tree"]')
+    expect(host?.getAttribute('data-selected-count')).toBe('0')
+
+    // Re-select Alpha while filtered; if another page is removed from the corpus,
+    // reconciliation keeps only surviving visible IDs and Trash deletes only Alpha.
+    const filteredRowA = container.querySelector<HTMLElement>('[data-page-id="a"] > div')
+    expect(filteredRowA).not.toBeNull()
+    act(() => {
+      filteredRowA?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    expect(treeRef.current?.getSelectedIds()).toEqual(['a'])
     expect(host?.getAttribute('data-selected-count')).toBe('1')
 
-    // Trigger selection-bar trash: must delete ONLY visible 'a', never hidden 'b'.
     const trashBtn = container.querySelector<HTMLButtonElement>('[data-testid="selection-trash"]')
     expect(trashBtn).not.toBeNull()
     act(() => {
@@ -1065,4 +1075,182 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(container.querySelector('[data-testid="tree-rename-input"]')).toBeNull()
     expect(document.activeElement?.getAttribute('data-page-id')).toBe('p1')
   })
+  it('Phase 4: showTreeGuides preference persists and resets cleanly via layout-preferences', async () => {
+    const store = new Map<string, string>()
+    const prevDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => (store.has(key) ? (store.get(key) ?? null) : null),
+        setItem: (key: string, value: string) => {
+          store.set(key, String(value))
+        },
+        removeItem: (key: string) => {
+          store.delete(key)
+        },
+        clear: () => {
+          store.clear()
+        }
+      }
+    })
+    try {
+      const {
+        defaultLayoutPreferences,
+        loadLayoutPreferences,
+        resetLayoutPreferences,
+        saveLayoutPreferences
+      } = await import('../src/web/features/workspace/layout-preferences.js')
+
+      resetLayoutPreferences()
+      expect(defaultLayoutPreferences().showTreeGuides).toBe(true)
+      expect(loadLayoutPreferences().showTreeGuides).toBe(true)
+
+      saveLayoutPreferences({ ...loadLayoutPreferences(), showTreeGuides: false })
+      expect(loadLayoutPreferences().showTreeGuides).toBe(false)
+
+      resetLayoutPreferences()
+      expect(loadLayoutPreferences().showTreeGuides).toBe(true)
+    } finally {
+      if (prevDescriptor) {
+        Object.defineProperty(window, 'localStorage', prevDescriptor)
+      }
+    }
+  })
+
+  it('Phase 4: 0-page empty state does not mount <Tree> and allows Root + create', async () => {
+    const { Sidebar } = await import('../src/web/layout/sidebar.js')
+    const onCreateRoot = mock(() => {})
+    const hooks = makeHooks()
+    const container = mountTree(
+      <Sidebar
+        pages={[]}
+        loading={false}
+        error={null}
+        filter=""
+        onFilterChange={() => {}}
+        selectedId={null}
+        onSelect={() => {}}
+        onRename={hooks.onRename}
+        onDuplicate={hooks.onDuplicate}
+        onDelete={hooks.onDelete}
+        onCreateChild={hooks.onCreateChild}
+        onMoveTo={hooks.onMoveTo}
+        onMoveRelative={hooks.onMoveRelative}
+        onDropMove={hooks.onDropMove}
+        onDropMoves={hooks.onDropMoves}
+        onCreateRoot={onCreateRoot}
+        onImportFile={async () => true}
+        onExportPage={() => {}}
+      />
+    )
+
+    expect(container.querySelectorAll('[role="treeitem"]').length).toBe(0)
+    expect(container.querySelector('.rtwiki-scroll')).toBeNull()
+
+    const rootAdd = container.querySelector<HTMLButtonElement>('[data-testid="tree-root-add"]')
+    expect(rootAdd).not.toBeNull()
+    act(() => {
+      rootAdd?.click()
+    })
+    expect(onCreateRoot).toHaveBeenCalledTimes(1)
+  })
+
+  it('Phase 4: title-only search negatives never match page ID, type, dates, or flags in production PageTree', async () => {
+    const pages = [
+      summary('id-secret-xyz', {
+        title: 'Alpha Handbook',
+        pageType: 'code',
+        createdAt: '2026-07-04T00:00:00Z',
+        updatedAt: '2026-08-09T00:00:00Z',
+        isTemplate: true,
+        isSnippet: true
+      })
+    ]
+    const hooks = makeHooks()
+    for (const query of ['id-secret-xyz', 'code', '2026-07-04', 'template', 'snippet']) {
+      const container = mountTree(
+        <PageTreeComp
+          pages={pages}
+          activePageId={null}
+          onOpen={() => {}}
+          hooks={hooks}
+          filter={query}
+          filterMode="hide"
+        />
+      )
+      expect(container.querySelector('[role="treeitem"][data-page-id="id-secret-xyz"]')).toBeNull()
+    }
+    const positive = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={hooks}
+        filter="handbook"
+        filterMode="hide"
+      />
+    )
+    expect(positive.querySelector('[role="treeitem"][data-page-id="id-secret-xyz"]')).not.toBeNull()
+  })
+
+  it('Phase 4: hover prefetch cancel never cancels an in-flight active editor document query', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const cancelSpy = mock((..._args: unknown[]) => Promise.resolve())
+    qc.cancelQueries = cancelSpy as unknown as typeof qc.cancelQueries
+
+    let aborted = false
+    let resolveEditorFetch!: (value: unknown) => void
+    const editorPromise = qc.fetchQuery({
+      queryKey: ['pages', 'doc', 'active-page'],
+      queryFn: ({ signal }) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            aborted = true
+          })
+          resolveEditorFetch = resolve
+        })
+    })
+
+    const prefetchRef: { current: ReturnType<typeof usePageTreePrefetchHook> | undefined } = {
+      current: undefined
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRootFn(host)
+    act(() => {
+      root.render(
+        <QueryClientProviderComp client={qc}>
+          <PrefetchHookProbe outRef={prefetchRef} />
+        </QueryClientProviderComp>
+      )
+    })
+
+    const prefetchApi = prefetchRef.current
+    if (!prefetchApi) throw new Error('prefetch hook did not mount')
+    // Schedule and immediately cancel hover prefetch on the same page id while editor fetch is in flight.
+    prefetchApi.schedulePrefetch('active-page')
+    prefetchApi.cancelPrefetch()
+
+    expect(cancelSpy).not.toHaveBeenCalled()
+    expect(aborted).toBe(false)
+
+    resolveEditorFetch({ id: 'active-page', title: 'Active', version: 1 })
+    const resolved = await editorPromise
+    expect((resolved as { id: string }).id).toBe('active-page')
+
+    act(() => {
+      root.unmount()
+    })
+    host.remove()
+  })
 })
+
+function PrefetchHookProbe({
+  outRef
+}: {
+  outRef: { current: ReturnType<typeof usePageTreePrefetchHook> | undefined }
+}): null {
+  outRef.current = usePageTreePrefetchHook(null)
+  return null
+}

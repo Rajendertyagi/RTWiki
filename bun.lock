@@ -72,7 +72,6 @@
         "react-dom": "19.3.1",
         "shiki": "4.6.0",
         "smol-toml": "1.9.1",
-        "wunderbaum": "0.15.0",
         "yaml": "2.9.1",
         "zod": "4.6.7",
       },
@@ -1018,8 +1017,6 @@
     "whatwg-mimetype": ["whatwg-mimetype@5.0.0", "", {}, "sha512-sXcNcHOC51uPGF0P/D4NVtrkjSU2fNsm9iog4ZvZJsL3rjoDAzXZhkm2MWt1y+PUdggKAYVoMAIYcs78wJ51Cw=="],
 
     "whatwg-url": ["whatwg-url@17.3.2", "", { "dependencies": { "@exodus/bytes": "^1.16.0", "tr46": "^7.0.0", "webidl-conversions": "^8.0.1" } }, "sha512-geKklwTwLAni5atRuPoIyfEM4UnKir8/tK6UuloFwdtsZzf/7AHzqlKg0CAuY+ofhevq26WEub66RWVn9TTAAg=="],
-
-    "wunderbaum": ["wunderbaum@0.15.0", "", {}, "sha512-IP7QVibEkmUtA4Gp3F4iMnmmWOVAkViPPnqsg5+PG4kw3YN5WFpyYstFeTueIWvOCbkMEdMH5CZkz9GlZoFsJA=="],
 
     "xml-name-validator": ["xml-name-validator@5.0.0", "", {}, "sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg=="],
 

@@ -51,8 +51,8 @@ async function focusTree(page: Page): Promise<void> {
 
 async function treeScrollTop(page: Page): Promise<number> {
   return page.getByTestId('page-tree').evaluate((el) => {
-    const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-    return (wb ?? el).scrollTop
+    const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+    return (scroller ?? el).scrollTop
   })
 }
 
@@ -88,7 +88,7 @@ test.describe('Tree collapsed-parent badges', () => {
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     for (const id of [a.id, b.id, c.id]) {
       await waitForRow(page, id)
@@ -115,11 +115,14 @@ test.describe('Tree collapsed-parent badges', () => {
     expect(scrollBefore, 'scrollable precondition: tree is scrolled').toBeGreaterThan(0)
     await cRow.click({ modifiers: ['Control'] })
     await expectSelectedCount(page, 3)
-    await expect(cRow, 'focus ring stays on C after the badge refresh').toHaveClass(/wb-focus/)
+    await expect(cRow, 'focus ring stays on C after the badge refresh').toHaveAttribute(
+      'data-focused',
+      'true'
+    )
     await expect.poll(async () => await treeScrollTop(page)).toBe(scrollBefore)
     await cRow.click({ modifiers: ['Control'] })
     await expectSelectedCount(page, 2)
-    await expect(cRow).toHaveClass(/wb-focus/)
+    await expect(cRow).toHaveAttribute('data-focused', 'true')
     await expect.poll(async () => await treeScrollTop(page)).toBe(scrollBefore)
 
     // The scroll precondition has done its job: trash the fillers via
@@ -131,22 +134,21 @@ test.describe('Tree collapsed-parent badges', () => {
     }
 
     // Collapse: the badge appears with the selected-descendant count.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     await expect(selectionBadge).toBeVisible()
     await expect(selectionBadge).toHaveText('2')
-    await expect(selectionBadge).toHaveAttribute('aria-hidden', 'true')
     await expect(selectionBadge).toHaveAttribute('title', '2 selected inside')
-    expect(await parentRow.getAttribute('aria-label')).toContain('2 selected inside')
+    await expect(selectionBadge).toHaveAttribute('aria-label', '2 selected inside')
     // Geometry: the badge must not change the fixed row height.
     const box = await parentRow.boundingBox()
     expect(box?.height, 'row height stays 32px with a badge').toBe(32)
 
     // Expand: badge gone. Collapse again: badge back.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await expect(selectionBadge).toHaveCount(0)
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     await expect(selectionBadge).toHaveText('2')
 
@@ -187,19 +189,18 @@ test.describe('Tree collapsed-parent badges', () => {
 
     // Collapse the (submatch) parent while the filter is active: its
     // expander stays visible, and the badge shows the match count.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     const filterBadge = parentRow.getByTestId('tree-filter-badge')
     await expect(filterBadge).toBeVisible()
     await expect(filterBadge).toHaveText('2')
-    await expect(filterBadge).toHaveAttribute('aria-hidden', 'true')
     await expect(filterBadge).toHaveAttribute('title', '2 matching descendants')
-    expect(await parentRow.getAttribute('aria-label')).toContain('2 matching descendants')
+    await expect(filterBadge).toHaveAttribute('aria-label', '2 matching descendants')
     const box = await parentRow.boundingBox()
     expect(box?.height, 'row height stays 32px with a filter badge').toBe(32)
 
     // Expand again: badge gone, matches visible.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await expect(filterBadge).toHaveCount(0)
     await expect(rowById(page, m1.id)).toBeVisible()
@@ -236,7 +237,7 @@ test.describe('Tree collapsed-parent badges', () => {
     await expectSelectedCount(page, 1)
 
     // Collapse: selection count (1) wins over the filter count (3).
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     const selectionBadge = parentRow.getByTestId('tree-selection-badge')
     await expect(selectionBadge).toBeVisible()
@@ -272,7 +273,7 @@ test.describe('Tree collapsed-parent badges', () => {
     await waitForRow(page, parent.id)
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await waitForRow(page, a.id)
 
@@ -282,7 +283,7 @@ test.describe('Tree collapsed-parent badges', () => {
     await clickRow(page, a.id, ['Control'])
     await expectSelectedCount(page, 2)
 
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     const selectionBadge = parentRow.getByTestId('tree-selection-badge')
     await expect(selectionBadge).toBeVisible()
@@ -308,7 +309,7 @@ test.describe('Tree collapsed-parent badges', () => {
     await waitForRow(page, parent.id)
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await waitForRow(page, a.id)
     await waitForRow(page, b.id)
@@ -319,7 +320,7 @@ test.describe('Tree collapsed-parent badges', () => {
 
     // Collapse the parent: the children are hidden but still selected
     // (badge 2), and the selection bar must still be able to Trash them.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
     await expect(parentRow.getByTestId('tree-selection-badge')).toHaveText('2')
     await expect(page.getByTestId('selection-bar')).toBeVisible()
@@ -336,7 +337,7 @@ test.describe('Tree collapsed-parent badges', () => {
 
     // Re-expand: both trashed children are gone from the tree, while
     // the unselected sibling C remains.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await expect(rowById(page, a.id)).toHaveCount(0, { timeout: 15_000 })
     await expect(rowById(page, b.id)).toHaveCount(0)

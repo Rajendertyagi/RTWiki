@@ -44,8 +44,7 @@ export function sharedDom(): JSDOM {
     globals.DocumentFragment = dom.window.DocumentFragment
     globals.NodeFilter = dom.window.NodeFilter
     globals.MutationObserver = dom.window.MutationObserver
-    // Wunderbaum's filter extension instanceof-checks connected controls
-    // against these globals when filterNodes runs (Phase 5 host tests).
+    // Expose standard element constructors for React/Mantine DOM instanceof checks.
     globals.HTMLButtonElement = dom.window.HTMLButtonElement
     globals.HTMLInputElement = dom.window.HTMLInputElement
     globals.HTMLAnchorElement = dom.window.HTMLAnchorElement

@@ -7,7 +7,7 @@ import { waitForRow } from './utils/row-visibility.js'
  *
  * `refreshPages` (used by delete / duplicate / restore) sets `loading`, and
  * the sidebar used to swap the whole tree for a loader while loading. The
- * tree's expansion lived in the Wunderbaum host, which unmounted with it;
+ * tree's expansion lived in the tree host, which unmounted with it;
  * the session seed that restores expansion is applied once at startup and
  * never re-seeded, so every refresh collapsed the user's expanded nodes.
  *
@@ -23,7 +23,7 @@ import { waitForRow } from './utils/row-visibility.js'
  * rendered the top window while the container returned to the old
  * scrollTop — blank rows until the next scroll. The host now restores
  * the pre-reload scrollTop and forces an immediate scroll update
- * (`wb-tree-host.ts` reload), so no test-side scroll reset is needed:
+ * (`page-tree.tsx` reload), so no test-side scroll reset is needed:
  * `waitForRow` finds the parent in the correctly rendered bottom window.
  */
 
@@ -80,7 +80,7 @@ test.describe('Sidebar expansion across a refresh', () => {
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await expect(rowById(page, child.id), 'the child shows once expanded').toBeVisible()
 

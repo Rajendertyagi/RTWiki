@@ -123,13 +123,14 @@
 }
 
 .navAddBtn {
+  position: absolute;
+  right: var(--mantine-spacing-xxs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
   width: var(--rtwiki-tree-action-icon-size);
   height: var(--rtwiki-tree-action-icon-size);
-  margin-right: var(--mantine-spacing-xxs);
   border-radius: var(--mantine-radius-xs);
   color: var(--mantine-color-dimmed);
   opacity: 0;

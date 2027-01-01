@@ -3,7 +3,7 @@ import { waitForRow } from './utils/row-visibility.js'
 
 /**
  * Sidebar native in-place filtering (Phase 5): typing in the search box
- * filters the Wunderbaum tree via `filterNodes` — no reload, ancestors
+ * filters the React Arborist tree via `searchTerm` — no reload, ancestors
  * auto-expand, matches are highlighted with <mark>, clearing restores the
  * pre-filter expansion and scroll, the selection is cleared on filter, and
  * a reload (rename) while filtered re-applies the filter instead of
@@ -36,8 +36,8 @@ function rowById(page: Page, id: string) {
 
 async function treeScrollTop(page: Page): Promise<number> {
   return page.getByTestId('page-tree').evaluate((el) => {
-    const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-    return (wb ?? el).scrollTop
+    const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+    return (scroller ?? el).scrollTop
   })
 }
 
@@ -95,11 +95,13 @@ test.describe('Sidebar native filter', () => {
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
 
-    // Record the pre-filter scroll position with the parent in view.
-    await parentRow.scrollIntoViewIfNeeded()
+    // Scroll down into the expanded children so scrollBefore is guaranteed > 0
+    // regardless of how many root pages precede `parent` in the throwaway DB.
+    await waitForRow(page, childIds[30] as string)
+    await rowById(page, childIds[30] as string).scrollIntoViewIfNeeded()
     const scrollBefore = await treeScrollTop(page)
     expect(scrollBefore).toBeGreaterThan(0)
 
@@ -132,7 +134,7 @@ test.describe('Sidebar native filter', () => {
     await waitForRow(page, parent.id)
     const parentRow = rowById(page, parent.id)
     await parentRow.scrollIntoViewIfNeeded()
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
 
     for (const id of [a.id, b.id]) {
@@ -177,7 +179,7 @@ test.describe('Sidebar native filter', () => {
     )
     await page.getByTestId('page-tree').focus()
     await page.keyboard.press('F2')
-    const editor = page.locator('input.wb-input-edit')
+    const editor = page.getByTestId('tree-rename-input')
     await expect(editor).toBeVisible({ timeout: 10_000 })
     const newTitle = `${prefix} ReloadChildRenamed`
     await editor.fill(newTitle)

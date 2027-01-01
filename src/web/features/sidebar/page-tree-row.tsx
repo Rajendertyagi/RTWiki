@@ -1,6 +1,5 @@
 import { useDndMonitor } from '@dnd-kit/core'
 import { TextInput, UnstyledButton } from '@mantine/core'
-import type { PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import {
   IconChevronRight,
   IconDots,
@@ -29,10 +28,8 @@ import {
   noteIdentityColorVar,
   pageIdentityIconElement
 } from '../../components/page-identity-badge.js'
-import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import type { CSSVars } from '../../style-props.js'
-import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import classes from './page-tree.module.css'
 import type { ForestNode } from './tree-model.js'
 
@@ -189,16 +186,24 @@ export function TreeRow({
     overflow: 'hidden'
   }
 
+  const backlinkCount = ctx?.showBacklinkCounts ? (node.data.page.backlinkCount ?? 0) : 0
+  const rowAriaLabel =
+    backlinkCount > 0
+      ? `${node.data.page.title || UI_TEXT.untitledPage}, ${UI_TEXT.backlinkCountLabel.replace('{count}', String(backlinkCount))}`
+      : undefined
+
   return (
     <div
       {...attrs}
+      id={`tree-row-${node.id}`}
       role="treeitem"
       tabIndex={attrs.tabIndex ?? -1}
       ref={innerRef}
       className={[attrs.className, classes.treeRow].filter(Boolean).join(' ')}
       style={rowStyle}
+      aria-label={rowAriaLabel}
       data-page-id={node.id}
-      data-active={isActive ? 'true' : undefined}
+      data-active={isActive ? 'true' : 'false'}
       data-selected={node.isSelected ? 'true' : undefined}
       data-cut={isCut ? 'true' : undefined}
       data-dimmed={isDimmed ? 'true' : undefined}
@@ -249,18 +254,36 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
   const handleRowClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
     event.stopPropagation()
     node.focus()
+    if (event.shiftKey) {
+      const visible = node.tree.visibleNodes
+      const anchorId =
+        node.tree.state.nodes.selection.anchor ??
+        node.tree.mostRecentNode?.id ??
+        node.tree.focusedNode?.id ??
+        node.id
+      const aIdx = visible.findIndex((n) => n.id === anchorId)
+      const bIdx = visible.findIndex((n) => n.id === node.id)
+      const rangeIds =
+        aIdx >= 0 && bIdx >= 0
+          ? visible.slice(Math.min(aIdx, bIdx), Math.max(aIdx, bIdx) + 1).map((n) => n.id)
+          : [node.id]
+      const nextIds =
+        event.ctrlKey || event.metaKey
+          ? Array.from(new Set([...node.tree.selectedIds, ...rangeIds]))
+          : rangeIds
+      node.tree.setSelection({ ids: nextIds, anchor: anchorId, mostRecent: node.id })
+      return
+    }
     if (event.ctrlKey || event.metaKey) {
       if (node.isSelected) node.deselect()
       else node.selectMulti()
-      return
-    }
-    if (event.shiftKey) {
-      node.selectContiguous()
+      node.focus()
       return
     }
     if (node.tree.selectedIds.size > 0) {
       node.tree.deselectAll()
     }
+    node.tree.setSelection({ ids: [], anchor: node.id, mostRecent: node.id })
     ctx?.onOpenPage(node.id)
   }
 
@@ -294,6 +317,9 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
           '--rtwiki-identity-color': identityColor ?? 'currentColor'
         } as CSSVars
       }
+      onMouseDown={(event) => {
+        if (event.shiftKey) event.preventDefault()
+      }}
       onClick={handleRowClick}
       onContextMenu={handleContextMenu}
       onPointerEnter={() => ctx?.onSchedulePrefetch(node.id)}
@@ -333,7 +359,7 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
         <span className={classes.expanderSpacer} aria-hidden="true" />
       )}
 
-      <span className={classes.pageIcon} aria-hidden="true">
+      <span className={classes.pageIcon} data-testid="tree-page-icon" aria-hidden="true">
         {pageIdentityIconElement(page.pageType, page.icon, 16)}
       </span>
 
@@ -361,6 +387,7 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
         <span
           role="status"
           className={classes.treeBadge}
+          data-testid="tree-selection-badge"
           data-badge-kind="selection"
           title={UI_TEXT.selectionBadgeLabel.replace('{count}', String(selectedInside))}
           aria-label={UI_TEXT.selectionBadgeLabel.replace('{count}', String(selectedInside))}
@@ -371,6 +398,7 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
         <span
           role="status"
           className={classes.treeBadge}
+          data-testid="tree-filter-badge"
           data-badge-kind="filter"
           title={UI_TEXT.filterMatchBadgeLabel.replace('{count}', String(filterMatchesInside))}
           aria-label={UI_TEXT.filterMatchBadgeLabel.replace('{count}', String(filterMatchesInside))}
@@ -385,11 +413,10 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
 
       {backlinkCount > 0 ? (
         <span
-          role="status"
           className={classes.backlinkCount}
           data-testid="tree-backlink-count"
+          aria-hidden="true"
           title={UI_TEXT.backlinkCountLabel.replace('{count}', String(backlinkCount))}
-          aria-label={UI_TEXT.backlinkCountLabel.replace('{count}', String(backlinkCount))}
         >
           {backlinkCount}
         </span>
@@ -416,7 +443,7 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
           tabIndex={-1}
           aria-label={UI_TEXT.rowActionsLabel.replace('{title}', title)}
           title={UI_TEXT.rowActionsLabel.replace('{title}', title)}
-          data-testid="tree-row-actions"
+          data-testid="tree-row-action"
           onClick={(event) => {
             event.stopPropagation()
             const rect = event.currentTarget.getBoundingClientRect()
@@ -428,25 +455,6 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
       </div>
     </div>
   )
-}
-
-/** Collects all parent node ids (nodes with at least one child) in a subtree. */
-export function collectParentIds(
-  roots: readonly NodeApi<ForestNode>[] | null | undefined
-): string[] {
-  if (!roots || roots.length === 0) return []
-  const ids: string[] = []
-  const stack: NodeApi<ForestNode>[] = [...roots]
-  while (stack.length > 0) {
-    const node = stack.pop()
-    if (!node) continue
-    const kids = node.children
-    if (kids && kids.length > 0) {
-      ids.push(node.id)
-      for (const child of kids) stack.push(child)
-    }
-  }
-  return ids
 }
 
 /** Subscribes to Arborist's internal `@dnd-kit` context without creating another DnD host. */
@@ -464,64 +472,4 @@ export function PageTreeContainer(): JSX.Element {
   )
   useDndMonitor(monitor)
   return <DefaultContainer />
-}
-
-/** Maps a context-menu action (new / after / child prefix) to its page type. */
-export function typeFromAction(action: string): PageType | null {
-  for (const prefix of ['after', 'child', 'new'] as const) {
-    if (!action.startsWith(prefix)) continue
-    const rest = action.slice(prefix.length)
-    if (rest.length === 0) continue
-    const candidate = `${rest.charAt(0).toLowerCase()}${rest.slice(1)}`
-    if (candidate in PAGE_TYPE_REGISTRY) return candidate as PageType
-  }
-  return null
-}
-
-/** Builds flat move-target options for the Move To context submenu. */
-export function buildMoveTargets(pages: PageSummary[]): Array<{ id: string; label: string }> {
-  return [...pages]
-    .sort((a, b) => a.position - b.position)
-    .map((page) => ({
-      id: page.id,
-      label: `${page.title || UI_TEXT.untitledPage} (${pageTypeLabel(page.pageType)})`
-    }))
-}
-
-/** Restores DOM focus after Arborist's `submit()`/`reset()` teardown, cleaning up on unmount. */
-export function usePostEditFocusRestore(
-  isEditing: () => boolean,
-  getContainer: () => HTMLElement | null,
-  restoreFocus: (pageId: string) => void
-): (pageId: string) => void {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const frameRef = useRef<number | null>(null)
-  const latestRef = useRef({ isEditing, getContainer, restoreFocus })
-  latestRef.current = { isEditing, getContainer, restoreFocus }
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current)
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
-    },
-    []
-  )
-  return useMemo(
-    () => (pageId: string) => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current)
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null
-        frameRef.current = requestAnimationFrame(() => {
-          frameRef.current = null
-          const cur = latestRef.current
-          if (cur.isEditing()) return
-          const active = document.activeElement
-          if (!active || active === document.body || cur.getContainer()?.contains(active)) {
-            cur.restoreFocus(pageId)
-          }
-        })
-      }, 0)
-    },
-    []
-  )
 }

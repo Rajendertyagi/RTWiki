@@ -5,7 +5,7 @@ import { type APIRequestContext, expect, type Page, test } from '@playwright/tes
  *
  * Exercises the production `<PageTree>` in real Chromium against the live
  * Rust backend (`/api/pages`, `/api/pages/batch-move`, `PATCH /api/pages/:id`)
- * with zero Wunderbaum helpers or mocked mutation endpoints.
+ * with zero mocked mutation endpoints.
  */
 
 interface SeedPage {
@@ -131,10 +131,10 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
         '1'
       )
 
-      // Filter in hide mode to only the sibling: hidden child must be reconciled out of selection.
+      // Filter in hide mode: entering filter clears selection per RTWiki contract.
       const searchInput = page.getByRole('textbox', { name: 'Search pages' })
       await searchInput.fill(sibling.title)
-      await expect(page.getByTestId('page-tree')).toHaveAttribute('data-selected-count', '1')
+      await expect(page.getByTestId('page-tree')).toHaveAttribute('data-selected-count', '0')
     } finally {
       await deletePages(request, created)
     }

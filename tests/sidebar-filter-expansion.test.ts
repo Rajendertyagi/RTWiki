@@ -1,38 +1,32 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import type { Page } from '../src/shared/contracts/pages.js'
-import {
-  PageTreeHost,
-  type PageTreeHostCallbacks,
-  type PageTreeHostOptions
-} from '../src/web/features/sidebar/wb-tree-host.js'
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import { QueryClient } from '@tanstack/react-query'
+import { act, createElement, type ReactElement } from 'react'
+import type { Root } from 'react-dom/client'
+import type { PageTreeControllerHooks } from '../src/web/features/sidebar/page-tree.js'
 import { sharedDom } from './utils/dom-harness.js'
 
 /**
- * Sidebar native filter (Phase 5): filtering happens in place via
- * Wunderbaum's `filterNodes` (`host.setFilter`), never by pre-filtering the
- * page list or reloading. Ancestors of matches auto-expand, non-matches are
- * hidden, clearing restores the pre-filter expansion, filter-forced
- * expansion is never persisted, a reload under an active filter re-applies
- * it instead of blanking the tree (B2), and applying a filter clears the
- * selection (Q2).
- *
- * Uses the shared jsdom. Wunderbaum needs a few browser globals that jsdom does
- * not always provide; shims are installed only when missing and restored after.
+ * Sidebar native filter (Phase 5 / React Arborist): filtering happens in place
+ * via React Arborist's `searchTerm` + `searchMatch`, never by pre-filtering the
+ * page list or refetching. Ancestors of matches auto-expand, non-matches are
+ * hidden in `hide` mode or kept visible in `dim` mode, clearing restores the
+ * pre-filter expansion, filter-forced expansion is never persisted, a refresh
+ * under an active filter keeps the filter active, and hidden selections are
+ * pruned so bulk actions never target invisible rows.
  */
 
-const globals = globalThis as unknown as Record<string, unknown>
-const realResizeObserver = globals.ResizeObserver
-const realRequestAnimationFrame = globals.requestAnimationFrame
-const realCancelAnimationFrame = globals.cancelAnimationFrame
-const realCSS = globals.CSS
+let MantineProviderComp: typeof import('@mantine/core').MantineProvider
+let QueryClientProviderComp: typeof import('@tanstack/react-query').QueryClientProvider
+let PageTreeComp: typeof import('../src/web/features/sidebar/page-tree.js').PageTree
+let createRootFn: typeof import('react-dom/client').createRoot
 
-const now = new Date().toISOString()
+const now = '2026-01-01T00:00:00Z'
 
-function page(id: string, title: string, parentId: string | null, position = 0): Page {
+function summary(id: string, title: string, parentId: string | null, position = 0): PageSummary {
   return {
     id,
     title,
-    content: '',
     preview: '',
     pageType: 'rich',
     parentId,
@@ -44,356 +38,317 @@ function page(id: string, title: string, parentId: string | null, position = 0):
     icon: null,
     color: null,
     isTemplate: false,
-    isSnippet: false
+    isSnippet: false,
+    backlinkCount: 0
   }
 }
 
-const PAGES: Page[] = [
-  page('root', 'Root', null, 0),
-  page('parent', 'Parent', 'root', 0),
-  page('child', 'Child Target', 'parent', 0),
-  page('sibling', 'Sibling', 'root', 1)
+const PAGES: PageSummary[] = [
+  summary('root', 'Root', null, 0),
+  summary('parent', 'Parent', 'root', 0),
+  summary('child', 'Child Target', 'parent', 0),
+  summary('sibling', 'Sibling', 'root', 1)
 ]
 
-function noop(): void {}
-
-function makeCallbacks(overrides: Partial<PageTreeHostCallbacks> = {}): PageTreeHostCallbacks {
+function makeHooks(): PageTreeControllerHooks {
   return {
-    onOpenPage: noop,
-    onCreateChild: noop,
-    onDropMove: noop,
-    onContextMenu: noop,
-    onRenameCommit: noop,
-    ...overrides
+    onRename: mock(async () => true),
+    onDuplicate: mock(() => {}),
+    onDelete: mock(() => {}),
+    onDeleteMany: mock(() => {}),
+    onCreateChild: mock(() => {}),
+    onMoveTo: mock(async () => true),
+    onMoveRelative: mock(async () => true),
+    onDropMove: mock(async () => true),
+    onDropMoves: mock(async () => true)
   }
 }
 
-function hostOptions(
-  pages: Page[],
-  callbacks: PageTreeHostCallbacks = makeCallbacks()
-): PageTreeHostOptions {
-  return {
-    pages,
-    activePageId: null,
-    untitledLabel: 'Untitled',
-    isSelfOrDescendant: () => false,
-    callbacks
-  }
-}
+describe('PageTree native filter (React Arborist)', () => {
+  const globals = globalThis as unknown as Record<string, unknown>
+  const saved: Record<string, unknown> = {}
+  const mounted: Array<{ root: Root; host: HTMLElement }> = []
 
-async function settle(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 30))
-}
+  beforeAll(async () => {
+    const dom = sharedDom()
+    const win = dom.window as unknown as Record<string, unknown>
+    for (const key of [
+      'IS_REACT_ACT_ENVIRONMENT',
+      'ResizeObserver',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'matchMedia',
+      'getComputedStyle',
+      'HTMLElement',
+      'SVGElement',
+      'Event',
+      'MouseEvent',
+      'KeyboardEvent',
+      'FocusEvent',
+      'navigator'
+    ]) {
+      saved[key] = globals[key]
+    }
+    globals.IS_REACT_ACT_ENVIRONMENT = true
+    globals.HTMLElement = win.HTMLElement
+    globals.SVGElement = win.SVGElement
+    globals.Event = win.Event
+    globals.MouseEvent = win.MouseEvent
+    globals.KeyboardEvent = win.KeyboardEvent
+    globals.FocusEvent = win.FocusEvent
+    globals.navigator = win.navigator
+    globals.getComputedStyle = dom.window.getComputedStyle.bind(dom.window)
+    globals.matchMedia = () => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false
+    })
+    globals.ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globals.requestAnimationFrame = (cb: FrameRequestCallback): number =>
+      setTimeout(() => cb(Date.now()), 0) as unknown as number
+    globals.cancelAnimationFrame = (id: number): void => clearTimeout(id)
 
-async function mountHost(
-  container: HTMLElement,
-  pages: Page[],
-  callbacks: PageTreeHostCallbacks = makeCallbacks()
-): Promise<PageTreeHost> {
-  const host = new PageTreeHost()
-  host.mount(container, hostOptions(pages, callbacks))
-  await settle()
-  return host
-}
+    const mantine = await import('@mantine/core')
+    const rq = await import('@tanstack/react-query')
+    const client = await import('react-dom/client')
+    const pt = await import('../src/web/features/sidebar/page-tree.js')
+    MantineProviderComp = mantine.MantineProvider
+    QueryClientProviderComp = rq.QueryClientProvider
+    createRootFn = client.createRoot
+    PageTreeComp = pt.PageTree
+  })
 
-describe('PageTreeHost native filter (setFilter)', () => {
-  let dom: ReturnType<typeof sharedDom>
-  let container: HTMLElement
-
-  beforeAll(() => {
-    dom = sharedDom()
-    if (typeof globals.ResizeObserver !== 'function') {
-      globals.ResizeObserver = class {
-        observe(): void {}
-        unobserve(): void {}
-        disconnect(): void {}
-      }
+  afterEach(() => {
+    for (const { root, host } of mounted.splice(0)) {
+      act(() => {
+        root.unmount()
+      })
+      host.remove()
     }
-    if (typeof globals.requestAnimationFrame !== 'function') {
-      globals.requestAnimationFrame = (cb: FrameRequestCallback): number =>
-        setTimeout(() => cb(Date.now()), 0) as unknown as number
-    }
-    if (typeof globals.cancelAnimationFrame !== 'function') {
-      globals.cancelAnimationFrame = (id: number): void => clearTimeout(id)
-    }
-    if (typeof (globals.CSS as { escape?: unknown } | undefined)?.escape !== 'function') {
-      const cssFromWindow = (dom.window as unknown as { CSS?: { escape?: (v: string) => string } })
-        .CSS
-      globals.CSS = {
-        escape:
-          typeof cssFromWindow?.escape === 'function'
-            ? cssFromWindow.escape.bind(cssFromWindow)
-            : (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`)
-      }
-    }
-    container = dom.window.document.createElement('div')
-    dom.window.document.body.appendChild(container)
   })
 
   afterAll(() => {
-    container.remove()
-    globals.ResizeObserver = realResizeObserver
-    globals.requestAnimationFrame = realRequestAnimationFrame
-    globals.cancelAnimationFrame = realCancelAnimationFrame
-    globals.CSS = realCSS
-  })
-
-  it('auto-expands ancestors of a match and hides non-matches in place', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-      expect(tree?.findKey('root')?.isExpanded()).toBe(false)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-
-      host.setFilter('Child Target')
-      await settle()
-
-      expect(tree?.isFilterActive()).toBe(true)
-      expect(tree?.countMatches()).toBe(1)
-      expect(tree?.findKey('root')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-      // Hide mode: the unrelated sibling branch is filtered out.
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(false)
-    } finally {
-      host.destroy()
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete globals[key]
+      else globals[key] = value
     }
   })
 
-  it('restores pre-filter expansion when the filter is cleared', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-      // Expand only root before filtering; parent stays collapsed.
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-
-      host.setFilter('Child Target')
-      await settle()
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
-
-      host.setFilter('')
-      await settle()
-      expect(tree?.isFilterActive()).toBe(false)
-      expect(tree?.findKey('root')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
-    } finally {
-      host.destroy()
+  function renderTree(props: Parameters<typeof PageTreeComp>[0]): {
+    host: HTMLElement
+    rerender: (next: Parameters<typeof PageTreeComp>[0]) => void
+  } {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const host = document.createElement('div')
+    host.style.width = '300px'
+    host.style.height = '400px'
+    document.body.appendChild(host)
+    const root = createRootFn(host)
+    mounted.push({ root, host })
+    const wrap = (p: Parameters<typeof PageTreeComp>[0]): ReactElement =>
+      createElement(
+        QueryClientProviderComp,
+        { client: qc },
+        createElement(MantineProviderComp, null, createElement(PageTreeComp, p))
+      )
+    act(() => {
+      root.render(wrap(props))
+    })
+    return {
+      host,
+      rerender: (next) => {
+        act(() => {
+          root.render(wrap(next))
+        })
+      }
     }
+  }
+
+  function hasRow(host: HTMLElement, id: string): boolean {
+    return host.querySelector(`[role="treeitem"][data-page-id="${id}"]`) !== null
+  }
+
+  it('auto-expands ancestors of a match and hides non-matches in place', () => {
+    const hooks = makeHooks()
+    const base = { pages: PAGES, activePageId: null, onOpen: () => {}, hooks }
+    const { host, rerender } = renderTree(base)
+    expect(hasRow(host, 'root')).toBe(true)
+    expect(hasRow(host, 'parent')).toBe(false)
+    expect(hasRow(host, 'child')).toBe(false)
+
+    rerender({ ...base, filter: 'Child Target', filterMode: 'hide' })
+    expect(hasRow(host, 'root')).toBe(true)
+    expect(hasRow(host, 'parent')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(false)
   })
 
-  it('does not persist filter-forced expansion (F1)', async () => {
+  it('restores pre-filter expansion when the filter is cleared', () => {
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root'])
+    }
+    const { host, rerender } = renderTree(base)
+    expect(hasRow(host, 'parent')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(false)
+
+    rerender({ ...base, filter: 'Child Target', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(true)
+
+    rerender({ ...base, filter: '', filterMode: 'hide' })
+    expect(hasRow(host, 'parent')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(false)
+  })
+
+  it('does not persist filter-forced expansion (F1)', () => {
     const expandedChanges: Array<ReadonlySet<string>> = []
-    const callbacks = makeCallbacks({
-      onExpandedChange: (ids) => expandedChanges.push(new Set(ids))
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root']),
+      onExpandedChange: (ids: ReadonlySet<string>) => expandedChanges.push(new Set(ids))
+    }
+    const { rerender } = renderTree(base)
+    expandedChanges.length = 0
+
+    rerender({ ...base, filter: 'Child Target', filterMode: 'hide' })
+    expect(expandedChanges.some((ids) => ids.has('parent'))).toBe(false)
+
+    rerender({ ...base, filter: '', filterMode: 'hide' })
+    expect(expandedChanges.some((ids) => ids.has('parent'))).toBe(false)
+  })
+
+  it('re-applies the filter after a data refresh instead of blanking the tree (B2)', () => {
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root'])
+    }
+    const { host, rerender } = renderTree({ ...base, filter: 'Child', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(true)
+
+    const renamed = PAGES.map((p) =>
+      p.id === 'child' ? { ...p, title: 'Child Renamed' } : { ...p }
+    )
+    rerender({ ...base, pages: renamed, filter: 'Child', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(false)
+
+    rerender({ ...base, pages: renamed, filter: '', filterMode: 'hide' })
+    expect(hasRow(host, 'parent')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(false)
+  })
+
+  it('keeps the pre-filter expansion across a zero-result filter (F2)', () => {
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root'])
+    }
+    const { host, rerender } = renderTree(base)
+    rerender({ ...base, filter: 'does-not-exist', filterMode: 'hide' })
+    expect(host.querySelectorAll('[role="treeitem"]').length).toBe(0)
+
+    rerender({ ...base, filter: '', filterMode: 'hide' })
+    expect(hasRow(host, 'parent')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(false)
+  })
+
+  it('trims the filter text and treats whitespace-only as clear', () => {
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root'])
+    }
+    const { host, rerender } = renderTree({ ...base, filter: '  Child  ', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(false)
+
+    rerender({ ...base, filter: '   ', filterMode: 'hide' })
+    expect(hasRow(host, 'sibling')).toBe(true)
+  })
+
+  it('dim mode keeps non-matching rows visible instead of hiding them', () => {
+    const hooks = makeHooks()
+    const { host } = renderTree({
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root', 'parent']),
+      filter: 'Child Target',
+      filterMode: 'dim'
     })
-    const host = await mountHost(container, PAGES, callbacks)
-    try {
-      const tree = host.getInstance()
-      expandedChanges.length = 0
-
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
-      expect(expandedChanges.length).toBeGreaterThan(0)
-      const beforeFilter = expandedChanges[expandedChanges.length - 1]
-      expect(beforeFilter?.has('root')).toBe(true)
-      expect(beforeFilter?.has('parent')).toBe(false)
-      expandedChanges.length = 0
-
-      // Filtering force-expands parent; that shape must never be persisted.
-      host.setFilter('Child Target')
-      await settle()
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
-      expect(expandedChanges.some((ids) => ids.has('parent'))).toBe(false)
-
-      // Clearing collapses it again (library clear, noEvents) — still not
-      // persisted, and the tree is back to the pre-filter shape.
-      host.setFilter('')
-      await settle()
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-      expect(expandedChanges.some((ids) => ids.has('parent'))).toBe(false)
-    } finally {
-      host.destroy()
-    }
+    expect(hasRow(host, 'child')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(true)
   })
 
-  it('re-applies the filter after a reload instead of blanking the tree (B2)', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
-
-      host.setFilter('Child')
-      await settle()
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-
-      // Rename reload: same ids, fresh array/objects, title still matches.
-      const renamed = PAGES.map((p) =>
-        p.id === 'child' ? { ...p, title: 'Child Renamed' } : { ...p }
-      )
-      host.reload(hostOptions(renamed))
-      await settle()
-
-      expect(tree?.isFilterActive()).toBe(true)
-      expect(tree?.countMatches()).toBe(1)
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(false)
-
-      // Clearing after the reload still restores the pre-filter shape:
-      // the reload seeded from the snapshot, so the library could mark
-      // (and collapse) its auto-expanded nodes again.
-      host.setFilter('')
-      await settle()
-      expect(tree?.findKey('root')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-    } finally {
-      host.destroy()
+  it('prunes a selection when a hide filter hides it after refresh', () => {
+    const hooks = makeHooks()
+    const base = {
+      pages: PAGES,
+      activePageId: null,
+      onOpen: () => {},
+      hooks,
+      seedExpandedIds: new Set(['root', 'parent'])
     }
-  })
-
-  it('keeps the pre-filter snapshot across a zero-result filter (F2)', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
-
-      host.setFilter('does-not-exist')
-      await settle()
-      expect(tree?.isFilterActive()).toBe(true)
-      expect(tree?.countMatches()).toBe(0)
-
-      host.setFilter('')
-      await settle()
-      expect(tree?.findKey('root')?.isExpanded()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(false)
-    } finally {
-      host.destroy()
-    }
-  })
-
-  it('clears the selection (and emits) before applying a filter (Q2)', async () => {
-    const selectionChanges: string[][] = []
-    const callbacks = makeCallbacks({
-      onSelectionChange: (ids) => selectionChanges.push([...ids])
+    const { host, rerender } = renderTree({ ...base, filter: 'Child', filterMode: 'hide' })
+    const childRow = host.querySelector<HTMLElement>('[role="treeitem"][data-page-id="child"]')
+    expect(childRow).not.toBeNull()
+    const childTitle =
+      childRow?.querySelector<HTMLElement>('[data-testid="tree-row-title"]') ?? childRow
+    act(() => {
+      childTitle?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
     })
-    const host = await mountHost(container, PAGES, callbacks)
-    try {
-      const tree = host.getInstance()
-      tree?.findKey('child')?.setSelected(true)
-      await settle()
-      expect(host.getSelectedIds()).toEqual(['child'])
+    expect(
+      host.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('1')
 
-      host.setFilter('Child Target')
-      await settle()
-      expect(host.getSelectedIds()).toEqual([])
-      expect(selectionChanges[selectionChanges.length - 1]).toEqual([])
-    } finally {
-      host.destroy()
-    }
+    const renamed = PAGES.map((p) =>
+      p.id === 'child' ? { ...p, title: 'Renamed Away' } : { ...p }
+    )
+    rerender({ ...base, pages: renamed, filter: 'Child', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(false)
+    expect(
+      host.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('0')
   })
 
-  it('trims the filter text and treats whitespace-only as clear', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-      // Root expanded pre-filter, so the sibling is visible again after clear.
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
+  it('changing the filter text re-hides previous matches', () => {
+    const hooks = makeHooks()
+    const base = { pages: PAGES, activePageId: null, onOpen: () => {}, hooks }
+    const { host, rerender } = renderTree({ ...base, filter: 'Child Target', filterMode: 'hide' })
+    expect(hasRow(host, 'child')).toBe(true)
+    expect(hasRow(host, 'sibling')).toBe(false)
 
-      host.setFilter('  Child  ')
-      await settle()
-      expect(tree?.isFilterActive()).toBe(true)
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-
-      host.setFilter('   ')
-      await settle()
-      expect(tree?.isFilterActive()).toBe(false)
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
-    } finally {
-      host.destroy()
-    }
-  })
-
-  it('dim mode keeps non-matching rows visible instead of hiding them', async () => {
-    const host = new PageTreeHost()
-    host.mount(container, { ...hostOptions(PAGES), filterMode: 'dim' })
-    await settle()
-    try {
-      const tree = host.getInstance()
-      // Root expanded pre-filter, so the sibling is visible again after clear.
-      tree?.findKey('root')?.setExpanded(true)
-      await settle()
-      host.setFilter('Child Target')
-      await settle()
-
-      expect(tree?.isFilterActive()).toBe(true)
-      expect(tree?.countMatches()).toBe(1)
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-      // Dim (unlike the default hide mode above): the unrelated sibling
-      // branch stays visible, greyed by the library's dim styling.
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
-      expect(tree?.findKey('parent')?.isExpanded()).toBe(true)
-
-      host.setFilter('')
-      await settle()
-      expect(tree?.isFilterActive()).toBe(false)
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
-    } finally {
-      host.destroy()
-    }
-  })
-
-  it('prunes a selection the re-applied filter hides after a reload', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-
-      host.setFilter('Child')
-      await settle()
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-
-      // Select the matching child while the filter is active, then a
-      // reload renames it away from the filter text: the reload restores
-      // the selection by id, re-applies the filter, and must prune the
-      // now-hidden id so Trash can never act on an invisible row.
-      tree?.findKey('child')?.setSelected(true)
-      await settle()
-      expect(host.getSelectedIds()).toEqual(['child'])
-
-      const renamed = PAGES.map((p) =>
-        p.id === 'child' ? { ...p, title: 'Renamed Away' } : { ...p }
-      )
-      host.reload(hostOptions(renamed))
-      await settle()
-
-      expect(tree?.findKey('child')?.isVisible()).toBe(false)
-      expect(host.getSelectedIds()).toEqual([])
-    } finally {
-      host.destroy()
-    }
-  })
-
-  it('changing the filter text re-hides previous matches', async () => {
-    const host = await mountHost(container, PAGES)
-    try {
-      const tree = host.getInstance()
-
-      host.setFilter('Child Target')
-      await settle()
-      expect(tree?.findKey('child')?.isVisible()).toBe(true)
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(false)
-
-      host.setFilter('Sibling')
-      await settle()
-      expect(tree?.findKey('sibling')?.isVisible()).toBe(true)
-      expect(tree?.findKey('child')?.isVisible()).toBe(false)
-    } finally {
-      host.destroy()
-    }
+    rerender({ ...base, filter: 'Sibling', filterMode: 'hide' })
+    expect(hasRow(host, 'sibling')).toBe(true)
+    expect(hasRow(host, 'child')).toBe(false)
   })
 })

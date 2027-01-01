@@ -734,12 +734,12 @@ test.describe('P4 â€” accessibility media features', () => {
     // stable global hooks that survive class-name hashing.
     const DASHBOARD_PROBES: readonly Probe[] = [
       { label: 'page-card', selector: '[data-page-type]' },
-      { label: 'tree row', selector: 'div.wb-row:has(span.wb-node)' },
+      { label: 'tree row', selector: '[role="treeitem"][data-page-id]' },
       { label: 'nav link (Home entry)', selector: '[data-testid="tree-root-entry"]' }
     ]
     const PAGE_PROBES: readonly Probe[] = [
       { label: 'tab', selector: '[role="tab"]' },
-      { label: 'tree row', selector: 'div.wb-row:has(span.wb-node)' },
+      { label: 'tree row', selector: '[role="treeitem"][data-page-id]' },
       { label: 'nav link (Home entry)', selector: '[data-testid="tree-root-entry"]' }
     ]
 

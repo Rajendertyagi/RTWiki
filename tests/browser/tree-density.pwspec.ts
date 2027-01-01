@@ -52,7 +52,7 @@ async function expandRow(page: Page, id: string): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   if ((await row.getAttribute('aria-expanded')) === 'true') return
-  await row.locator('i.wb-expander').click()
+  await row.getByTestId('tree-expander').click()
   await expect(row).toHaveAttribute('aria-expanded', 'true')
 }
 
@@ -84,7 +84,7 @@ async function publishedRowHeight(page: Page): Promise<number> {
 async function measuredRowHeights(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const rows = Array.from(
-      document.querySelectorAll('div.wb-row:has(span.wb-node)')
+      document.querySelectorAll('[role="treeitem"][data-page-id]')
     ) as HTMLElement[]
     return rows.slice(0, 6).map((r) => Math.round(r.getBoundingClientRect().height))
   })
@@ -172,7 +172,10 @@ test.describe('Tree display density', () => {
     await waitForRow(page, lastId)
 
     const tree = page.getByTestId('page-tree')
-    const relaxedScrollHeight = await tree.evaluate((el) => el.scrollHeight)
+    const relaxedScrollHeight = await tree.evaluate((el) => {
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      return scroller.scrollHeight
+    })
     expect(relaxedScrollHeight, 'relaxed tree must overflow its viewport').toBeGreaterThan(600)
 
     await setTreeDensity(page, 'Dense')
@@ -181,17 +184,22 @@ test.describe('Tree display density', () => {
 
     // The content shrank with the rows, and the container still scrolls:
     // the last page is reachable at the bottom and the first at the top.
-    const denseScrollHeight = await tree.evaluate((el) => el.scrollHeight)
+    const denseScrollHeight = await tree.evaluate((el) => {
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      return scroller.scrollHeight
+    })
     expect(denseScrollHeight, 'dense tree must be shorter than relaxed').toBeLessThan(
       relaxedScrollHeight
     )
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     await waitForRow(page, lastId)
     await expect(rowById(page, lastId)).toBeVisible()
     await tree.evaluate((el) => {
-      el.scrollTop = 0
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = 0
     })
     await waitForRow(page, firstId)
     await expect(rowById(page, firstId)).toBeVisible()

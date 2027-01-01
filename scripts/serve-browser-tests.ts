@@ -9,7 +9,7 @@
  * removed them.
  *
  * That is not a tidiness problem, it is a correctness problem. The page tree
- * virtualises (`wb-tree-host.ts`), so a freshly seeded page eventually lands
+ * virtualises (`page-tree.tsx`), so a freshly seeded page eventually lands
  * outside the rendered window and any spec that looks it up in the tree or on the
  * dashboard times out — and the failures look like product bugs. The development
  * database accumulated several thousand such pages, and the suite's results

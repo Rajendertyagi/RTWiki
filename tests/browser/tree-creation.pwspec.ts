@@ -63,14 +63,23 @@ test.afterEach(async ({ request }) => {
   await purgeUntitledPages(request)
 })
 
+async function openTreeSurface(page: Page): Promise<void> {
+  await page.goto('/')
+  await page
+    .locator('[data-testid="page-tree"], [data-testid="tree-empty-surface"]')
+    .first()
+    .waitFor()
+}
+
 test.describe('Sidebar creation menus', () => {
   test('empty-space right-click creates a root Rich Note', async ({ page, request }) => {
-    await openTree(page)
-    const tree = page.getByTestId('page-tree')
-    // Dispatch on the container itself: with long page lists the tree fills
-    // (and scrolls beneath) the viewport, so a physical empty-space click is
-    // not reliably addressable; the handler contract is what we assert.
-    await tree.evaluate((el) => {
+    await openTreeSurface(page)
+    const surface = page
+      .locator('[data-testid="page-tree"], [data-testid="tree-empty-surface"]')
+      .first()
+    // Dispatch on the container itself: works both on an empty sidebar surface
+    // and on a populated tree where rows fill the viewport.
+    await surface.evaluate((el) => {
       const rect = el.getBoundingClientRect()
       el.dispatchEvent(
         new MouseEvent('contextmenu', {
@@ -98,9 +107,11 @@ test.describe('Sidebar creation menus', () => {
   })
 
   test('empty-space right-click creates a root HTML Page', async ({ page, request }) => {
-    await openTree(page)
-    const tree = page.getByTestId('page-tree')
-    await tree.evaluate((el) => {
+    await openTreeSurface(page)
+    const surface = page
+      .locator('[data-testid="page-tree"], [data-testid="tree-empty-surface"]')
+      .first()
+    await surface.evaluate((el) => {
       const rect = el.getBoundingClientRect()
       el.dispatchEvent(
         new MouseEvent('contextmenu', {
@@ -405,9 +416,9 @@ test.describe('Sidebar creation menus', () => {
     await page.waitForTimeout(1000)
     const pages = await listPages(request)
     expect(pages.filter((p) => p.parentId === parent.id)).toHaveLength(1)
-    // The double-click must not toggle the parent shut (Wunderbaum's
-    // dblclick expansion handler): the first click expanded it to show
-    // the new child, and it stays expanded with the child visible.
+    // The double-click must not toggle the parent shut: the first click
+    // expanded it to show the new child, and it stays expanded with the child
+    // visible.
     await expect(row).toHaveAttribute('aria-expanded', 'true')
     const onlyChild = pages.find((p) => p.parentId === parent.id)
     expect(onlyChild, 'the single created child').toBeDefined()

@@ -144,6 +144,7 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeFollowActive}
               data-testid="tree-follow-active"
               checked={followActive}
+              aria-checked={followActive}
               onChange={(event) => onFollowActiveChange?.(event.currentTarget.checked)}
             />
             <Switch
@@ -151,6 +152,7 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeShowBacklinkCounts}
               data-testid="tree-backlink-counts-toggle"
               checked={showBacklinkCounts}
+              aria-checked={showBacklinkCounts}
               onChange={(event) => onShowBacklinkCountsChange?.(event.currentTarget.checked)}
             />
             <Switch
@@ -158,6 +160,7 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeShowGuideLines}
               data-testid="tree-guides-toggle"
               checked={showTreeGuides}
+              aria-checked={showTreeGuides}
               onChange={(event) => onShowTreeGuidesChange?.(event.currentTarget.checked)}
             />
 

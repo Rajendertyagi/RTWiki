@@ -21,7 +21,7 @@
  * bare-imported contributed only the first one's CSS — silently, with no error.
  * A bare import of a **plain** `.css` is the form that works, and it is the form
  * every other bare CSS import in this app already uses (`main.tsx`,
- * `wb-tree-host.ts`, `markdown-workspace.tsx` for KaTeX).
+ * `markdown-workspace.tsx` for KaTeX).
  *
  * So: plain `.css`, imported for its side effect, names left global. **`do not
  * add `:global(...)` here** — that syntax is only understood by the CSS-modules

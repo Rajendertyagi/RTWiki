@@ -1,6 +1,7 @@
 import { type APIRequestContext, test as baseTest, expect, type Page } from '@playwright/test'
 import { PAGE_LIST_BATCH_LIMIT } from '../../src/web/services/pages-api.js'
 import { waitForRow } from './utils/row-visibility.js'
+import { pointerDragRow } from './utils/tree-drag.js'
 
 /**
  * Core-only drag-and-drop proof of concept (pragmatic-drag-and-drop).
@@ -87,19 +88,7 @@ async function dragRowOnto(
   const source = rowLocator(page, sourceId)
   const target = rowLocator(page, targetId)
   await waitForRow(page, targetId)
-  await target.scrollIntoViewIfNeeded()
-  // Vertical fraction maps onto the hand-maintained edge geometry
-  // (top third = before, middle = inside, bottom third = after).
-  const box = await target.boundingBox()
-  if (!box) {
-    throw new Error('target row is not visible')
-  }
-  await source.dragTo(target, {
-    targetPosition: {
-      x: Math.round(box.width / 2),
-      y: Math.max(2, Math.round(box.height * fractionY))
-    }
-  })
+  await pointerDragRow(page, source, target, fractionY)
 }
 
 /** Expands a collapsed parent row so its children become visible. */
@@ -107,8 +96,8 @@ async function expandRow(page: Page, pageId: string): Promise<void> {
   await scrollToRow(page, pageId)
   const row = rowLocator(page, pageId)
   await row.scrollIntoViewIfNeeded()
-  const expand = row.locator('[aria-label="Expand"]')
-  if ((await expand.count()) > 0) {
+  const expand = row.getByTestId('tree-expander')
+  if ((await expand.count()) > 0 && (await row.getAttribute('aria-expanded')) !== 'true') {
     await expand.click()
     await expect(row).toHaveAttribute('aria-expanded', 'true')
   }
@@ -128,7 +117,7 @@ async function expandRow(page: Page, pageId: string): Promise<void> {
  *   in between is skipped. Observed: `fillers[30]` and `fillers[56]` never
  *   materialising at all while their neighbours rendered. Stepping by a fraction
  *   of the viewport cannot skip a band.
- * - Attachment. Wunderbaum keeps an overscan buffer, so a row can be attached
+ * - Attachment. React Arborist keeps an overscan buffer, so a row can be attached
  *   while sitting entirely outside the viewport. Observed: the row resolving 33
  *   times with an intersection ratio of 0.
  *
@@ -139,27 +128,32 @@ async function scrollToRow(page: Page, pageId: string, timeoutMs = 20_000): Prom
   const tree = page.getByTestId('page-tree')
   const deadline = Date.now() + timeoutMs
 
-  // Presence in the DOM is not enough. Wunderbaum keeps an overscan buffer, so a
-  // row can be attached while sitting entirely above the viewport — measured
-  // here as the row resolving 33 times with an intersection ratio of 0. Compare
+  // Presence in the DOM is not enough. React Arborist keeps an overscan buffer, so a
+  // row can be attached while sitting entirely above the viewport. Compare
   // the row's box against the scroller's own, which is also cheaper than a
   // Playwright visibility round trip per step.
   const visible = (): Promise<boolean> =>
     tree.evaluate((el: HTMLElement, id: string) => {
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
       const row = el.querySelector(`[role="treeitem"][data-page-id="${id}"]`)
       if (!row) return false
       const r = row.getBoundingClientRect()
-      const s = el.getBoundingClientRect()
+      const s = scroller.getBoundingClientRect()
       return r.bottom > s.top && r.top < s.bottom
     }, pageId)
 
   while (Date.now() < deadline) {
     if (await visible()) return
     const moved = await tree.evaluate((el: HTMLElement) => {
-      const step = Math.max(200, Math.floor(el.clientHeight * 0.8))
-      const before = el.scrollTop
-      el.scrollTop = before + step
-      return { before, after: el.scrollTop, end: el.scrollTop + el.clientHeight >= el.scrollHeight }
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      const step = Math.max(200, Math.floor(scroller.clientHeight * 0.8))
+      const before = scroller.scrollTop
+      scroller.scrollTop = before + step
+      return {
+        before,
+        after: scroller.scrollTop,
+        end: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight
+      }
     })
     // Past the last row and still not visible: it is not in the tree at all.
     if (moved.after === moved.before && moved.end) break
@@ -322,9 +316,11 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     await expandRow(page, parent.id)
     await waitForRow(page, other.id)
     await dragRowOnto(page, other.id, child.id, 0.5)
-    const pages = await listPages(request)
-    const moved = pages.find((p) => p.id === other.id)
-    expect(moved?.parentId).toBe(child.id)
+    await expect
+      .poll(async () => (await listPages(request)).find((p) => p.id === other.id)?.parentId, {
+        timeout: 10_000
+      })
+      .toBe(child.id)
   })
 
   test('reorders nested siblings inside a parent', async ({ page, request, seedOwnedPage }) => {
@@ -335,12 +331,16 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     await expandRow(page, root.id)
     await waitForRow(page, c2.id)
     await dragRowOnto(page, c2.id, c1.id, 0.1)
-    const pages = await listPages(request)
-    const kids = pages
-      .filter((p) => p.parentId === root.id)
-      .sort((x, y) => x.position - y.position)
-      .map((p) => p.id)
-    expect(kids).toEqual([c2.id, c1.id])
+    await expect
+      .poll(
+        async () =>
+          (await listPages(request))
+            .filter((p) => p.parentId === root.id)
+            .sort((x, y) => x.position - y.position)
+            .map((p) => p.id),
+        { timeout: 10_000 }
+      )
+      .toEqual([c2.id, c1.id])
   })
 
   test('drop inside works while the target parent row is collapsed', async ({
@@ -369,8 +369,11 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     // Parents start collapsed; confirm before dropping into the hidden tree.
     await expect(rowLocator(page, root.id)).toHaveAttribute('aria-expanded', 'false')
     await dragRowOnto(page, mover.id, root.id, 0.5)
-    const pages = await listPages(request)
-    expect(pages.find((p) => p.id === mover.id)?.parentId).toBe(root.id)
+    await expect
+      .poll(async () => (await listPages(request)).find((p) => p.id === mover.id)?.parentId, {
+        timeout: 10_000
+      })
+      .toBe(root.id)
   })
 
   test('self-drop leaves the hierarchy unchanged', async ({ page, request, seedOwnedPage }) => {
@@ -407,7 +410,7 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     await page.waitForTimeout(500)
     await waitForRow(page, root.id)
     // Expand the collapsed root so the child row is visible.
-    await rowLocator(page, root.id).locator('[aria-label="Expand"]').click()
+    await expandRow(page, root.id)
     await waitForRow(page, kid.id)
     await dragRowOnto(page, root.id, kid.id, 0.5)
     await expectUnchanged(request, JSON.stringify(before))
@@ -684,15 +687,13 @@ test.describe('Page tree drag-and-drop (core-only POC)', () => {
     expect(firstWindow.pages.map((p) => p.id)).not.toContain(fillers[0].id)
 
     // The tree is virtualised, so wait for it rather than assuming the first
-    // row is attached after `goto`. The scroll container is the `page-tree`
-    // element itself: Wunderbaum puts its `wunderbaum` class on that node rather
-    // than on a child of it, so the measured DOM has
-    // `page-tree.querySelectorAll('.wunderbaum').length === 0` and the host is
-    // what carries `overflow-y: scroll`.
+    // row is attached after `goto`. The scroll container is `.rtwiki-scroll`
+    // inside `page-tree`.
     const tree = page.getByTestId('page-tree')
     await expect(tree).toBeVisible({ timeout: 20_000 })
     await tree.evaluate((el: HTMLElement) => {
-      el.scrollTop = 0
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = 0
     })
 
     // 2. The oldest seed renders anyway — proof the controller walked past the

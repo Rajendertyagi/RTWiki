@@ -60,7 +60,7 @@ async function openTree(page: Page, fixture: Fixture): Promise<void> {
   const parentRow = rowById(page, fixture.parentId)
   await parentRow.scrollIntoViewIfNeeded()
   await expect(parentRow).toHaveAttribute('aria-expanded', 'false')
-  await parentRow.locator('i.wb-expander').click()
+  await parentRow.getByTestId('tree-expander').click()
   await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
   for (const id of fixture.childIds) {
     await waitForRow(page, id)
@@ -70,6 +70,7 @@ async function openTree(page: Page, fixture: Fixture): Promise<void> {
 async function clickRow(page: Page, id: string, modifiers: string[] = []): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await row.click(modifiers.length > 0 ? { modifiers: modifiers as never } : undefined)
 }
 
@@ -97,7 +98,9 @@ async function expectSelectedCount(page: Page, count: number): Promise<void> {
  * and this mirrors that deterministically for keyboard assertions.
  */
 async function focusTree(page: Page): Promise<void> {
-  await page.getByTestId('page-tree').focus()
+  const tree = page.getByTestId('page-tree')
+  await tree.focus()
+  await expect(tree).toBeFocused()
 }
 
 /**
@@ -116,16 +119,16 @@ async function centreRow(page: Page, id: string): Promise<void> {
   if ((await row.count()) === 0) {
     const tree = page.getByTestId('page-tree')
     const start = await tree.evaluate((el) => {
-      const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-      return (wb ?? el).scrollTop
+      const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+      return (scroller ?? el).scrollTop
     })
     let found = false
     for (let k = 1; k <= 24 && !found; k++) {
       for (const offset of [k * 240, -k * 240]) {
         await tree.evaluate(
           (el, top) => {
-            const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-            ;(wb ?? el).scrollTop = top
+            const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+            ;(scroller ?? el).scrollTop = top
           },
           Math.max(0, start + offset)
         )
@@ -143,6 +146,7 @@ async function expectTabSelected(page: Page, title: string): Promise<void> {
   await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true', {
     timeout: 15_000
   })
+  await expect(page.locator('main .ProseMirror').first()).toBeVisible({ timeout: 15_000 })
 }
 
 test.describe('Sidebar multi-select', () => {
@@ -244,7 +248,7 @@ test.describe('Sidebar multi-select', () => {
     await expectSelected(page, c, true)
 
     const text = await page.evaluate(() => window.getSelection()?.toString() ?? '')
-    expect(text, 'wb-no-select must prevent text selection on Shift+click').toBe('')
+    expect(text, 'tree rows must prevent native text selection on Shift+click').toBe('')
   })
 
   test('Escape clears the selection but keeps the open page', async ({ page, request }) => {
@@ -280,27 +284,28 @@ test.describe('Sidebar multi-select', () => {
     await clickRow(page, b, ['Control'])
     await expectSelected(page, b, true)
 
-    // Regression (Space flake, root-caused in-browser): the editor's
-    // 1.2s focus-grace effect in rich-editor.tsx protected `[role="tree"]`
-    // but Wunderbaum overwrites the container role with `treegrid`, so its
-    // 100ms ticks stole DOM focus to the editor between the two presses
-    // below and the second Space typed into the document. The fix adds
-    // `[role="treegrid"]` to that selector. Determinism here: after EACH
-    // Space, await the observable count (React commit settled, selection
-    // bar unmounted/mounted) and assert B keeps the library focus ring
-    // (`wb-focus`) across both presses — no fixed sleeps, no re-focus
-    // between presses (re-focusing would mask a steal).
+    // Regression (Space focus retention): the editor's 1.2s focus-grace effect
+    // in rich-editor.tsx protects `[role="tree"]`, so its 100ms ticks must not
+    // steal DOM focus to the editor between the two Space presses below.
+    // Determinism here: after EACH Space, await the observable count and assert
+    // B keeps `data-focused="true"` across both presses without re-focusing.
     await focusTree(page)
     await page.keyboard.press('Space')
     await expectSelected(page, b, false)
     await expectSelectedCount(page, 0)
-    await expect(rowById(page, b), 'B keeps wb-focus after first Space').toHaveClass(/wb-focus/)
+    await expect(rowById(page, b), 'B keeps focus after first Space').toHaveAttribute(
+      'data-focused',
+      'true'
+    )
     await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
 
     await page.keyboard.press('Space')
     await expectSelected(page, b, true)
     await expectSelectedCount(page, 1)
-    await expect(rowById(page, b), 'B keeps wb-focus after second Space').toHaveClass(/wb-focus/)
+    await expect(rowById(page, b), 'B keeps focus after second Space').toHaveAttribute(
+      'data-focused',
+      'true'
+    )
   })
 
   test('Space after plain click toggles the opened page, not the Ctrl+clicked row', async ({
@@ -348,7 +353,7 @@ test.describe('Sidebar multi-select', () => {
     await expectSelected(page, fx.parentId, true)
 
     // Expanding afterwards reveals the children were NOT selected.
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await expect(parentRow).toHaveAttribute('aria-expanded', 'true')
     await waitForRow(page, a)
     await expectSelected(page, a, false)
@@ -366,18 +371,18 @@ test.describe('Sidebar multi-select', () => {
     await clickRow(page, c, ['Control'])
     await expectSelectedCount(page, 2)
 
-    // Rename the active page (A) through the tree's own F2 editor (F2 edits
-    // the active node): the commit patches page state, which reloads the
-    // tree (tree.load recreates nodes unselected). B and C must stay selected.
-    const newTitle = `${fx.prefix}-A-renamed`
+    // Rename the focused page (C) through the tree's own F2 editor: the commit
+    // patches page state without losing selection on B and C or active state on A.
+    const newTitle = `${fx.prefix}-C-renamed`
     await focusTree(page)
     await page.keyboard.press('F2')
-    const editor = page.locator('input.wb-input-edit')
+    const editor = page.getByTestId('tree-rename-input')
     await expect(editor).toBeVisible({ timeout: 10_000 })
     await editor.fill(newTitle)
     await page.keyboard.press('Enter')
 
-    await expect(rowById(page, a)).toContainText(newTitle, { timeout: 15_000 })
+    await expect(rowById(page, c)).toContainText(newTitle, { timeout: 15_000 })
+    await expect(rowById(page, a)).toHaveAttribute('data-active', 'true')
     await expectSelected(page, b, true)
     await expectSelected(page, c, true)
     await expectSelectedCount(page, 2)
@@ -518,7 +523,7 @@ test.describe('Sidebar multi-select', () => {
     // collapsed it), and both are living again server-side.
     const parentRow = rowById(page, fx.parentId)
     if ((await parentRow.getAttribute('aria-expanded')) === 'false') {
-      await parentRow.locator('i.wb-expander').click()
+      await parentRow.getByTestId('tree-expander').click()
     }
     await waitForRow(page, a)
     await waitForRow(page, b)

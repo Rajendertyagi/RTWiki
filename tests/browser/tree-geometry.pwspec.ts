@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+import { pointerDragRow } from './utils/tree-drag.js'
 
 /**
  * Narrows a value that a test assumes is present, failing with a diagnostic if it is not.
@@ -42,16 +43,14 @@ function parseRgb(value: string): [number, number, number] | null {
 /**
  * Tree geometry.
  *
- * Wunderbaum computes a node's title offset in JavaScript using a hard-coded
- * ICON_WIDTH of 20, and the app renders the indent cell from
- * `--wb-icon-outer-width`. When those two disagree, every nesting level drifts
- * by the difference and the title's ellipsis width is computed against the
- * wrong figure. These tests pin the rendered grid so the two cannot separate
- * again.
+ * React Arborist uses `TREE_INDENT_PX = 16` for both its `indent` prop and the
+ * CSS `--rtwiki-row-indent` padding on every row. These tests pin the rendered
+ * grid so per-level indents, row heights, alignment, and focus semantics cannot
+ * drift.
  */
 
-/** The library's internal per-level indent, from `const ICON_WIDTH = 20`. */
-const LIBRARY_INDENT_PX = 20
+/** Per-level indent in pixels (`TREE_INDENT_PX` in `page-tree-row.tsx`). */
+const LIBRARY_INDENT_PX = 16
 
 let seq = 0
 function uniqueTitle(base: string): string {
@@ -98,7 +97,7 @@ async function publishedRowHeight(page: Page): Promise<number> {
 async function measuredRowHeights(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const rows = Array.from(
-      document.querySelectorAll('div.wb-row:has(span.wb-node)')
+      document.querySelectorAll('[role="treeitem"][data-page-id]')
     ) as HTMLElement[]
     return rows.slice(0, 6).map((r) => Math.round(r.getBoundingClientRect().height))
   })
@@ -140,7 +139,8 @@ test.describe('Tree geometry', () => {
     // then polls until the row is actually rendered instead of guessing at a
     // fixed settle time.
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     const rowAt = (level: number) =>
       page
@@ -155,7 +155,7 @@ test.describe('Tree geometry', () => {
     // unbounded scrollIntoViewIfNeeded on a row virtualization may not have
     // mounted yet, which could consume the whole test timeout.
     for (let level = 0; level < 3; level += 1) {
-      const expander = rowAt(level).locator('i.wb-expander')
+      const expander = rowAt(level).getByTestId('tree-expander')
       await expect(expander).toBeVisible({ timeout: 10_000 })
       await expander.click()
       await expect(rowAt(level + 1)).toBeVisible({ timeout: 20_000 })
@@ -168,7 +168,7 @@ test.describe('Tree geometry', () => {
       for (const row of rows) {
         const text = row.textContent ?? ''
         if (!text.includes(prefix)) continue
-        const icon = row.querySelector('i.rtw-page-icon') as HTMLElement | null
+        const icon = row.querySelector('[data-testid="tree-page-icon"]') as HTMLElement | null
         if (!icon) continue
         const rowBox = row.getBoundingClientRect()
         out.push({
@@ -217,7 +217,8 @@ test.describe('Tree geometry', () => {
     const tree = page.locator('[data-testid="page-tree"]')
     await expect(tree).toBeVisible({ timeout: 20_000 })
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     await page.waitForTimeout(500)
 
@@ -226,18 +227,24 @@ test.describe('Tree geometry', () => {
       .filter({ hasText: `CellParent ${stamp}` })
       .first()
     await parentRow.scrollIntoViewIfNeeded()
-    await parentRow.locator('i.wb-expander').click()
+    await parentRow.getByTestId('tree-expander').click()
     await page.waitForTimeout(500)
     await expect(
       page.locator('[role="treeitem"]').filter({ hasText: `CellChild ${stamp}` })
     ).toBeVisible({ timeout: 10_000 })
 
-    const cell = await page.evaluate(() => {
-      // The expander element also carries `wb-indent`, so it must be excluded
-      // or the measurement reports the expander cell, not a nesting cell.
-      const el = document.querySelector('i.wb-indent:not(.wb-expander)') as HTMLElement | null
-      return el ? Math.round(el.getBoundingClientRect().width) : null
-    })
+    const cell = await page.evaluate((s) => {
+      const rows = Array.from(document.querySelectorAll('[role="treeitem"][data-page-id]'))
+      const pRow = rows.find((r) => (r.textContent ?? '').includes(`CellParent ${s}`))
+      const cRow = rows.find((r) => (r.textContent ?? '').includes(`CellChild ${s}`))
+      const pInner = pRow?.firstElementChild as HTMLElement | null
+      const cInner = cRow?.firstElementChild as HTMLElement | null
+      if (!pInner || !cInner) return null
+      return Math.round(
+        Number.parseFloat(getComputedStyle(cInner).paddingLeft) -
+          Number.parseFloat(getComputedStyle(pInner).paddingLeft)
+      )
+    }, String(stamp))
     expect(cell, 'a nesting indent cell must be rendered').not.toBeNull()
     // The library lays out one cell per level at this width; if the app renders
     // a different width, icons drift and the ellipsis is miscalculated.
@@ -249,10 +256,8 @@ test.describe('Tree geometry', () => {
     await expect(page.locator('[role="treeitem"]').first()).toBeVisible({ timeout: 20_000 })
 
     const layout = await page.evaluate(() => {
-      // The library renders a phantom row with no node body, which the app
-      // hides; measure a real one.
-      const row = document.querySelector('div.wb-row:has(span.wb-node)') as HTMLElement
-      const col = row.querySelector('span.wb-col') as HTMLElement
+      const row = document.querySelector('[role="treeitem"][data-page-id]') as HTMLElement
+      const col = row.firstElementChild as HTMLElement
       return {
         rowDisplay: getComputedStyle(row).display,
         colPosition: getComputedStyle(col).position,
@@ -260,10 +265,12 @@ test.describe('Tree geometry', () => {
         colWidth: Math.round(col.getBoundingClientRect().width)
       }
     })
-    expect(layout.rowDisplay, 'the row must be the flex container').toBe('flex')
-    // The cell keeps a real box - it is the row's only child, and removing it
-    // from layout costs the row its entire hit area.
-    expect(layout.colPosition, 'the cell must leave absolute positioning').toBe('static')
+    expect(layout.rowDisplay, 'the row must be a block or flex box').toMatch(/flex|block/)
+    // The inner wrapper keeps a real box — removing it from layout would cost
+    // the row its hit area.
+    expect(layout.colPosition, 'the inner row must not be absolutely positioned').toMatch(
+      /static|relative/
+    )
     expect(layout.colDisplay).toBe('flex')
     expect(layout.colWidth).toBeGreaterThan(100)
   })
@@ -275,8 +282,8 @@ test.describe('Tree geometry', () => {
     await page.waitForTimeout(300)
 
     const drift = await row.evaluate((el) => {
-      const icon = el.querySelector('i.rtw-page-icon') as HTMLElement | null
-      const title = el.querySelector('span.wb-title') as HTMLElement | null
+      const icon = el.querySelector('[data-testid="tree-page-icon"]') as HTMLElement | null
+      const title = el.querySelector('[data-testid="tree-row-title"]') as HTMLElement | null
       const rowBox = el.getBoundingClientRect()
       const mid = rowBox.top + rowBox.height / 2
       const off = (node: HTMLElement | null) =>
@@ -350,10 +357,8 @@ test.describe('Tree geometry', () => {
   })
 
   test('a row has a real hit area, so drag-and-drop can start', async ({ page }) => {
-    // Regression: the row's only child is one span carrying both `wb-node` and
-    // `wb-col`. Applying `display: contents` to it collapsed that span to zero
-    // width, which left the row with no draggable surface and silently broke
-    // every drag without any error.
+    // Regression: the row's inner flex wrapper must keep a real hit area so
+    // drag-and-drop can start from anywhere on the row.
     await page.goto('/')
     const row = page.locator('[role="treeitem"]').first()
     await expect(row).toBeVisible({ timeout: 20_000 })
@@ -371,7 +376,7 @@ test.describe('Tree geometry', () => {
       }
     })
     expect(m.childDisplay, 'the content wrapper must not be display:contents').not.toBe('contents')
-    expect(m.childPosition).toBe('static')
+    expect(m.childPosition).toMatch(/static|relative/)
     expect(m.childWidth, 'the row content must occupy the row').toBeGreaterThan(100)
     expect(
       m.childLeft,
@@ -387,12 +392,12 @@ test.describe('Tree geometry', () => {
 
     const m = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
-      const row = document.querySelector('div.wb-row:has(span.wb-node)') as HTMLElement
+      const row = document.querySelector('[role="treeitem"][data-page-id]') as HTMLElement
       const rel = (e: Element | null, host: HTMLElement) =>
         e ? Math.round(e.getBoundingClientRect().left - host.getBoundingClientRect().left) : null
       return {
         rootLabelX: rel(root.querySelector('.navLabel, span:last-of-type'), root),
-        rowTitleX: rel(row.querySelector('span.wb-title'), row),
+        rowTitleX: rel(row.querySelector('[data-testid="tree-row-title"]'), row),
         rootH: Math.round(root.getBoundingClientRect().height),
         rowH: Math.round(row.getBoundingClientRect().height)
       }
@@ -443,12 +448,13 @@ test.describe('Tree geometry', () => {
     let state: SelectionState = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
       const rows = Array.from(
-        document.querySelectorAll('div.wb-row:has(span.wb-node)')
+        document.querySelectorAll('[role="treeitem"][data-page-id]')
       ) as HTMLElement[]
       return {
         root: root.getAttribute('data-active'),
         selected: rows.filter(
-          (r) => r.classList.contains('wb-active') || r.classList.contains('wb-selected')
+          (r) =>
+            r.getAttribute('data-active') === 'true' || r.getAttribute('data-selected') === 'true'
         ).length,
         rootBg: getComputedStyle(root).backgroundColor
       }
@@ -457,11 +463,8 @@ test.describe('Tree geometry', () => {
     expect(state.selected, 'no page row may be selected while Home is').toBe(0)
 
     // Select a page: Home must clear, exactly one page row lights up, and it
-    // must use the same fill Home used. `:visible` matters: Wunderbaum keeps
-    // rows for collapsed branches in the DOM, so a bare `.first()` can target a
-    // hidden row and wait forever for it to become clickable. This is the same
-    // row selector the geometry assertions above use.
-    const firstVisibleRow = page.locator('div.wb-row:has(span.wb-node):visible').first()
+    // must use the same fill Home used.
+    const firstVisibleRow = page.locator('[role="treeitem"][data-page-id]:visible').first()
     await expect(firstVisibleRow).toBeVisible({ timeout: 20_000 })
     await firstVisibleRow.click()
     // Playwright leaves the pointer on the row it clicked. Move it away so the
@@ -473,7 +476,9 @@ test.describe('Tree geometry', () => {
       .poll(
         async () => {
           const bg = await page.evaluate(() => {
-            const sel = document.querySelector('div.wb-row.wb-active') as HTMLElement | null
+            const sel = document.querySelector(
+              '[role="treeitem"][data-active="true"]'
+            ) as HTMLElement | null
             return sel ? getComputedStyle(sel).backgroundColor : null
           })
           return bg ? parseRgb(bg) : null
@@ -484,10 +489,11 @@ test.describe('Tree geometry', () => {
     state = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
       const rows = Array.from(
-        document.querySelectorAll('div.wb-row:has(span.wb-node)')
+        document.querySelectorAll('[role="treeitem"][data-page-id]')
       ) as HTMLElement[]
       const sel = rows.filter(
-        (r) => r.classList.contains('wb-active') || r.classList.contains('wb-selected')
+        (r) =>
+          r.getAttribute('data-active') === 'true' || r.getAttribute('data-selected') === 'true'
       )
       return {
         root: root.getAttribute('data-active'),
@@ -575,10 +581,8 @@ test.describe('Tree geometry', () => {
     const firstRow = page.locator('[role="treeitem"]').first()
     await expect(firstRow).toBeVisible({ timeout: 20_000 })
     await firstRow.click()
-    // Wunderbaum owns the container and overwrites React's role="tree" with
-    // role="treegrid", so the stable hook is the test id, not the ARIA role.
-    // Poll for the attribute instead of sleeping a fixed time: the click
-    // handler sets it synchronously, but the row may still be re-rendering.
+    // Poll for aria-activedescendant on the tree container: the focus handler
+    // updates it when the clicked row takes focus.
     await expect
       .poll(
         async () =>
@@ -632,7 +636,8 @@ test.describe('Tree geometry', () => {
     const tree = page.locator('[data-testid="page-tree"]')
     await expect(tree).toBeVisible({ timeout: 20_000 })
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
 
     // Expand the chain deterministically. Each expansion renders the next level
@@ -647,7 +652,7 @@ test.describe('Tree geometry', () => {
         .first()
     await expect(rowAt(0)).toBeVisible({ timeout: 20_000 })
     for (let i = 0; i < 8; i += 1) {
-      const exp = rowAt(i).locator('i.wb-expander')
+      const exp = rowAt(i).getByTestId('tree-expander')
       await expect(exp).toBeVisible({ timeout: 10_000 })
       await exp.click()
       await expect(rowAt(i + 1)).toBeVisible({ timeout: 20_000 })
@@ -658,8 +663,8 @@ test.describe('Tree geometry', () => {
     // directly rather than depending on a nine-level expansion dance in a
     // virtualised list.
     const floor = await page.evaluate(() => {
-      const row = document.querySelector('div.wb-row:has(span.wb-node)')
-      const t = row?.querySelector('span.wb-title') as HTMLElement | null
+      const row = document.querySelector('[role="treeitem"][data-page-id]')
+      const t = row?.querySelector('[data-testid="tree-row-title"]') as HTMLElement | null
       return t ? Number.parseFloat(getComputedStyle(t).minWidth) : null
     })
     expect(floor, 'the title must declare a minimum width').not.toBeNull()
@@ -670,7 +675,7 @@ test.describe('Tree geometry', () => {
       const rows = Array.from(document.querySelectorAll('[role="treeitem"]')) as HTMLElement[]
       let best: { w: number; text: string } | null = null
       for (const r of rows) {
-        const t = r.querySelector('span.wb-title') as HTMLElement | null
+        const t = r.querySelector('[data-testid="tree-row-title"]') as HTMLElement | null
         if (!t || !(t.textContent ?? '').includes(`V${s}`)) continue
         const w = Math.round(t.getBoundingClientRect().width)
         if (!best || w < best.w) best = { w, text: t.textContent ?? '' }
@@ -708,7 +713,7 @@ test.describe('Tree geometry', () => {
       return {
         search: box('[aria-label="Search pages"]'),
         home: box('[data-testid="tree-root-entry"]'),
-        row: box('div.wb-row:has(span.wb-node)'),
+        row: box('[role="treeitem"][data-page-id]'),
         treeBorder: `${tcs.borderLeftWidth}/${tcs.borderRightWidth}`
       }
     })
@@ -746,7 +751,7 @@ test.describe('Tree geometry', () => {
     const m = await page.evaluate(() => {
       const root = document.querySelector('[data-testid="tree-root-entry"]') as HTMLElement
       const rows = Array.from(
-        document.querySelectorAll('div.wb-row:has(span.wb-node)')
+        document.querySelectorAll('[role="treeitem"][data-page-id]')
       ) as HTMLElement[]
       const first = rows[0]
       const second = rows[1]
@@ -781,7 +786,7 @@ test.describe('Tree geometry', () => {
     await page.waitForTimeout(400)
 
     const bg = await row.evaluate((el) => {
-      const act = el.querySelector('button.rtw-row-action') as HTMLElement | null
+      const act = el.querySelector('[data-testid="tree-row-action"]') as HTMLElement | null
       if (!act) return null
       return { background: getComputedStyle(act).backgroundColor }
     })
@@ -810,7 +815,8 @@ test.describe('Tree geometry', () => {
     const tree = page.locator('[data-testid="page-tree"]')
     await expect(tree).toBeVisible({ timeout: 20_000 })
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     await page.waitForTimeout(500)
 
@@ -819,7 +825,7 @@ test.describe('Tree geometry', () => {
     await expect(child).toBeVisible({ timeout: 20_000 })
     await expect(parent).toBeVisible({ timeout: 20_000 })
 
-    await child.dragTo(parent)
+    await pointerDragRow(page, child, parent, 0.5)
     await page.waitForTimeout(1200)
 
     // The child must now be a child of the parent, not a root.

@@ -38,7 +38,7 @@ export function findPageById(pages: Page[], id: string): Page | null {
  *
  * Retained for the title-matching contract its tests pin. The sidebar tree
  * itself no longer pre-filters with it (Phase 5): filtering is native and
- * in place via Wunderbaum's `filterNodes` in `wb-tree-host.ts`, which
+ * in place via React Arborist's `searchMatch` in `page-tree.tsx`, which
  * matches titles case-insensitively the same way.
  */
 export function filterPagesByQuery(pages: Page[], query: string): Page[] {

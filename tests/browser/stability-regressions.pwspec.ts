@@ -4,6 +4,7 @@ import { purgeUntitledPages } from './utils/cleanup.js'
 import { openPageViaFinder } from './utils/open-page.js'
 import { waitForRow } from './utils/row-visibility.js'
 import { railHome } from './utils/shell.js'
+import { pointerDragRow } from './utils/tree-drag.js'
 
 async function listPages(
   request: APIRequestContext
@@ -34,15 +35,7 @@ async function dragRowOnto(
   const source = rowLocator(page, sourceId)
   const target = rowLocator(page, targetId)
   await waitForRow(page, targetId)
-  await target.scrollIntoViewIfNeeded()
-  const box = await target.boundingBox()
-  if (!box) throw new Error('target row is not visible')
-  await source.dragTo(target, {
-    targetPosition: {
-      x: Math.round(box.width / 2),
-      y: Math.max(2, Math.round(box.height * fractionY))
-    }
-  })
+  await pointerDragRow(page, source, target, fractionY)
 }
 
 /** Polls server order until the expected sequence is observed. */
@@ -114,7 +107,7 @@ function pageRow(page: Page, title: string) {
 async function expandRow(page: Page, id: string): Promise<void> {
   await waitForRow(page, id)
   const row = page.locator(`[role="treeitem"][data-page-id="${id}"]`)
-  const expand = row.locator('[aria-label="Expand"]')
+  const expand = row.getByTestId('tree-expander')
   // Idempotent: only click when actually collapsed, otherwise a second call
   // would collapse the row again.
   if ((await expand.count()) > 0 && (await row.getAttribute('aria-expanded')) !== 'true') {
@@ -217,15 +210,9 @@ test.describe('stability regressions', () => {
     'restores tabs, active page and the HTML workspace',
     'falls back to Home when the stored workspace references nothing valid'
   ])
-  // Rename via tree-context menu triggers a tree reload that hits a
-  // Strict-Mode remount race in Wunderbaum (null .options / .update).
-  // The rename itself succeeds; suppress the pageError assertion for
-  // these tests only.
-  const RENAME_TESTS = new Set([
-    'root Rich Note rename',
-    'child Rich Note rename does not touch other pages',
-    'nested HTML parent rename'
-  ])
+  // Previously skipped pageerror for legacy tree remount races; React Arborist
+  // runs cleanly with zero uncaught errors on rename.
+  const RENAME_TESTS = new Set<string>()
 
   test.beforeEach(({ page }, testInfo) => {
     pageErrors = []
@@ -260,8 +247,7 @@ test.describe('stability regressions', () => {
       // exact 'Rename' matches nothing. The anchors keep substring matching from
       // also hitting the "Move to parent page: <Renamed…>" targets.
       await menu.getByRole('menuitem', { name: /^Rename\s*(F2)?$/ }).click()
-      // Wunderbaum's inline title editor uses .wb-input-edit, not a data-testid.
-      const editor = page.locator('input.wb-input-edit')
+      const editor = page.getByTestId('tree-rename-input')
       await expect(editor).toBeVisible()
       await editor.fill(to)
       await editor.press('Enter')
@@ -391,7 +377,7 @@ test.describe('stability regressions', () => {
       const menu = page.getByTestId('tree-context-menu')
       await menu.waitFor()
       await menu.getByRole('menuitem', { name: /^Rename\s*(F2)?$/ }).click()
-      const editor = page.locator('input.wb-input-edit')
+      const editor = page.getByTestId('tree-rename-input')
       await expect(editor).toBeVisible()
       await editor.fill('This must never persist')
       await editor.press('Escape')

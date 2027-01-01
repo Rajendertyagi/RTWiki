@@ -1,9 +1,8 @@
 /*
  * Tree density and interaction metrics (Tree Polish). Single named source
- * for every tree measurement: the Wunderbaum bridge in
- * page-tree.module.css consumes these through its --wb-* variables, and
- * wb-tree-host.ts reads the same LAYOUT row heights for the library's
- * layout math. Values intentionally derive from Mantine tokens where possible so
+ * for every tree measurement: `page-tree.module.css` consumes these tokens,
+ * and `page-tree.tsx` reads the same LAYOUT row heights for React Arborist's
+ * virtualized layout math. Values intentionally derive from Mantine tokens where possible so
  * light/dark stay consistent. Do not restate these numbers elsewhere.
  *
  * Row geometry (row height, inner height, subfile height, icon outer
@@ -28,15 +27,9 @@
      three different widths (265px, 281px and 276px inside a 281px pane), so the
      selected fill changed width depending on what was selected. */
   --rtwiki-tree-pane-inset: var(--mantine-spacing-xs);
-  /* Nesting step. MUST stay equal to the library's internal ICON_WIDTH (20px):
-     it is what --wb-icon-outer-width renders, and the library lays out one cell
-     per level at that width. Pinned here so the value has one home; the tree
-     stylesheet asserts it. */
+  /* Nesting step per depth level (20px), aligned with the chevron/indent cell width. */
   --rtwiki-tree-indent-step: 20px;
-  /* Chevron. The cell is the library's own --wb-icon-outer-width (20px); only
-     the glyph inside it is sized here. 80% reads as a confident 16px chevron.
-     The previous 75% of an 18px box was ~13.5px and read as decoration rather
-     than as a disclosure control. */
+  /* Chevron glyph size inside the 20px disclosure cell (80% = 16px). */
   --rtwiki-tree-expander-glyph: 80%;
   /* Icon slots. The outer height is published from LAYOUT (see the note
      above); only the glyph sizes live here. */
@@ -62,7 +55,7 @@
   --rtwiki-radius-pill: 50%;
   /* Tab close button resting opacity. */
   --rtwiki-tab-close-opacity: 0.7;
-  /* Tree row radius, shared by the Home row and Wunderbaum page rows so the
+  /* Tree row radius, shared by the Home row and page tree rows so the
      two line up. The 1px content inset matches the tree's own content edge. */
   --rtwiki-tree-row-radius: 6px;
   --rtwiki-tree-content-inset: 1px;
@@ -145,7 +138,7 @@
      Scrollbars. Two mechanisms, one set of values.
 
      RTWiki uses Mantine `ScrollArea` where it owns the scroll container, and
-     restyled native scrollbars where a library owns it (Wunderbaum's tree,
+     restyled native scrollbars where a library owns it (React Arborist's tree,
      BlockNote's editor) or where content scrolls horizontally inside a text
      flow (markdown tables, code, formulas). The appearance must not depend on
      which one you get, so both read these values.
@@ -332,9 +325,8 @@ body,
  * native bar and never need this class. This class is for the two cases that
  * cannot use it:
  *
- * 1. **A library owns the scroll container.** Wunderbaum's tree scrolls inside
- *    the element it creates, and `wb-tree-host.ts` reads and pins that same
- *    element's `scrollTop` across animation frames; BlockNote's editor scrolls
+ * 1. **A library owns the scroll container.** React Arborist's tree scrolls inside
+ *    its virtualized list element (`page-tree.tsx`), and BlockNote's editor scrolls
  *    in `.blockNoteWrapper`, which its own caret-scrolling depends on. Replacing
  *    either with `ScrollArea` would mean rewriting the library's scrolling
  *    architecture to obtain a cosmetic difference, which is not a trade worth
@@ -437,7 +429,7 @@ body,
  * Inventory of RTWiki-owned transitions and how each is covered:
  *   - tab-strip.module.css (.tab, .tab::after, .tabClose) ..... --rtwiki-motion-tab / -fast
  *   - page-card.module.css (.card) ........................... --rtwiki-motion-card-hover
- *   - page-tree.module.css (.wb-row, expander, row action) ... --rtwiki-motion-tree-hover / -quick / -fast
+ *   - page-tree.module.css (.treeRow, expander, row action) ... --rtwiki-motion-tree-hover / -quick / -fast
  *   - sidebar.module.css (.navItem) .......................... --rtwiki-motion-tree-hover
  *   - pane-divider.module.css (.line) ........................ --rtwiki-motion-fast
  *   - markdown-columns.css (.rt-cols__divider::after) ........ --rtwiki-motion-fast

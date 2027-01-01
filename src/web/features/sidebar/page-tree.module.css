@@ -12,6 +12,7 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
 }
 
 .treeList {
@@ -320,7 +321,8 @@
   display: flex;
   align-items: center;
   gap: var(--mantine-spacing-xs);
-  padding: var(--mantine-spacing-xs) 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-xl) var(--mantine-spacing-xs)
+    var(--mantine-spacing-xs);
   background: var(--rtwiki-surface-chrome, var(--mantine-color-body));
   pointer-events: none;
 }
@@ -354,6 +356,7 @@
 
 .selectionClear {
   color: var(--mantine-color-text);
+  margin-right: var(--mantine-spacing-md);
 }
 
 .selectionTrash:hover:not(:disabled),

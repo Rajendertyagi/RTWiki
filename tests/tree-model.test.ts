@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import type { PageSummary } from '@rtwiki/shared/contracts/pages'
+import { PAGE_TYPES } from '@rtwiki/shared/schemas/pages'
 import { adjustMoveIndex } from 'react-arborist'
+import { pageTypeLabel } from '../src/web/components/page-type-badge.js'
+import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
 import {
   buildDescendantChecker,
   buildForest,
@@ -410,5 +413,61 @@ describe('computeAllowedSelectionIds', () => {
       'match',
       'root'
     ])
+  })
+  it('title-only search negatives: never matches page ID, pageType, dates, or template/snippet flags', () => {
+    const pages = [
+      summary('uuid-alpha-9999', {
+        title: 'Ordinary Note',
+        pageType: 'code',
+        createdAt: '2026-07-04T00:00:00Z',
+        updatedAt: '2026-08-09T00:00:00Z',
+        isTemplate: true,
+        isSnippet: true
+      })
+    ]
+    for (const negativeQuery of [
+      'uuid-alpha',
+      'code',
+      '2026-07-04',
+      '2026-08-09',
+      'template',
+      'snippet'
+    ]) {
+      expect([...computeAllowedSelectionIds(pages, negativeQuery, 'hide')]).toEqual([])
+    }
+    expect([...computeAllowedSelectionIds(pages, 'ordinary', 'hide')]).toEqual(['uuid-alpha-9999'])
+  })
+})
+
+describe('tree-model: migrated HTML & page-type invariants', () => {
+  it('renders HTML pages as normal forest nodes with no synthetic subfile children', () => {
+    const withChildren = buildForest([
+      summary('child1', { parentId: 'parent', position: 0 }),
+      summary('child2', { parentId: 'parent', position: 1 }),
+      summary('parent', { pageType: 'html', position: 0 })
+    ])
+    const parent = withChildren.find((n) => n.page.id === 'parent')
+    expect(parent?.children.map((c) => c.page.id)).toEqual(['child1', 'child2'])
+
+    const solo = buildForest([summary('solo', { pageType: 'html' })])
+    expect(solo[0]?.children).toEqual([])
+  })
+
+  it('resolves every canonical pageType (including code/file/render) without falling back to rich', () => {
+    for (const type of PAGE_TYPES) {
+      expect(PAGE_TYPE_REGISTRY[type]).toBeDefined()
+      expect(pageTypeLabel(type).length).toBeGreaterThan(0)
+    }
+    const expected = {
+      code: { label: 'Code Note', iconKey: 'code' },
+      file: { label: 'Document', iconKey: 'file' },
+      render: { label: 'Render Note', iconKey: 'render' }
+    } as const
+    for (const type of ['code', 'file', 'render'] as const) {
+      expect(pageTypeLabel(type)).toBe(expected[type].label)
+      expect(pageTypeLabel(type)).not.toBe('Rich Note')
+      expect(PAGE_TYPE_REGISTRY[type].iconKey).toBe(expected[type].iconKey)
+      expect(PAGE_TYPE_REGISTRY[type].iconKey).not.toBe('document')
+    }
   })
 })

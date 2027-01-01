@@ -232,9 +232,7 @@ test.describe('RTWiki-owned containers use ScrollArea', () => {
 })
 
 test.describe('library-owned containers keep their own scrolling', () => {
-  test('Wunderbaum still owns the tree scroll and is not wrapped in a viewport', async ({
-    page
-  }) => {
+  test('React Arborist owns the tree scroll and is not wrapped in a viewport', async ({ page }) => {
     await page.goto('/')
     await page.waitForTimeout(1200)
     /*
@@ -256,16 +254,17 @@ test.describe('library-owned containers keep their own scrolling', () => {
     await expect(tree).toBeVisible()
 
     /*
-     * The library's element must still be the scroller, and there must be no
-     * `ScrollArea` viewport between it and the document. `wb-tree-host.ts` reads and
-     * pins `tree.element.scrollTop`; a wrapper would move that element's scroll and
-     * break drag autoscroll and the virtualised rows along with it.
+     * React Arborist's inner `.rtwiki-scroll` list must own scrolling, with no
+     * Mantine `ScrollArea` viewport between it and the document.
      */
     const ownership = await page.evaluate(() => {
       const treeEl = document.querySelector('[data-testid="page-tree"]')
       if (!treeEl) return null
-      const scrolls = getComputedStyle(treeEl).overflowY
-      let ancestor = treeEl.parentElement
+      const scroller = treeEl.querySelector('.rtwiki-scroll') as HTMLElement | null
+      if (!scroller) return null
+      const scrolls = getComputedStyle(scroller).overflowY
+      const buttonDisplay = getComputedStyle(scroller, '::-webkit-scrollbar-button').display
+      let ancestor = scroller.parentElement
       let viewports = 0
       while (ancestor) {
         if (ancestor.hasAttribute('data-scrollarea-viewport')) viewports += 1
@@ -274,13 +273,13 @@ test.describe('library-owned containers keep their own scrolling', () => {
       return {
         scrolls,
         viewports,
-        classes: treeEl.className.toString(),
-        isWunderbaum: !!treeEl.closest('div.wunderbaum') || treeEl.className.includes('wunderbaum')
+        classes: scroller.className.toString(),
+        buttonDisplay
       }
     })
 
-    expect(ownership, 'the tree element must be measurable').not.toBeNull()
-    expect(ownership?.scrolls, 'Wunderbaum must still be the scroll container').toMatch(
+    expect(ownership, 'the tree scroll container must be measurable').not.toBeNull()
+    expect(ownership?.scrolls, 'Arborist must own the vertical scroll container').toMatch(
       /auto|scroll/
     )
     expect(ownership?.viewports, 'no ScrollArea viewport may wrap the tree').toBe(0)
@@ -288,9 +287,10 @@ test.describe('library-owned containers keep their own scrolling', () => {
     expect(ownership?.classes, 'the tree must carry the shared scrollbar class').toContain(
       'rtwiki-scroll'
     )
+    expect(ownership?.buttonDisplay, 'scrollbar arrows must be suppressed').toBe('none')
 
     // And it genuinely scrolls: the tree has rows and a bounded height.
-    const scrolled = await scrollOwner(page, '[data-testid="page-tree"]')
+    const scrolled = await scrollOwner(page, '[data-testid="page-tree"] .rtwiki-scroll')
     expect(scrolled.scrollHeight, 'the tree must have scrollable content').toBeGreaterThan(
       scrolled.clientHeight
     )
@@ -521,9 +521,9 @@ test.describe('every scroll surface is the design thickness', () => {
     await page.goto('/')
     await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
     const expected = await expectedThickness(page)
-    const width = await readThickness(page, '[data-testid="page-tree"]')
+    const width = await readThickness(page, '[data-testid="page-tree"] .rtwiki-scroll')
     expect(width, 'the tree must exist to be measured').not.toBeNull()
-    expect(width, 'Wunderbaum must paint the shared thickness, not the browser default').toBe(
+    expect(width, 'the page tree must paint the shared thickness, not the browser default').toBe(
       expected
     )
   })

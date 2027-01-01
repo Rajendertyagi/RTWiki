@@ -1,5 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import { waitForRow } from './utils/row-visibility.js'
+import { pointerDragRow } from './utils/tree-drag.js'
 
 /**
  * Tree display sorting (plan Phase 12): the global switcher in the header
@@ -62,21 +63,40 @@ function rowById(page: Page, id: string) {
   return page.locator(`[role="treeitem"][data-page-id="${id}"]`)
 }
 
-async function expandRow(page: Page, id: string): Promise<void> {
+async function centerRow(page: Page, id: string): Promise<void> {
   await waitForRow(page, id)
+  await page.getByTestId('page-tree').evaluate((el: HTMLElement, targetId: string) => {
+    const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+    const row = el.querySelector<HTMLElement>(`[role="treeitem"][data-page-id="${targetId}"]`)
+    if (!row) return
+    const s = scroller.getBoundingClientRect()
+    const r = row.getBoundingClientRect()
+    scroller.scrollTop += r.top - s.top - s.height / 3
+  }, id)
+}
+
+async function expandRow(page: Page, id: string): Promise<void> {
+  await centerRow(page, id)
   const row = rowById(page, id)
-  await row.scrollIntoViewIfNeeded()
   if ((await row.getAttribute('aria-expanded')) === 'true') return
-  await row.locator('i.wb-expander').click()
+  const expander = row.getByTestId('tree-expander')
+  await expander.waitFor({ state: 'visible' })
+  await expander.click()
+  if ((await row.getAttribute('aria-expanded')) !== 'true') {
+    await page.waitForTimeout(150)
+    await expander.click()
+  }
   await expect(row).toHaveAttribute('aria-expanded', 'true')
 }
 
 /**
- * Visual order of the given ids, polled until equal. Wunderbaum absolutely
- * positions its rows, so DOM order is creation order, not display order —
- * sort by bounding-box top instead.
+ * Visual order of the given ids, polled until equal. React Arborist virtually
+ * positions its rows, so center the first target row in the viewport first,
+ * then sort rendered rows by bounding-box top instead of DOM order.
  */
 async function expectVisibleOrder(page: Page, ids: string[], expected: string[]): Promise<void> {
+  const anchorId = expected[0] ?? ids[0]
+  if (anchorId) await centerRow(page, anchorId)
   await expect
     .poll(
       async () =>
@@ -202,6 +222,7 @@ test.describe('Tree display sorting', () => {
     await expandRow(page, parent.id)
 
     await setGlobalSort(page, 'Recently updated')
+    await waitForRow(page, parent.id)
     await expectVisibleOrder(page, [a.id, b.id, c.id], [a.id, c.id, b.id])
   })
 
@@ -221,18 +242,16 @@ test.describe('Tree display sorting', () => {
     await expandRow(page, parent.id)
 
     await setGlobalSort(page, 'Recently created')
+    await waitForRow(page, parent.id)
     await expectVisibleOrder(page, [a.id, b.id, c.id], [c.id, b.id, a.id])
 
     // The two date keys are distinct: updated now leads with the touched B.
     await setGlobalSort(page, 'Recently updated')
+    await waitForRow(page, parent.id)
     await expectVisibleOrder(page, [a.id, b.id, c.id], [b.id, c.id, a.id])
   })
 
-  // Temporary coverage gap (Wunderbaum replacement phase): this branch-sort
-  // submenu case flakes in full Playwright shard runs because the Mantine
-  // Menu.Sub can leave the dropdown unmounted or mounted-but-not-visible.
-  // Restore equivalent coverage when React Arborist is integrated.
-  test.fixme('per-branch override wins over the global sort', async ({ page, request }) => {
+  test('per-branch override wins over the global sort', async ({ page, request }) => {
     const prefix = uniqueTitle('TSB')
     const p = await seedBranch(request, prefix)
     const q = await seedBranch(request, `${prefix}Q`)
@@ -344,12 +363,7 @@ test.describe('Tree display sorting', () => {
     // A drag that would reorder under manual math must be refused: the
     // server positions stay exactly as they were.
     const target = rowById(page, alpha.id)
-    await target.scrollIntoViewIfNeeded()
-    const box = await target.boundingBox()
-    if (!box) throw new Error('target row is not visible')
-    await rowById(page, bravo.id).dragTo(target, {
-      targetPosition: { x: Math.round(box.width / 2), y: Math.max(2, Math.round(box.height * 0.9)) }
-    })
+    await pointerDragRow(page, rowById(page, bravo.id), target, 0.9)
     await page.waitForTimeout(500)
     expect(await snapshot(), 'drag under title-asc must not move pages').toBe(before)
 
@@ -361,15 +375,7 @@ test.describe('Tree display sorting', () => {
 
     await waitForRow(page, alpha.id)
     const target2 = rowById(page, alpha.id)
-    await target2.scrollIntoViewIfNeeded()
-    const box2 = await target2.boundingBox()
-    if (!box2) throw new Error('target row is not visible')
-    await rowById(page, bravo.id).dragTo(target2, {
-      targetPosition: {
-        x: Math.round(box2.width / 2),
-        y: Math.max(2, Math.round(box2.height * 0.9))
-      }
-    })
+    await pointerDragRow(page, rowById(page, bravo.id), target2, 0.9)
     await expect
       .poll(
         async () =>

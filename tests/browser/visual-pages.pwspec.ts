@@ -50,9 +50,7 @@ test.describe('dedicated diagram and mind map pages', () => {
     await createViaDialog(page, title, 'diagram')
     // Starter flowchart renders immediately in view mode.
     await expect(page.getByTestId('diagram-rendered').locator('svg')).toBeVisible()
-    // The tree shows the new page with its type label. Wunderbaum overwrites
-    // React's role="tree" with role="treegrid", so the stable hook is the
-    // container's test id (see tree-geometry.pwspec.ts:440).
+    // The tree shows the new page with its type label.
     await expect(page.getByTestId('page-tree').getByText(title)).toBeVisible()
   })
 

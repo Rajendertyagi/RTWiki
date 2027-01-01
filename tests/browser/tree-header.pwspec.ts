@@ -8,7 +8,7 @@ import { waitForRow } from './utils/row-visibility.js'
  *
  * Each test seeds its own hierarchy with unique titles so rows stay
  * findable in the shared throwaway database. Scroll assertions read the
- * Wunderbaum viewport element (`.wunderbaum` inside the page-tree
+ * React Arborist scroll viewport (`.rtwiki-scroll` inside the page-tree
  * container), which is the element that actually scrolls.
  */
 
@@ -47,6 +47,7 @@ function rowById(page: Page, id: string) {
 }
 
 async function clickRow(page: Page, id: string): Promise<void> {
+  await waitForRow(page, id)
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   await row.click()
@@ -56,7 +57,7 @@ async function expandRow(page: Page, id: string): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   await expect(row).toHaveAttribute('aria-expanded', 'false')
-  await row.locator('i.wb-expander').click()
+  await row.getByTestId('tree-expander').click()
   await expect(row).toHaveAttribute('aria-expanded', 'true')
 }
 
@@ -64,10 +65,27 @@ async function collapseRow(page: Page, id: string): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   await expect(row).toHaveAttribute('aria-expanded', 'true')
-  await row.locator('i.wb-expander').click()
+  await row.getByTestId('tree-expander').click()
   await expect(row).toHaveAttribute('aria-expanded', 'false')
 }
 
+async function openTreeSettings(page: Page): Promise<void> {
+  const locate = page.getByTestId('tree-locate-active')
+  if (await locate.isVisible().catch(() => false)) return
+  await page.getByTestId('tree-settings').click()
+  await expect(locate).toBeVisible({ timeout: 5_000 })
+}
+
+async function closeTreeSettings(page: Page): Promise<void> {
+  if (
+    await page
+      .getByTestId('tree-locate-active')
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await page.keyboard.press('Escape')
+  }
+}
 async function expectTabSelected(page: Page, title: string): Promise<void> {
   await expect(page.getByRole('tab', { name: title })).toHaveAttribute('aria-selected', 'true', {
     timeout: 15_000
@@ -76,15 +94,15 @@ async function expectTabSelected(page: Page, title: string): Promise<void> {
 
 async function treeScrollTop(page: Page): Promise<number> {
   return page.getByTestId('page-tree').evaluate((el) => {
-    const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-    return (wb ?? el).scrollTop
+    const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+    return (scroller ?? el).scrollTop
   })
 }
 
 async function setTreeScrollTop(page: Page, top: number): Promise<void> {
   await page.getByTestId('page-tree').evaluate((el, value) => {
-    const wb = el.querySelector('.wunderbaum') as HTMLElement | null
-    ;(wb ?? el).scrollTop = value
+    const scroller = el.querySelector('.rtwiki-scroll') as HTMLElement | null
+    ;(scroller ?? el).scrollTop = value
   }, top)
   await page.waitForTimeout(300)
 }
@@ -151,7 +169,9 @@ test.describe('Tree header utilities', () => {
     await setTreeScrollTop(page, 0)
     await expect(rowById(page, g.id)).toBeHidden()
 
+    await openTreeSettings(page)
     await page.getByTestId('tree-locate-active').click()
+    await closeTreeSettings(page)
 
     await expect(rowById(page, g.id)).toBeVisible({ timeout: 15_000 })
     await expect(rowById(page, p.id)).toHaveAttribute('aria-expanded', 'true')
@@ -167,7 +187,7 @@ test.describe('Tree header utilities', () => {
     }, g.id)
     expect(inside, 'located row must be inside the tree viewport').toBe(true)
     // The focus ring moved to the located row.
-    await expect(rowById(page, g.id)).toHaveClass(/wb-focus/, { timeout: 10_000 })
+    await expect(rowById(page, g.id)).toHaveAttribute('data-focused', 'true', { timeout: 10_000 })
   })
 
   test('Follow off keeps the tree still on navigation; Locate reveals; Follow on scrolls', async ({
@@ -204,8 +224,10 @@ test.describe('Tree header utilities', () => {
     const scrollBefore = await treeScrollTop(page)
 
     // Follow OFF, then navigate to CB via its tab: the tree must not move.
+    await openTreeSettings(page)
     await page.getByTestId('tree-follow-active').click()
-    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-checked', 'false')
+    await closeTreeSettings(page)
     await page.getByRole('tab', { name: `${prefix}-CB` }).click()
     await expectTabSelected(page, `${prefix}-CB`)
     await page.waitForTimeout(600)
@@ -221,13 +243,17 @@ test.describe('Tree header utilities', () => {
     await expect(rowById(page, pb.id)).toHaveAttribute('aria-expanded', 'false')
 
     // Locate is the explicit override: it reveals CB even with follow off.
+    await openTreeSettings(page)
     await page.getByTestId('tree-locate-active').click()
+    await closeTreeSettings(page)
     await expect(rowById(page, cb.id)).toBeVisible({ timeout: 15_000 })
     await expect(rowById(page, pb.id)).toHaveAttribute('aria-expanded', 'true')
 
     // Follow ON again: navigating back to CA scrolls the tree to it.
+    await openTreeSettings(page)
     await page.getByTestId('tree-follow-active').click()
-    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-checked', 'true')
+    await closeTreeSettings(page)
     await setTreeScrollTop(page, 0)
     await page.getByRole('tab', { name: `${prefix}-CA` }).click()
     await expectTabSelected(page, `${prefix}-CA`)
@@ -258,8 +284,9 @@ test.describe('Tree header utilities', () => {
     await clickRow(page, g.id)
     await expectTabSelected(page, `${prefix}-G`)
 
+    await openTreeSettings(page)
     await page.getByTestId('tree-collapse-all').click()
-
+    await closeTreeSettings(page)
     // The active chain survives; the other branch is fully folded.
     await expect(rowById(page, g.id)).toBeVisible({ timeout: 15_000 })
     await expect(rowById(page, p.id)).toHaveAttribute('aria-expanded', 'true')
@@ -290,7 +317,9 @@ test.describe('Tree header utilities', () => {
     await page.getByTestId('page-tree').waitFor()
     // No page is opened in this test: the dashboard is active, so there
     // is no active chain for Collapse All to preserve.
+    await openTreeSettings(page)
     await expect(page.getByTestId('tree-locate-active')).toBeDisabled()
+    await closeTreeSettings(page)
     await waitForRow(page, p.id)
     await expandRow(page, p.id)
     await expandRow(page, c.id)
@@ -299,8 +328,9 @@ test.describe('Tree header utilities', () => {
     await expect(rowById(page, g.id)).toBeVisible()
     await expect(rowById(page, c2.id)).toBeVisible()
 
+    await openTreeSettings(page)
     await page.getByTestId('tree-collapse-all').click()
-
+    await closeTreeSettings(page)
     // Every branch folds; nothing is re-expanded for an active page.
     await expect(rowById(page, p.id)).toHaveAttribute('aria-expanded', 'false', {
       timeout: 15_000
@@ -343,9 +373,11 @@ test.describe('Tree header utilities', () => {
     // The target node itself is unchanged, and the control branch is
     // untouched.
     await expect(rowById(page, p.id)).toHaveAttribute('aria-expanded', 'true')
+    await waitForRow(page, c2.id)
     await expect(rowById(page, c2.id)).toHaveAttribute('aria-expanded', 'false')
     await expect(rowById(page, g2.id)).toBeHidden()
 
+    await waitForRow(page, p.id)
     await openContextMenu(page, p.id)
     await page.getByRole('menuitem', { name: 'Collapse subtree' }).click()
     await expect(rowById(page, g.id)).toBeHidden({ timeout: 15_000 })
@@ -359,14 +391,15 @@ test.describe('Tree header utilities', () => {
   test('followActiveTree persists across reload', async ({ page }) => {
     await page.goto('/')
     await page.getByTestId('page-tree').waitFor()
-    const toggle = page.getByTestId('tree-follow-active')
-    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('tree-settings')).toBeVisible()
+    await openTreeSettings(page)
+    const toggle = page.getByTestId('tree-follow-active')
+    await expect(toggle).toHaveAttribute('aria-checked', 'true')
     // No active page on the dashboard: Locate is disabled.
     await expect(page.getByTestId('tree-locate-active')).toBeDisabled()
 
     await toggle.click()
-    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
     const stored = await page.evaluate(() =>
       window.localStorage.getItem('rtwiki.layout.preferences.v1')
     )
@@ -376,6 +409,7 @@ test.describe('Tree header utilities', () => {
 
     await page.reload()
     await page.getByTestId('page-tree').waitFor()
-    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-pressed', 'false')
+    await openTreeSettings(page)
+    await expect(page.getByTestId('tree-follow-active')).toHaveAttribute('aria-checked', 'false')
   })
 })

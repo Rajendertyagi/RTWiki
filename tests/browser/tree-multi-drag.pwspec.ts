@@ -1,10 +1,11 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
 import { waitForRow } from './utils/row-visibility.js'
+import { pointerDragRow } from './utils/tree-drag.js'
 
 /**
- * Multi-page drag & drop (sidebar-tree Phase 9): `dnd.multiSource` is dead
- * in Wunderbaum 0.15.0, so the host captures the ancestor-deduped selection
- * at dragStart and commits one atomic `POST /api/pages/batch-move` at drop.
+ * Multi-page drag & drop (sidebar-tree Phase 9): React Arborist passes all
+ * selected dragged rows to `onMove`, which plans ancestor-deduped sequential
+ * moves and commits one atomic `POST /api/pages/batch-move` at drop.
  *
  * Server truth (parentage) is asserted through the API; selection/active
  * state through the DOM mirrors (`data-selected-count`, `data-active`).
@@ -40,7 +41,7 @@ async function expandRow(page: Page, id: string): Promise<void> {
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   if ((await row.getAttribute('aria-expanded')) === 'true') return
-  await row.locator('i.wb-expander').click()
+  await row.getByTestId('tree-expander').click()
   await expect(row).toHaveAttribute('aria-expanded', 'true')
 }
 
@@ -64,6 +65,7 @@ async function parentOf(request: APIRequestContext, id: string): Promise<string 
 
 /** Ctrl+click toggles selection without navigating (Phase 1 contract). */
 async function ctrlClickRow(page: Page, id: string): Promise<void> {
+  await waitForRow(page, id)
   const row = rowById(page, id)
   await row.scrollIntoViewIfNeeded()
   await row.click({ modifiers: ['Control'] })
@@ -71,30 +73,12 @@ async function ctrlClickRow(page: Page, id: string): Promise<void> {
 
 /** Drags a row onto the centre of a target row (the "over" drop region). */
 async function dragOver(page: Page, sourceId: string, targetId: string): Promise<void> {
-  const target = rowById(page, targetId)
-  await target.scrollIntoViewIfNeeded()
-  const box = await target.boundingBox()
-  if (!box) throw new Error('target row is not visible')
-  await rowById(page, sourceId).dragTo(target, {
-    targetPosition: {
-      x: Math.round(box.width / 2),
-      y: Math.max(2, Math.round(box.height / 2))
-    }
-  })
+  await pointerDragRow(page, rowById(page, sourceId), rowById(page, targetId), 0.5)
 }
 
 /** Drags a row onto the top edge of a target row (the "before" drop region). */
 async function dragBefore(page: Page, sourceId: string, targetId: string): Promise<void> {
-  const target = rowById(page, targetId)
-  await target.scrollIntoViewIfNeeded()
-  const box = await target.boundingBox()
-  if (!box) throw new Error('target row is not visible')
-  await rowById(page, sourceId).dragTo(target, {
-    targetPosition: {
-      x: Math.round(box.width / 2),
-      y: 2
-    }
-  })
+  await pointerDragRow(page, rowById(page, sourceId), rowById(page, targetId), 0.1)
 }
 
 /** Sets the global sort through the header settings popover. */
@@ -156,7 +140,7 @@ test.describe('Tree multi-page drag & drop', () => {
     page,
     request
   }) => {
-    // Regression shape (unit-tested in wb-adapter.test.ts): siblings
+    // Regression shape (unit-tested in tree-model.test.ts): siblings
     // [a, d2, X, Y] under S, dragged [a, d2] dropped before Y must land
     // [X, a, d2, Y] — never interleaved as [a, X, d2, Y].
     const prefix = uniqueTitle('MDB')

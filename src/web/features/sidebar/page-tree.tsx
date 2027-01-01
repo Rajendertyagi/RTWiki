@@ -1,4 +1,3 @@
-import { UnstyledButton } from '@mantine/core'
 import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   forwardRef,
@@ -20,10 +19,16 @@ import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
 import classes from './page-tree.module.css'
-import { usePageTreePrefetch } from './page-tree-prefetch.js'
 import {
   buildMoveTargets,
   collectParentIds,
+  typeFromAction,
+  useFilterScrollRestore,
+  usePostEditFocusRestore,
+  useSeedExpandedIds
+} from './page-tree-helpers.js'
+import { usePageTreePrefetch } from './page-tree-prefetch.js'
+import {
   PageTreeContainer,
   TREE_INDENT_PX,
   TreeDropCursor,
@@ -31,9 +36,7 @@ import {
   TreeRenderContext,
   type TreeRenderContextValue,
   TreeRow,
-  titleOnlySearchMatch,
-  typeFromAction,
-  usePostEditFocusRestore
+  titleOnlySearchMatch
 } from './page-tree-row.js'
 import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
 import {
@@ -53,8 +56,9 @@ import {
   selectedDescendantCounts,
   TREE_SORT_KEYS
 } from './tree-model.js'
+import { TreeSelectionBar } from './tree-selection-bar.js'
 
-const ROW_HEIGHT_RELAXED = 30
+const ROW_HEIGHT_RELAXED = 32
 const ROW_HEIGHT_DENSE = 26
 const TREE_PADDING_BOTTOM = 44
 
@@ -130,39 +134,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   onExpandedChangeRef.current = onExpandedChange
   const suppressToggleEmitRef = useRef(false)
   const renameVersionRef = useRef<Map<string, number>>(new Map())
+  const [focusedId, setFocusedId] = useState<string | null>(null)
 
-  // Seed initialOpenState once on mount from session-restored expanded ids.
-  const initialOpenStateRef = useRef<Record<string, boolean> | null>(null)
-  if (initialOpenStateRef.current === null) {
-    const map: Record<string, boolean> = {}
-    if (seedExpandedIds) {
-      for (const id of seedExpandedIds) map[id] = true
-    }
-    initialOpenStateRef.current = map
-  }
-  const initialOpenState = initialOpenStateRef.current
-
-  // Apply late-arriving session-restored expansion once (App.tsx populates
-  // seedExpandedIds in a post-load effect after <PageTree> has mounted).
-  const appliedSeedRef = useRef<ReadonlySet<string> | null>(
-    seedExpandedIds && seedExpandedIds.size > 0 ? seedExpandedIds : null
-  )
-  useEffect(() => {
-    if (!seedExpandedIds || seedExpandedIds.size === 0) return
-    if (appliedSeedRef.current === seedExpandedIds) return
-    const tree = treeRef.current
-    if (!tree) return
-    appliedSeedRef.current = seedExpandedIds
-    suppressToggleEmitRef.current = true
-    try {
-      for (const id of seedExpandedIds) {
-        tree.open(id, false)
-      }
-      tree.redrawList()
-    } finally {
-      suppressToggleEmitRef.current = false
-    }
-  }, [seedExpandedIds])
+  const initialOpenState = useSeedExpandedIds(seedExpandedIds, treeRef, suppressToggleEmitRef)
 
   // Controlled forest data — memoized so unrelated state updates never rebuild.
   const forest = useMemo(
@@ -171,6 +145,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   )
 
   const trimmedFilter = filter.trim()
+  const creatingChildRef = useRef(false)
+  useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => setClipboard(null))
   const allowedSelectionIds = useMemo(
     () => computeAllowedSelectionIds(pages, trimmedFilter, filterMode),
     [pages, trimmedFilter, filterMode]
@@ -255,7 +231,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (!tree) return
       const target = tree.get(pageId)
       if (!target) return
-      const ids = collectParentIds([target])
+      const ids = collectParentIds(target.children)
       runBulkToggle(() => {
         for (const id of ids) tree.open(id, false)
         tree.redrawList()
@@ -270,7 +246,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (!tree) return
       const target = tree.get(pageId)
       if (!target) return
-      const ids = collectParentIds([target])
+      const ids = collectParentIds(target.children)
       runBulkToggle(() => {
         for (const id of ids) tree.close(id, false)
         tree.redrawList()
@@ -449,10 +425,20 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     setContextMenu(null)
   }, [])
 
-  const handleContainerContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>): void => {
-    event.preventDefault()
-    setContextMenu({ kind: 'root', x: event.clientX, y: event.clientY })
-  }, [])
+  const handleContainerContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>): void => {
+      event.preventDefault()
+      const rowEl = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[role="treeitem"][data-page-id]'
+      )
+      if (rowEl?.dataset.pageId) {
+        openPageContextMenu(rowEl.dataset.pageId, event.clientX, event.clientY)
+        return
+      }
+      setContextMenu({ kind: 'root', x: event.clientX, y: event.clientY })
+    },
+    [openPageContextMenu]
+  )
 
   // Drag-and-drop handler: single-row positional move or atomic batch-move.
   const handleMove = useCallback(
@@ -483,13 +469,15 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       if (moves.length === 1) {
         const only = moves[0]
         if (only !== undefined) {
-          await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
+          const ok = await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
+          if (ok && (treeRef.current?.selectedIds.size ?? 0) > 0) clearSelection()
         }
         return
       }
-      await hooks.onDropMoves?.(moves)
+      const ok = await hooks.onDropMoves?.(moves)
+      if (ok) clearSelection()
     },
-    [treeSort, branchSorts, expandPage, hooks]
+    [treeSort, branchSorts, expandPage, hooks, clearSelection]
   )
 
   const captureRenameVersion = useCallback((pageId: string): void => {
@@ -793,7 +781,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     ) {
       return
     }
-    if (event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
 
     const tree = treeRef.current
     const focused = tree?.focusedNode ?? null
@@ -844,6 +832,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         event.stopPropagation()
         if (focused.isSelected) focused.deselect()
         else focused.selectMulti()
+        focused.focus()
       }
       return
     }
@@ -1014,8 +1003,14 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       filterMatchDescendantMap,
       onOpenPage: onOpen,
       onCreateChild: (pageId) => {
+        if (creatingChildRef.current) return
+        creatingChildRef.current = true
         expandPage(pageId)
-        hooks.onCreateChild(pageId)
+        Promise.resolve(hooks.onCreateChild(pageId)).finally(() => {
+          setTimeout(() => {
+            creatingChildRef.current = false
+          }, 300)
+        })
       },
       onOpenContextMenu: openPageContextMenu,
       onQuickEditPage: (pageId) => hooks.onQuickEdit?.(pageId),
@@ -1063,12 +1058,18 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   return (
     <>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: inner Tree owns role="tree"; wrapper captures shortcuts and empty-space context menu */}
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-multiselectable and aria-activedescendant mirror tree selection state on the host container for AT and test parity */}
       <div
         ref={containerRef}
+        tabIndex={-1}
         className={classes.treeHost}
         data-testid="page-tree"
         data-density={treeDensity}
         data-selected-count={selectedIds.size}
+        aria-multiselectable="true"
+        aria-activedescendant={
+          focusedId && pageById.has(focusedId) ? `tree-row-${focusedId}` : undefined
+        }
         onKeyDownCapture={handleKeyDownCapture}
         onContextMenu={handleContainerContextMenu}
         onBlur={(event) => {
@@ -1116,7 +1117,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             onMove={handleMove}
             onRename={handleRename}
             onSelect={handleSelect}
-            onFocus={(node) => schedulePrefetch(node.id)}
+            onFocus={(node) => {
+              setFocusedId(node.id)
+              schedulePrefetch(node.id)
+            }}
             onToggle={handleToggle}
             renderContainer={PageTreeContainer}
             renderRow={TreeRow}
@@ -1133,36 +1137,12 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         ) : null}
       </div>
 
-      {selectedIds.size > 0 ? (
-        <div className={classes.selectionBar} data-testid="selection-bar">
-          <span
-            className={classes.selectionCount}
-            data-testid="selection-count"
-            role="status"
-            aria-live="polite"
-          >
-            {UI_TEXT.selectionCount.replace('{count}', String(selectedIds.size))}
-          </span>
-          <UnstyledButton
-            type="button"
-            className={classes.selectionTrash}
-            data-testid="selection-trash"
-            disabled={busy}
-            onClick={handleSelectionTrash}
-          >
-            {UI_TEXT.selectionTrashAction}
-          </UnstyledButton>
-          <UnstyledButton
-            type="button"
-            className={classes.selectionClear}
-            data-testid="selection-clear"
-            disabled={busy}
-            onClick={handleSelectionClear}
-          >
-            {UI_TEXT.selectionClearAction}
-          </UnstyledButton>
-        </div>
-      ) : null}
+      <TreeSelectionBar
+        count={selectedIds.size}
+        busy={busy}
+        onTrash={handleSelectionTrash}
+        onClear={handleSelectionClear}
+      />
 
       <TreeContextMenu
         key={
