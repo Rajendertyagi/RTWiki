@@ -291,6 +291,52 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       expect(metrics.titleOverflow).toBe('ellipsis')
       expect(metrics.triggerVisible).toBe(true)
 
+      // Verify floating settings clearance: Arborist's ListInnerElement adds paddingBottom (44px)
+      // to inner.style.height rather than CSS padding-bottom, reserving space below the last row.
+      const clearance = await page.evaluate(() => {
+        const trigger = document.querySelector<HTMLElement>('[data-testid="tree-settings"]')
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-testid="page-tree"] .rtwiki-scroll'
+        )
+        const inner = scroller?.firstElementChild as HTMLElement | null
+        const triggerHeight = trigger?.getBoundingClientRect().height ?? 0
+        if (!inner) return { triggerHeight, reservedBottomClearance: 0 }
+        const innerRect = inner.getBoundingClientRect()
+        let maxRowBottom = 0
+        for (const child of Array.from(inner.children)) {
+          const bottom = child.getBoundingClientRect().bottom - innerRect.top
+          if (bottom > maxRowBottom) maxRowBottom = bottom
+        }
+        return {
+          triggerHeight,
+          reservedBottomClearance: Math.round(innerRect.height - maxRowBottom)
+        }
+      })
+      expect(clearance.triggerHeight).toBeGreaterThan(0)
+      expect(clearance.reservedBottomClearance).toBeGreaterThanOrEqual(clearance.triggerHeight)
+
+      // Verify dynamic viewport resizing updates Arborist's official 100% height cleanly without overflow.
+      const originalViewport = page.viewportSize()
+      await page.setViewportSize({ width: 960, height: 540 })
+      await page.waitForTimeout(150)
+      const resizedMetrics = await page.evaluate(() => {
+        const host = document.querySelector<HTMLElement>('[data-testid="page-tree"]')
+        const scroller = host?.querySelector<HTMLElement>('.rtwiki-scroll')
+        return {
+          hostHeight: host?.getBoundingClientRect().height ?? 0,
+          scrollerScrollWidth: scroller?.scrollWidth ?? 0,
+          scrollerClientWidth: scroller?.clientWidth ?? 0
+        }
+      })
+      expect(resizedMetrics.hostHeight).toBeGreaterThan(100)
+      expect(resizedMetrics.hostHeight).toBeLessThan(metrics.hostHeight)
+      expect(resizedMetrics.scrollerScrollWidth).toBeLessThanOrEqual(
+        resizedMetrics.scrollerClientWidth + 1
+      )
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport)
+      }
+
       // Open floating settings popover and switch density to dense; row height must shrink.
       await page.getByTestId('tree-settings').click()
       await page.getByTestId('tree-density-control').getByText('Dense', { exact: true }).click()
@@ -344,6 +390,13 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       await page.waitForTimeout(250)
       expect(prefetchRequests.filter((r) => r.id === pages[0].id).length).toBe(0)
 
+      const heapBeforeBytes = await page.evaluate(() => {
+        const perf = performance as Performance & {
+          memory?: { usedJSHeapSize: number }
+        }
+        return perf.memory?.usedJSHeapSize ?? null
+      })
+
       // 2. Sustained hover (> 150ms) on each of the 4 pages -> 1 request per page.
       for (const p of pages) {
         await rowById(page, p.id).hover()
@@ -360,9 +413,21 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       }
       expect(prefetchRequests.length).toBe(countAfterFirstPass)
 
-      const totalRetainedBytes = prefetchRequests.reduce((sum, r) => sum + r.bytes, 0)
+      const heapAfterBytes = await page.evaluate(() => {
+        const perf = performance as Performance & {
+          memory?: { usedJSHeapSize: number }
+        }
+        return perf.memory?.usedJSHeapSize ?? null
+      })
+
+      const totalRetainedPayloadBytes = prefetchRequests.reduce((sum, r) => sum + r.bytes, 0)
+      const distinctCachedEntries = new Set(prefetchRequests.map((r) => r.id)).size
+      const jsHeapDeltaBytes =
+        heapBeforeBytes !== null && heapAfterBytes !== null
+          ? heapAfterBytes - heapBeforeBytes
+          : null
       console.log(
-        `[WP-3A Prefetch Measurement] pagesHovered=4 briefHoverRequests=0 sustainedRequests=${countAfterFirstPass} rehoverExtraRequests=${prefetchRequests.length - countAfterFirstPass} totalRetainedPayloadBytes=${totalRetainedBytes} avgBytesPerPage=${Math.round(totalRetainedBytes / countAfterFirstPass)}`
+        `[WP-3A Prefetch Measurement] pagesHovered=4 briefHoverRequests=0 sustainedRequests=${countAfterFirstPass} rehoverExtraRequests=${prefetchRequests.length - countAfterFirstPass} cachedEntries=${distinctCachedEntries} serializedPayloadBytes=${totalRetainedPayloadBytes} avgSerializedPayloadBytes=${Math.round(totalRetainedPayloadBytes / countAfterFirstPass)} jsHeapBeforeBytes=${heapBeforeBytes ?? 'unavailable'} jsHeapAfterBytes=${heapAfterBytes ?? 'unavailable'} jsHeapDeltaBytes=${jsHeapDeltaBytes ?? 'unavailable'}`
       )
     } finally {
       await deletePages(request, created)

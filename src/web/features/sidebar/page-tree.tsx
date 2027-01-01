@@ -113,6 +113,16 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const pagesRef = useRef(pages)
   pagesRef.current = pages
+  const pageById = useMemo(() => {
+    const map = new Map<string, PageSummary>()
+    for (const page of pages) map.set(page.id, page)
+    return map
+  }, [pages])
+  const pageByIdRef = useRef(pageById)
+  pageByIdRef.current = pageById
+  const descendantChecker = useMemo(() => buildDescendantChecker(pages), [pages])
+  const descendantCheckerRef = useRef(descendantChecker)
+  descendantCheckerRef.current = descendantChecker
   const activePageIdRef = useRef(activePageId)
   activePageIdRef.current = activePageId
   const onExpandedChangeRef = useRef(onExpandedChange)
@@ -375,13 +385,21 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     [pages, selectedIds]
   )
 
-  const filterMatchDescendantMap = useMemo(() => {
-    if (trimmedFilter.length === 0) return new Map<string, number>()
+  const { filterMatchDescendantMap, hasFilterMatches } = useMemo(() => {
+    if (trimmedFilter.length === 0) {
+      return { filterMatchDescendantMap: new Map<string, number>(), hasFilterMatches: true }
+    }
     const q = trimmedFilter.toLowerCase()
-    const matchedIds = pages
-      .filter((p) => (p.title || UI_TEXT.untitledPage).toLowerCase().includes(q))
-      .map((p) => p.id)
-    return selectedDescendantCounts(pages, matchedIds)
+    const matchedIds: string[] = []
+    for (const p of pages) {
+      if ((p.title || UI_TEXT.untitledPage).toLowerCase().includes(q)) {
+        matchedIds.push(p.id)
+      }
+    }
+    return {
+      filterMatchDescendantMap: selectedDescendantCounts(pages, matchedIds),
+      hasFilterMatches: matchedIds.length > 0
+    }
   }, [pages, trimmedFilter])
 
   const cutIdsSet = useMemo(() => new Set(clipboard?.ids ?? []), [clipboard])
@@ -418,10 +436,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     }): Promise<void> => {
       const currentPages = pagesRef.current
       if (effectiveTreeSort(parentId, treeSort, branchSorts) !== 'manual') return
-      const checker = buildDescendantChecker(currentPages)
+      const checker = descendantCheckerRef.current
+      const byId = pageByIdRef.current
       const deduped = dedupeAncestorIds(currentPages, dragIds)
       const allValid = deduped.every((id) => {
-        const page = currentPages.find((p) => p.id === id)
+        const page = byId.get(id)
         if (!page) return false
         if (effectiveTreeSort(page.parentId ?? null, treeSort, branchSorts) !== 'manual') {
           return false
@@ -461,7 +480,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
   const captureRenameVersion = useCallback((pageId: string): void => {
     if (renameVersionRef.current.has(pageId)) return
-    const page = pagesRef.current.find((p) => p.id === pageId)
+    const page = pageByIdRef.current.get(pageId)
     if (page !== undefined) {
       renameVersionRef.current.set(pageId, page.version)
     }
@@ -475,7 +494,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     async ({ id, name }: { id: string; name: string }): Promise<void> => {
       const capturedVersion = renameVersionRef.current.get(id)
       renameVersionRef.current.delete(id)
-      const expectedVersion = capturedVersion ?? pagesRef.current.find((p) => p.id === id)?.version
+      const expectedVersion = capturedVersion ?? pageByIdRef.current.get(id)?.version
       await hooks.onRename(id, name, expectedVersion)
     },
     [hooks]
@@ -997,21 +1016,19 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     ]
   )
 
-  const moveTargets = useMemo(() => buildMoveTargets(pages), [pages])
   const menuPageId = contextMenu?.kind === 'page' ? contextMenu.pageId : null
-  const menuPage = menuPageId !== null ? pages.find((p) => p.id === menuPageId) : undefined
+  const menuPage = menuPageId !== null ? pageById.get(menuPageId) : undefined
+  const menuMoveTargets = useMemo(
+    () => (menuPageId !== null ? buildMoveTargets(pages).filter((t) => t.id !== menuPageId) : []),
+    [menuPageId, pages]
+  )
   const menuBranchSort =
     menuPageId !== null ? effectiveTreeSort(menuPageId, treeSort, branchSorts) : undefined
   const menuPositionalMovesDisabled =
     menuPage !== undefined &&
     effectiveTreeSort(menuPage.parentId ?? null, treeSort, branchSorts) !== 'manual'
 
-  const noFilterMatches =
-    filterMode === 'hide' &&
-    trimmedFilter.length > 0 &&
-    !pages.some((p) =>
-      (p.title || UI_TEXT.untitledPage).toLowerCase().includes(trimmedFilter.toLowerCase())
-    )
+  const noFilterMatches = filterMode === 'hide' && trimmedFilter.length > 0 && !hasFilterMatches
 
   return (
     <>
@@ -1055,7 +1072,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             disableDrop={({ parentNode, dragNodes }) => {
               const targetParentId = parentNode?.id ?? null
               if (effectiveTreeSort(targetParentId, treeSort, branchSorts) !== 'manual') return true
-              const checker = buildDescendantChecker(pagesRef.current)
+              const checker = descendantCheckerRef.current
               return dragNodes.some((dn) => {
                 if (
                   effectiveTreeSort(dn.data.page.parentId ?? null, treeSort, branchSorts) !==
@@ -1132,7 +1149,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         branchSort={menuBranchSort}
         positionalMovesDisabled={menuPositionalMovesDisabled}
         pasteDisabled={clipboard === null}
-        moveTargets={moveTargets.filter((t) => t.id !== menuPageId)}
+        moveTargets={menuMoveTargets}
         onAction={handleMenuAction}
         onDismiss={closeContextMenu}
         onRequestImport={hooks.onRequestImport}

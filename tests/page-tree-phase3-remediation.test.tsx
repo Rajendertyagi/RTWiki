@@ -729,4 +729,108 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     )
     expect(onExpandedChange).not.toHaveBeenCalled()
   })
+
+  for (const corpusSize of [1000, 5000] as const) {
+    it(`Production PageTree 1k/5k corpus benchmark (${corpusSize} pages: initial, expandAll, collapseAll, filter, sort)`, () => {
+      const rootCount = corpusSize >= 5000 ? 100 : 50
+      const pages: PageSummary[] = []
+      for (let i = 0; i < corpusSize; i++) {
+        const id = `pg-${String(i).padStart(5, '0')}`
+        let parentId: string | null = null
+        let position = i
+        if (i >= rootCount && i < rootCount * 6) {
+          const parentIdx = (i - rootCount) % rootCount
+          parentId = `pg-${String(parentIdx).padStart(5, '0')}`
+          position = Math.floor((i - rootCount) / rootCount)
+        } else if (i >= rootCount * 6) {
+          const level1Span = rootCount * 5
+          const parentIdx = rootCount + ((i - rootCount * 6) % level1Span)
+          parentId = `pg-${String(parentIdx).padStart(5, '0')}`
+          position = Math.floor((i - rootCount * 6) / level1Span)
+        }
+        pages.push(
+          summary(id, {
+            title: i === 0 ? 'Alpha Landing Overview' : `Topic Node ${String(i).padStart(5, '0')}`,
+            parentId,
+            position
+          })
+        )
+      }
+
+      const treeRef = createRef<PageTreeImperative>()
+      const onExpandedChange = mock((_ids: ReadonlySet<string>) => {})
+      const hooks = makeHooks()
+
+      const t0 = performance.now()
+      const container = mountTree(
+        <PageTreeComp
+          ref={treeRef}
+          pages={pages}
+          activePageId={null}
+          onOpen={() => {}}
+          hooks={hooks}
+          onExpandedChange={onExpandedChange}
+        />
+      )
+      const initialRenderMs = performance.now() - t0
+      const renderedDomRows = container.querySelectorAll('[role="treeitem"]').length
+      expect(renderedDomRows).toBeGreaterThan(0)
+      expect(renderedDomRows).toBeLessThan(60)
+
+      const tExpand = performance.now()
+      act(() => {
+        treeRef.current?.expandAll()
+      })
+      const expandAllMs = performance.now() - tExpand
+      expect(onExpandedChange).toHaveBeenCalledTimes(1)
+      expect(container.querySelectorAll('[role="treeitem"]').length).toBeLessThan(60)
+
+      onExpandedChange.mockClear()
+      const tCollapse = performance.now()
+      act(() => {
+        treeRef.current?.collapseAll()
+      })
+      const collapseAllMs = performance.now() - tCollapse
+      expect(onExpandedChange).toHaveBeenCalledTimes(1)
+
+      const tFilter = performance.now()
+      rerenderTree(
+        <PageTreeComp
+          ref={treeRef}
+          pages={pages}
+          activePageId={null}
+          onOpen={() => {}}
+          hooks={hooks}
+          filter="0042"
+          filterMode="hide"
+          onExpandedChange={onExpandedChange}
+        />
+      )
+      const filterMs = performance.now() - tFilter
+      expect(container.querySelectorAll('[role="treeitem"]').length).toBeGreaterThan(0)
+
+      const tSort = performance.now()
+      rerenderTree(
+        <PageTreeComp
+          ref={treeRef}
+          pages={pages}
+          activePageId={null}
+          onOpen={() => {}}
+          hooks={hooks}
+          filter=""
+          treeSort="title-desc"
+          onExpandedChange={onExpandedChange}
+        />
+      )
+      const sortMs = performance.now() - tSort
+      const firstRowTitle = container
+        .querySelector('[role="treeitem"] [data-testid="tree-row-title"]')
+        ?.textContent?.trim()
+      expect(firstRowTitle?.startsWith('Topic Node')).toBe(true)
+
+      console.info(
+        `[page-tree-prod-jsdom ${corpusSize}] initial=${initialRenderMs.toFixed(1)}ms expandAll=${expandAllMs.toFixed(1)}ms collapseAll=${collapseAllMs.toFixed(1)}ms filter=${filterMs.toFixed(1)}ms sort=${sortMs.toFixed(1)}ms domRows=${renderedDomRows}`
+      )
+    })
+  }
 })

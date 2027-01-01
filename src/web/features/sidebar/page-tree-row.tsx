@@ -14,6 +14,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from 'react'
@@ -451,11 +452,17 @@ export function collectParentIds(
 /** Subscribes to Arborist's internal `@dnd-kit` context without creating another DnD host. */
 export function PageTreeContainer(): JSX.Element {
   const ctx = useContext(TreeRenderContext)
-  useDndMonitor({
-    onDragStart: () => ctx?.onDragStateChange(true),
-    onDragEnd: () => ctx?.onDragStateChange(false),
-    onDragCancel: () => ctx?.onDragStateChange(false)
-  })
+  const onDragStateChangeRef = useRef(ctx?.onDragStateChange)
+  onDragStateChangeRef.current = ctx?.onDragStateChange
+  const monitor = useMemo(
+    () => ({
+      onDragStart: () => onDragStateChangeRef.current?.(true),
+      onDragEnd: () => onDragStateChangeRef.current?.(false),
+      onDragCancel: () => onDragStateChangeRef.current?.(false)
+    }),
+    []
+  )
+  useDndMonitor(monitor)
   return <DefaultContainer />
 }
 

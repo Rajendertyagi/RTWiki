@@ -4,7 +4,15 @@ import { PROVISIONAL_MAX_ATTACHMENT_SIZE_BYTES } from '@rtwiki/shared/constants'
 import type { BatchMovePageInput, PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import { IMPORT_ACCEPT_ATTRIBUTE } from '@rtwiki/shared/import/policy'
 import { IconAlertCircle, IconHome, IconPlus } from '@tabler/icons-react'
-import { type JSX, memo, type MouseEvent as ReactMouseEvent, useRef, useState } from 'react'
+import {
+  type JSX,
+  memo,
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { SearchInput } from '../components/search-input.js'
 import { UI_TEXT } from '../config/index.js'
 import { PAGE_TYPE_REGISTRY } from '../features/pages/page-type-registry.js'
@@ -142,8 +150,52 @@ export const Sidebar = memo(function Sidebar({
     }
   })
 
-  const requestImport = (): void => fileDialog.open()
+  const requestImport = useCallback((): void => fileDialog.open(), [fileDialog])
 
+  const handleOpenPage = useCallback((id: string): void => onSelect(id), [onSelect])
+
+  const treeHooks = useMemo(
+    () => ({
+      onRename,
+      onDuplicate,
+      onToggleTemplate,
+      onToggleSnippet,
+      onDelete,
+      onDeleteMany,
+      onCreateChild,
+      onCreateChildHtml,
+      onCreateChildOfType,
+      onCreateAfterOfType,
+      onMoveTo,
+      onMoveRelative,
+      onDropMove,
+      onDropMoves,
+      onRefreshPages,
+      onRequestImport: requestImport,
+      onExportPage,
+      onQuickEdit
+    }),
+    [
+      onRename,
+      onDuplicate,
+      onToggleTemplate,
+      onToggleSnippet,
+      onDelete,
+      onDeleteMany,
+      onCreateChild,
+      onCreateChildHtml,
+      onCreateChildOfType,
+      onCreateAfterOfType,
+      onMoveTo,
+      onMoveRelative,
+      onDropMove,
+      onDropMoves,
+      onRefreshPages,
+      requestImport,
+      onExportPage,
+      onQuickEdit
+    ]
+  )
   const handleEmptyContextMenu = (event: ReactMouseEvent<HTMLDivElement>): void => {
     event.preventDefault()
     setEmptyContextMenu({ kind: 'root', x: event.clientX, y: event.clientY })
@@ -257,27 +309,8 @@ export const Sidebar = memo(function Sidebar({
                   showBacklinkCounts={showBacklinkCounts}
                   showTreeGuides={guides}
                   activePageId={selectedId}
-                  onOpen={(id) => onSelect(id)}
-                  hooks={{
-                    onRename,
-                    onDuplicate,
-                    onToggleTemplate,
-                    onToggleSnippet,
-                    onDelete,
-                    onDeleteMany,
-                    onCreateChild,
-                    onCreateChildHtml,
-                    onCreateChildOfType,
-                    onCreateAfterOfType,
-                    onMoveTo,
-                    onMoveRelative,
-                    onDropMove,
-                    onDropMoves,
-                    onRefreshPages,
-                    onRequestImport: requestImport,
-                    onExportPage,
-                    onQuickEdit
-                  }}
+                  onOpen={handleOpenPage}
+                  hooks={treeHooks}
                   onCreateRoot={onCreateRoot}
                   busy={busy}
                   seedExpandedIds={seedExpandedIds}
