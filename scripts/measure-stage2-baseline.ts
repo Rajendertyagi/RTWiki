@@ -29,7 +29,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { chromium } from '@playwright/test'
+import { chromium, type Page } from '@playwright/test'
 
 const REPO_ROOT = resolve(import.meta.dir, '..')
 const EXE_PATH = join(REPO_ROOT, 'src-tauri', 'target', 'release', 'rtwiki.exe')
@@ -64,6 +64,14 @@ interface TierResult {
   docOpenMedianMs: number
   docOpenP95Ms: number
   docOpenMaxMs: number
+  visibleDomRowCount: number
+  filterApplyMs: number
+  filterClearMs: number
+  sortTitleAscMs: number
+  sortManualMs: number
+  prefetchHoverRequests: number
+  prefetchRehoverRequests: number
+  prefetchCacheBytes: number
 }
 
 function percentile(values: number[], pct: number): number {
@@ -219,6 +227,31 @@ function pageTitle(i: number): string {
   return i % 17 === 0 ? `Architecture Spec ${padded}` : `Wiki Page ${padded}`
 }
 
+async function revealTreeRow(page: Page, id: string): Promise<void> {
+  const row = page.locator(`[role="treeitem"][data-page-id="${id}"]`)
+  if ((await row.count()) > 0) {
+    await row.scrollIntoViewIfNeeded()
+    return
+  }
+  const scroller = page.locator('[data-testid="page-tree"] .rtwiki-scroll').first()
+  const { scrollHeight, clientHeight } = await scroller.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight
+  }))
+  const step = Math.max(120, Math.floor(clientHeight * 0.6))
+  for (let top = 0; top <= scrollHeight; top += step) {
+    await scroller.evaluate((el, y) => {
+      el.scrollTop = y
+    }, top)
+    await page.waitForTimeout(30)
+    if ((await row.count()) > 0) {
+      await row.scrollIntoViewIfNeeded()
+      return
+    }
+  }
+  throw new Error(`Tree row ${id} did not mount while scrolling virtualized sidebar`)
+}
+
 async function measureTier(tier: (typeof TIERS)[number], seedDbPath: string): Promise<TierResult> {
   const workRoot = join(tmpdir(), `rtwiki-stage2-b0-${tier}-${Date.now()}`)
   const stageDir = join(workRoot, 'app')
@@ -315,9 +348,13 @@ async function measureTier(tier: (typeof TIERS)[number], seedDbPath: string): Pr
       timeout: 30_000
     })
 
+    const visibleDomRowCount = await docPage
+      .locator('[data-testid="page-tree"] [role="treeitem"]')
+      .count()
+
     // Warm up editor bundle once on page-00019 before measuring 20 distinct opens
+    await revealTreeRow(docPage, 'page-00019')
     const warmupRow = docPage.locator('[role="treeitem"][data-page-id="page-00019"]')
-    await warmupRow.scrollIntoViewIfNeeded()
     await warmupRow.click()
     const rendered = docPage.locator('[data-testid="markdown-rendered"]')
     await rendered.waitFor({ state: 'visible' })
@@ -327,14 +364,109 @@ async function measureTier(tier: (typeof TIERS)[number], seedDbPath: string): Pr
     for (let i = 0; i < DOC_OPEN_COUNT; i++) {
       const id = `page-${String(i).padStart(5, '0')}`
       const title = pageTitle(i)
+      await revealTreeRow(docPage, id)
       const row = docPage.locator(`[role="treeitem"][data-page-id="${id}"]`)
-      await row.scrollIntoViewIfNeeded()
       const t0 = performance.now()
       await row.click()
       await rendered.getByText(title).first().waitFor({ state: 'visible', timeout: 15_000 })
       docOpenSamplesMs.push(round2(performance.now() - t0))
     }
+
+    // Measure filter responsiveness (apply + clear)
+    const searchInput = docPage.getByRole('textbox', { name: /search|filter/i }).first()
+    const tFilter0 = performance.now()
+    await searchInput.fill('Architecture Spec 00000')
+    await docPage
+      .locator('[role="treeitem"][data-page-id="page-00000"]')
+      .waitFor({ state: 'visible', timeout: 10_000 })
+    const filterApplyMs = round2(performance.now() - tFilter0)
+
+    const tClear0 = performance.now()
+    await searchInput.fill('')
+    await docPage.waitForFunction(
+      () => document.querySelectorAll('[data-testid="page-tree"] [role="treeitem"]').length > 5,
+      undefined,
+      { timeout: 10_000 }
+    )
+    const filterClearMs = round2(performance.now() - tClear0)
+
+    // Measure sort responsiveness (Title A-Z -> Manual)
+    await docPage.locator('[data-testid="tree-settings"]').click()
+    await docPage.locator('[data-testid="tree-sort-select"]').click()
+    const tSort0 = performance.now()
+    await docPage
+      .getByRole('option', { name: /Title.*A/i })
+      .first()
+      .click()
+    await docPage.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    )
+    const sortTitleAscMs = round2(performance.now() - tSort0)
+
+    await docPage.locator('[data-testid="tree-sort-select"]').click()
+    const tSort1 = performance.now()
+    await docPage
+      .getByRole('option', { name: /Manual/i })
+      .first()
+      .click()
+    await docPage.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    )
+    const sortManualMs = round2(performance.now() - tSort1)
+    await docPage.keyboard.press('Escape')
+
     await docContext.close()
+
+    // Measure hover prefetch request count & inactive-doc cache usage on 4 unvisited root rows
+    const prefetchContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const prefetchPage = await prefetchContext.newPage()
+    await prefetchPage.goto(baseUrl, { waitUntil: 'networkidle' })
+    await prefetchPage.locator('[data-testid="page-tree"] [role="treeitem"]').first().waitFor({
+      state: 'visible',
+      timeout: 30_000
+    })
+
+    const prefetchIds = ['page-00000', 'page-00001', 'page-00002', 'page-00003']
+    let prefetchHoverRequests = 0
+    let prefetchRehoverRequests = 0
+    let prefetchCacheBytes = 0
+    let countingRehover = false
+    const prefetchReads: Promise<void>[] = []
+    prefetchPage.on('response', (res) => {
+      const url = new URL(res.url())
+      if (
+        res.request().method() === 'GET' &&
+        prefetchIds.some((id) => url.pathname === `/api/pages/${id}`)
+      ) {
+        if (countingRehover) {
+          prefetchRehoverRequests += 1
+        } else {
+          prefetchHoverRequests += 1
+          prefetchReads.push(
+            res
+              .body()
+              .then((buf) => {
+                prefetchCacheBytes += buf.byteLength
+              })
+              .catch(() => {})
+          )
+        }
+      }
+    })
+
+    for (const id of prefetchIds) {
+      await prefetchPage.locator(`[role="treeitem"][data-page-id="${id}"]`).hover()
+      await prefetchPage.waitForTimeout(260)
+    }
+    await prefetchPage.waitForLoadState('networkidle')
+    await Promise.all(prefetchReads)
+
+    countingRehover = true
+    for (const id of prefetchIds) {
+      await prefetchPage.locator(`[role="treeitem"][data-page-id="${id}"]`).hover()
+      await prefetchPage.waitForTimeout(260)
+    }
+    await prefetchContext.close()
 
     const treeTimes = loadSamples.map((s) => s.firstTreeRenderMs)
     const sortedDocs = [...docOpenSamplesMs].sort((a, b) => a - b)
@@ -353,7 +485,15 @@ async function measureTier(tier: (typeof TIERS)[number], seedDbPath: string): Pr
       docOpenMinMs: sortedDocs[0] ?? 0,
       docOpenMedianMs: round2(percentile(docOpenSamplesMs, 0.5)),
       docOpenP95Ms: round2(percentile(docOpenSamplesMs, 0.95)),
-      docOpenMaxMs: sortedDocs[sortedDocs.length - 1] ?? 0
+      docOpenMaxMs: sortedDocs[sortedDocs.length - 1] ?? 0,
+      visibleDomRowCount,
+      filterApplyMs,
+      filterClearMs,
+      sortTitleAscMs,
+      sortManualMs,
+      prefetchHoverRequests,
+      prefetchRehoverRequests,
+      prefetchCacheBytes
     }
   } finally {
     await browser.close()

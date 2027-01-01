@@ -142,7 +142,7 @@ export function buildForest(
 const EMPTY_BRANCH_SORTS: ReadonlyMap<string, TreeSort> = new Map()
 
 /** Parent-id lookup for ancestor walks over a flat page list. */
-export function parentMap(pages: readonly PageSummary[]): Map<string, string | null> {
+function parentMap(pages: readonly PageSummary[]): Map<string, string | null> {
   const map = new Map<string, string | null>()
   for (const page of pages) map.set(page.id, page.parentId ?? null)
   return map
