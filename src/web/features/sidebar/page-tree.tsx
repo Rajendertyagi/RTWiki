@@ -1,8 +1,7 @@
-import type { BatchMovePageInput, PageSummary } from '@rtwiki/shared/contracts/pages'
+import type { PageSummary } from '@rtwiki/shared/contracts/pages'
 import {
   forwardRef,
   type JSX,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
@@ -14,7 +13,6 @@ import {
 import { type NodeApi, Tree, type TreeApi } from 'react-arborist'
 import { LAYOUT, UI_TEXT } from '../../config/index.js'
 import { debugLog } from '../../diagnostics/debug-log.js'
-import { arrangeOptimisticMove } from '../../hooks/use-pages-controller.js'
 import { RTWIKI_SCROLL } from '../../theme/registry.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
@@ -38,29 +36,6 @@ import {
   TreeRow,
   titleOnlySearchMatch
 } from './page-tree-row.js'
-import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
-import {
-  ancestorChain,
-  buildDescendantChecker,
-  buildForest,
-  computeTreeFilterState,
-  type DropMove,
-  dedupeAncestorIdsWithMap,
-  effectiveTreeSort,
-  type ForestNode,
-  flattenForest,
-  flattenForestOrder,
-  isTreeDropDisabled,
-  planValidatedTreeDrop,
-  resolveIndentMove,
-  resolveOutdentMove,
-  selectedDescendantCounts,
-  TREE_SORT_KEYS
-} from './tree-model.js'
-import { TreeSelectionBar } from './tree-selection-bar.js'
-
-const TREE_PADDING_BOTTOM = 44
-
 import type {
   ContextMenuState,
   MoveTarget,
@@ -68,6 +43,25 @@ import type {
   PageTreeImperative,
   PageTreeProps
 } from './page-tree-types.js'
+import { isMoveToAction, TreeContextMenu } from './tree-context-menu.js'
+import {
+  ancestorChain,
+  buildDescendantChecker,
+  buildForest,
+  computeTreeFilterState,
+  effectiveTreeSort,
+  type ForestNode,
+  flattenForest,
+  flattenForestOrder,
+  isTreeDropDisabled,
+  selectedDescendantCounts,
+  TREE_SORT_KEYS
+} from './tree-model.js'
+import { TreeSelectionBar } from './tree-selection-bar.js'
+import { useTreeKeyboard } from './use-tree-keyboard.js'
+import { useTreeMoves } from './use-tree-moves.js'
+
+const TREE_PADDING_BOTTOM = 44
 
 export type { MoveTarget, PageTreeControllerHooks, PageTreeImperative }
 
@@ -76,8 +70,9 @@ export type { MoveTarget, PageTreeControllerHooks, PageTreeImperative }
  *
  * Uses a single controlled `<Tree>` with fixed row heights, narrow-sidebar
  * ellipsis truncation (`TreeRow`), parent-only Expand/Collapse All + `redrawList()`,
- * full keyboard navigation, internal cut/paste clipboard, display-vs-manual sort
- * separation, and bounded 150ms hover/focus document prefetch.
+ * full keyboard navigation (`useTreeKeyboard`), atomic moves & cut/paste
+ * (`useTreeMoves`), display-vs-manual sort separation, and bounded 150ms
+ * hover/focus document prefetch.
  */
 export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function PageTree(
   {
@@ -95,7 +90,8 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     treeSort = 'manual',
     treeDensity = 'relaxed',
     showBacklinkCounts = false,
-    showTreeGuides = true
+    showTreeGuides = true,
+    filterState
   },
   ref
 ): JSX.Element {
@@ -103,10 +99,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   const treeRef = useRef<TreeApi<ForestNode> | null>(null)
 
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
-  const [clipboard, setClipboard] = useState<{ ids: string[]; mode: 'cut' } | null>(null)
-  const clipboardRef = useRef<{ ids: string[]; mode: 'cut' } | null>(null)
-  clipboardRef.current = clipboard
-
   const [branchSorts, setBranchSorts] = useState<ReadonlyMap<string, TreeSort>>(() => new Map())
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
 
@@ -134,6 +126,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   const suppressToggleEmitRef = useRef(false)
   const renameVersionRef = useRef<Map<string, number>>(new Map())
   const selectionAnchorRef = useRef<string | null>(null)
+  const creatingChildRef = useRef(false)
 
   const initialOpenState = useSeedExpandedIds(seedExpandedIds, treeRef, suppressToggleEmitRef)
 
@@ -153,14 +146,9 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   }, [])
 
   const trimmedFilter = filter.trim()
-  const creatingChildRef = useRef(false)
-  useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => {
-    setClipboard(null)
-    selectionAnchorRef.current = null
-  })
   const { allowedSelectionIds, filterMatchDescendantMap, hasFilterMatches } = useMemo(
-    () => computeTreeFilterState(pages, pageById, trimmedFilter, filterMode),
-    [pages, pageById, trimmedFilter, filterMode]
+    () => filterState ?? computeTreeFilterState(pages, pageById, trimmedFilter, filterMode),
+    [filterState, pages, pageById, trimmedFilter, filterMode]
   )
   const allowedSelectionIdsRef = useRef(allowedSelectionIds)
   allowedSelectionIdsRef.current = allowedSelectionIds
@@ -311,6 +299,41 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     restoreFocus
   )
 
+  const {
+    clipboard,
+    clipboardRef,
+    cutIdsSet,
+    clearClipboard,
+    cutIdsToClipboard,
+    pasteClipboard,
+    hierarchyTargetIds,
+    applyHierarchyMove,
+    handleMove
+  } = useTreeMoves({
+    treeRef,
+    pagesRef,
+    pageById,
+    pageByIdRef,
+    descendantCheckerRef,
+    activePageIdRef,
+    forestRef,
+    isPureManualRef,
+    getManualOrder,
+    getSelectedIds,
+    clearSelection,
+    expandPage,
+    runBulkToggle,
+    treeSort,
+    branchSorts,
+    trimmedFilter,
+    hooks
+  })
+
+  useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => {
+    clearClipboard()
+    selectionAnchorRef.current = null
+  })
+
   useImperativeHandle(
     ref,
     () => ({
@@ -390,12 +413,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         return changed ? next : prev
       })
     }
-    setClipboard((prev) => {
-      if (!prev) return prev
-      const next = prev.ids.filter((id) => pageById.has(id))
-      if (next.length === prev.ids.length) return prev
-      return next.length === 0 ? null : { ...prev, ids: next }
-    })
     setBranchSorts((prev) => {
       if (prev.size === 0) return prev
       let pruned = false
@@ -414,13 +431,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     })
   }, [pageById, allowedSelectionIds])
 
-  // Derived collapsed-parent badge counts.
   const selectedDescendantMap = useMemo(
     () => selectedDescendantCounts(pages, selectedIds),
     [pages, selectedIds]
   )
-
-  const cutIdsSet = useMemo(() => new Set(clipboard?.ids ?? []), [clipboard])
 
   const openPageContextMenu = useCallback(
     (pageId: string, x: number, y: number): void => {
@@ -449,47 +463,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       setContextMenu({ kind: 'root', x: event.clientX, y: event.clientY })
     },
     [openPageContextMenu]
-  )
-
-  // Drag-and-drop handler: single-row positional move or atomic batch-move.
-  const handleMove = useCallback(
-    async ({
-      dragIds,
-      parentId,
-      index
-    }: {
-      dragIds: string[]
-      parentId: string | null
-      index: number
-    }): Promise<void> => {
-      const moves = planValidatedTreeDrop(
-        {
-          pages: pagesRef.current,
-          pageById: pageByIdRef.current,
-          isDescendant: descendantCheckerRef.current,
-          treeSort,
-          branchSorts,
-          hasBatchMove: Boolean(hooks.onDropMoves),
-          manualForest: isPureManualRef.current ? forestRef.current : undefined
-        },
-        dragIds,
-        parentId,
-        index
-      )
-      if (moves.length === 0) return
-      if (parentId !== null) expandPage(parentId)
-      if (moves.length === 1) {
-        const only = moves[0]
-        if (only !== undefined) {
-          const ok = await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
-          if (ok && (treeRef.current?.selectedIds.size ?? 0) > 0) clearSelection()
-        }
-        return
-      }
-      const ok = await hooks.onDropMoves?.(moves)
-      if (ok) clearSelection()
-    },
-    [treeSort, branchSorts, expandPage, hooks, clearSelection]
   )
 
   const captureRenameVersion = useCallback((pageId: string): void => {
@@ -542,146 +515,18 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     })
   }, [])
 
-  // Keyboard hierarchy & clipboard helpers
-  const hierarchyTargetIds = useCallback((): string[] => {
-    const displayOrder = getManualOrder()
-    const selected = new Set(getSelectedIds())
-    const fromSelection = displayOrder.filter((id) => selected.has(id))
-    if (fromSelection.length > 0) return fromSelection
-    const focusedId = treeRef.current?.focusedNode?.id ?? activePageIdRef.current
-    return focusedId !== null ? [focusedId] : []
-  }, [getManualOrder, getSelectedIds])
-
-  const isManualMove = useCallback(
-    (move: DropMove, working: PageSummary[]): boolean => {
-      const source = working.find((p) => p.id === move.pageId)
-      if (!source) return false
-      if (effectiveTreeSort(source.parentId ?? null, treeSort, branchSorts) !== 'manual') {
-        return false
-      }
-      return effectiveTreeSort(move.newParentId, treeSort, branchSorts) === 'manual'
-    },
-    [treeSort, branchSorts]
-  )
-
-  const applyHierarchyMove = useCallback(
-    async (direction: 'indent' | 'outdent'): Promise<void> => {
-      const currentPages = pagesRef.current
-      const targets = hierarchyTargetIds()
-      if (targets.length === 0) return
-
-      const indentVisibleIds =
-        direction === 'indent' && trimmedFilter.length > 0
-          ? new Set((treeRef.current?.visibleNodes ?? []).map((n) => n.id))
-          : undefined
-
-      const ordered = direction === 'indent' ? [...targets].reverse() : targets
-      let working = currentPages
-      const planned: BatchMovePageInput[] = []
-      const expandTargets = new Set<string>()
-      const outdentOffsets = new Map<string, number>()
-
-      for (const id of ordered) {
-        const source = working.find((p) => p.id === id)
-        if (!source) continue
-        let move: DropMove | null
-        if (direction === 'indent') {
-          move = resolveIndentMove(working, id, indentVisibleIds)
-        } else {
-          const anchorKey = source.parentId ?? ''
-          const offset = outdentOffsets.get(anchorKey) ?? 0
-          move = resolveOutdentMove(working, id, offset)
-          if (move) outdentOffsets.set(anchorKey, offset + 1)
-        }
-        if (!move) continue
-        if (!isManualMove(move, working)) return
-        const newPosition = move.newPosition ?? Number.MAX_SAFE_INTEGER
-        planned.push({ id: move.pageId, newParentId: move.newParentId, newPosition })
-        working = arrangeOptimisticMove(working, move.pageId, move.newParentId, newPosition)
-        if (direction === 'indent' && move.newParentId !== null) {
-          expandTargets.add(move.newParentId)
-        }
-      }
-
-      if (planned.length === 0) return
-      let ok: boolean
-      if (planned.length === 1) {
-        const only = planned[0]
-        if (only === undefined) return
-        ok = await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
-      } else {
-        if (!hooks.onDropMoves) return
-        ok = await hooks.onDropMoves(planned, { preserveSubtrees: false })
-      }
-
-      if (!ok) {
-        hooks.onRefreshPages?.()
-        clearSelection()
-        return
-      }
-      if (expandTargets.size > 0) {
-        const tree = treeRef.current
-        if (tree) {
-          runBulkToggle(() => {
-            for (const parentId of expandTargets) tree.open(parentId, false)
-            tree.redrawList()
-          })
-        }
-      }
-      clearSelection()
-    },
-    [hierarchyTargetIds, trimmedFilter, isManualMove, hooks, runBulkToggle, clearSelection]
-  )
-
-  const cutIdsToClipboard = useCallback((ids: string[]): void => {
-    const byId = pageByIdRef.current
-    const valid = ids.filter((id) => byId.has(id))
-    if (valid.length === 0) return
-    setClipboard({ ids: valid, mode: 'cut' })
-  }, [])
-
-  const pasteClipboard = useCallback(
-    async (destinationId: string | null): Promise<void> => {
-      const clip = clipboardRef.current
-      if (!clip) return
-      const byId = pageByIdRef.current
-      const checker = descendantCheckerRef.current
-      const existing = clip.ids.filter((id) => byId.has(id))
-      const deduped = new Set(dedupeAncestorIdsWithMap(byId, existing))
-      const ordered = getManualOrder().filter((id) => deduped.has(id))
-      if (ordered.length === 0) return
-      if (destinationId !== null && ordered.some((id) => checker(id, destinationId))) return
-      const onlyId = ordered.length === 1 ? ordered[0] : undefined
-      let ok: boolean
-      if (onlyId !== undefined) {
-        if (destinationId !== null) expandPage(destinationId)
-        ok = await hooks.onDropMove(onlyId, destinationId, Number.MAX_SAFE_INTEGER)
-      } else {
-        if (!hooks.onDropMoves) return
-        if (destinationId !== null) expandPage(destinationId)
-        ok = await hooks.onDropMoves(
-          ordered.map((id) => ({
-            id,
-            newParentId: destinationId,
-            newPosition: Number.MAX_SAFE_INTEGER
-          }))
-        )
-      }
-      if (!ok) {
-        if (onlyId !== undefined) hooks.onRefreshPages?.()
-        return
-      }
-      setClipboard(null)
-      clearSelection()
-    },
-    [expandPage, getManualOrder, hooks, clearSelection]
-  )
-
   const handleMenuAction = (rawAction: string): void => {
     const menu = contextMenu
     closeContextMenu()
     if (!menu) return
 
+    if (rawAction === 'moveToRoot') {
+      if (menu.kind === 'page' && menu.pageIds.length <= 1) {
+        debugLog('ui', 'ui_context_menu_action', { pageId: menu.pageId, code: 'moveToRoot' })
+        void hooks.onMoveTo(menu.pageId, null)
+      }
+      return
+    }
     if (isMoveToAction(rawAction)) {
       if (menu.kind === 'page' && menu.pageIds.length <= 1) {
         const targetId = rawAction.slice('moveTo:'.length)
@@ -786,173 +631,27 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     }
   }
 
-  // Capture-phase keyboard handler: enforces RTWiki's exact keymap before
-  // react-arborist's DefaultContainer processes Enter (rename) or Space (expand).
-  const handleKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const target = event.target as HTMLElement | null
-    if (
-      target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-    ) {
-      return
-    }
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-
-    const tree = treeRef.current
-    const focused = tree?.focusedNode ?? null
-    const focusedId = focused?.id ?? activePageId
-    const ctrl = event.ctrlKey || event.metaKey
-
-    if (event.key === 'Escape') {
-      if (clipboardRef.current !== null) {
-        event.preventDefault()
-        event.stopPropagation()
-        setClipboard(null)
-        return
-      }
-      if (tree && tree.selectedIds.size > 0) {
-        event.preventDefault()
-        event.stopPropagation()
-        clearSelection()
-        return
-      }
-      return
-    }
-
-    if (event.key === 'F2') {
-      const targetNode = focused ?? (activePageId ? tree?.get(activePageId) : null)
-      if (targetNode) {
-        event.preventDefault()
-        event.stopPropagation()
-        captureRenameVersion(targetNode.id)
-        void targetNode.edit()
-      }
-      return
-    }
-
-    if (event.key === 'Enter' && !ctrl && !event.altKey && !event.shiftKey) {
-      if (target?.closest('button')) return
-      if (focused) {
-        event.preventDefault()
-        event.stopPropagation()
-        onOpen(focused.id)
-      }
-      return
-    }
-
-    if (event.key === ' ' && !ctrl && !event.altKey && !event.shiftKey) {
-      if (target?.closest('button')) return
-      if (focused) {
-        event.preventDefault()
-        event.stopPropagation()
-        if (focused.isSelected) {
-          focused.deselect()
-        } else {
-          focused.selectMulti()
-          selectionAnchorRef.current = focused.id
-        }
-        focused.focus()
-      }
-      return
-    }
-
-    if (ctrl && event.key.toLowerCase() === 'a') {
-      if (tree) {
-        event.preventDefault()
-        event.stopPropagation()
-        tree.selectAll()
-      }
-      return
-    }
-
-    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-      event.preventDefault()
-      event.stopPropagation()
-      if (focusedId) {
-        const row = containerRef.current?.querySelector<HTMLElement>(
-          `[role="treeitem"][data-page-id="${CSS.escape(focusedId)}"]`
-        )
-        const rect = row?.getBoundingClientRect() ?? containerRef.current?.getBoundingClientRect()
-        openPageContextMenu(
-          focusedId,
-          rect ? rect.left + Math.min(rect.width / 2, 120) : 120,
-          rect ? rect.top + rect.height / 2 : 120
-        )
-      } else {
-        const rect = containerRef.current?.getBoundingClientRect()
-        setContextMenu({
-          kind: 'root',
-          x: rect ? rect.left + 40 : 80,
-          y: rect ? rect.top + 40 : 80
-        })
-      }
-      return
-    }
-
-    if (ctrl && event.key === 'ArrowRight') {
-      event.preventDefault()
-      event.stopPropagation()
-      void applyHierarchyMove('indent')
-      return
-    }
-    if (ctrl && event.key === 'ArrowLeft') {
-      event.preventDefault()
-      event.stopPropagation()
-      void applyHierarchyMove('outdent')
-      return
-    }
-    if (ctrl && event.key.toLowerCase() === 'x') {
-      const targets = hierarchyTargetIds()
-      if (targets.length > 0) {
-        event.preventDefault()
-        event.stopPropagation()
-        cutIdsToClipboard(targets)
-      }
-      return
-    }
-    if (ctrl && event.key.toLowerCase() === 'v') {
-      if (clipboardRef.current !== null) {
-        event.preventDefault()
-        event.stopPropagation()
-        const selected = getSelectedIds()
-        void pasteClipboard(focusedId ?? activePageId ?? selected[0] ?? null)
-      }
-      return
-    }
-    if (event.key === 'Delete') {
-      const targets = hierarchyTargetIds()
-      const first = targets[0]
-      if (first !== undefined) {
-        event.preventDefault()
-        event.stopPropagation()
-        if (targets.length > 1 && hooks.onDeleteMany) {
-          hooks.onDeleteMany(targets)
-        } else {
-          hooks.onDelete(first)
-        }
-        restoreFocus(null)
-      }
-      return
-    }
-    if (ctrl && event.key.toLowerCase() === 'd') {
-      if (focusedId) {
-        event.preventDefault()
-        event.stopPropagation()
-        hooks.onDuplicate(focusedId)
-      }
-      return
-    }
-    if (ctrl && event.key === 'Enter') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (event.shiftKey) {
-        if (focusedId) hooks.onCreateAfterOfType?.(focusedId, 'rich')
-      } else if (focusedId) {
-        expandPage(focusedId)
-        hooks.onCreateChild(focusedId)
-      }
-    }
-  }
+  const handleKeyDownCapture = useTreeKeyboard({
+    containerRef,
+    treeRef,
+    clipboardRef,
+    selectionAnchorRef,
+    activePageId,
+    onOpen,
+    hooks,
+    clearClipboard,
+    clearSelection,
+    captureRenameVersion,
+    openPageContextMenu,
+    setContextMenu,
+    applyHierarchyMove,
+    hierarchyTargetIds,
+    cutIdsToClipboard,
+    getSelectedIds,
+    pasteClipboard,
+    restoreFocus,
+    expandPage
+  })
 
   // Selection-bar actions and focus restoration when the bar unmounts.
   const handleSelectionTrash = (): void => {
@@ -1000,14 +699,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         active.closest?.('[data-testid="selection-bar"]') != null
       )
     }
-    const check = (): void => {
+    const frame = requestAnimationFrame(() => {
       if (lostFocus()) restoreTreeFocus(activePageIdRef.current)
-    }
-    const frame = requestAnimationFrame(check)
-    const timer = setTimeout(check, 400)
+    })
     return () => {
       cancelAnimationFrame(frame)
-      clearTimeout(timer)
     }
   }, [selectedIds.size, restoreTreeFocus])
 
@@ -1060,16 +756,19 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     ]
   )
 
+  const allMoveTargets = useMemo(() => buildMoveTargets(forest), [forest])
   const menuPageId = contextMenu?.kind === 'page' ? contextMenu.pageId : null
   const menuPage = menuPageId !== null ? pageById.get(menuPageId) : undefined
+  const menuParentId = menuPage?.parentId ?? null
   const menuMoveTargets = useMemo(
     () =>
       menuPageId !== null
-        ? buildMoveTargets(pages).filter(
-            (t) => t.id !== menuPageId && !descendantChecker(menuPageId, t.id)
+        ? allMoveTargets.filter(
+            (t) =>
+              t.id !== menuPageId && t.id !== menuParentId && !descendantChecker(menuPageId, t.id)
           )
         : [],
-    [menuPageId, pages, descendantChecker]
+    [menuPageId, menuParentId, allMoveTargets, descendantChecker]
   )
   const menuBranchSort =
     menuPageId !== null ? effectiveTreeSort(menuPageId, treeSort, branchSorts) : undefined
@@ -1157,9 +856,11 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
 
       <TreeSelectionBar
         count={selectedIds.size}
+        cutCount={clipboard?.ids.length ?? 0}
         busy={busy}
         onTrash={handleSelectionTrash}
         onClear={handleSelectionClear}
+        onCancelCut={clearClipboard}
       />
 
       <TreeContextMenu
@@ -1177,6 +878,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         branchSort={menuBranchSort}
         positionalMovesDisabled={menuPositionalMovesDisabled}
         pasteDisabled={clipboard === null}
+        canMoveToRoot={menuPage !== undefined && menuPage.parentId !== null}
         moveTargets={menuMoveTargets}
         onAction={handleMenuAction}
         onDismiss={closeContextMenu}

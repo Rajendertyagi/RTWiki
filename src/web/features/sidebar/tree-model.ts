@@ -109,26 +109,52 @@ export function buildForest(
     bucket.sort((a, b) => comparePagesBySort(a, b, sort))
   }
 
+  const pageIds = new Set<string>()
+  for (const page of pages) pageIds.add(page.id)
+
   const placed = new Set<string>()
   const nodes: ForestNode[] = []
 
-  const assemble = (page: PageSummary, guard: Set<string>): ForestNode => {
-    placed.add(page.id)
-    const kids = childrenOf.get(page.id) ?? []
-    const childNodes: ForestNode[] = []
-    for (const child of kids) {
-      if (guard.has(child.id) || placed.has(child.id)) continue
-      guard.add(child.id)
-      childNodes.push(assemble(child, guard))
+  // Iterative depth-first assembly so arbitrarily deep chains never overflow the call stack.
+  const assemble = (rootPage: PageSummary): ForestNode => {
+    const rootNode: ForestNode = { page: rootPage, children: [] }
+    placed.add(rootPage.id)
+    const stack: ForestNode[] = [rootNode]
+    while (stack.length > 0) {
+      const current = stack.pop()
+      if (!current) continue
+      const kids = childrenOf.get(current.page.id) ?? []
+      for (const child of kids) {
+        if (placed.has(child.id)) continue
+        placed.add(child.id)
+        current.children.push({ page: child, children: [] })
+      }
+      for (let i = current.children.length - 1; i >= 0; i--) {
+        const entry = current.children[i]
+        if (entry) stack.push(entry)
+      }
     }
-    return { page, children: childNodes }
+    return rootNode
   }
 
   for (const root of childrenOf.get(null) ?? []) {
     if (placed.has(root.id)) continue
-    nodes.push(assemble(root, new Set([root.id])))
+    nodes.push(assemble(root))
   }
 
+  // Promote orphaned roots (parentId missing from pages) in globalSort order, preserving valid subtrees.
+  const orphanedRoots: PageSummary[] = []
+  for (const page of pages) {
+    if (!placed.has(page.id) && page.parentId !== null && !pageIds.has(page.parentId)) {
+      orphanedRoots.push(page)
+    }
+  }
+  orphanedRoots.sort((a, b) => comparePagesBySort(a, b, globalSort))
+  for (const orphan of orphanedRoots) {
+    if (!placed.has(orphan.id)) nodes.push(assemble(orphan))
+  }
+
+  // Promote any remaining disconnected cyclic nodes to root rows so no page ever vanishes.
   for (const page of pages) {
     if (!placed.has(page.id)) {
       placed.add(page.id)
@@ -202,13 +228,20 @@ export function dedupeAncestorIds(pages: readonly PageSummary[], ids: readonly s
 /** Depth-first page ids of an already-assembled forest. */
 export function flattenForest(nodes: readonly ForestNode[]): string[] {
   const ids: string[] = []
-  const walk = (list: readonly ForestNode[]): void => {
-    for (const node of list) {
-      ids.push(node.page.id)
-      walk(node.children)
+  const stack: ForestNode[] = []
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i]
+    if (node) stack.push(node)
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (!current) continue
+    ids.push(current.page.id)
+    for (let i = current.children.length - 1; i >= 0; i--) {
+      const child = current.children[i]
+      if (child) stack.push(child)
     }
   }
-  walk(nodes)
   return ids
 }
 
@@ -350,12 +383,14 @@ export interface TreeFilterState {
   readonly allowedSelectionIds: Set<string>
   readonly filterMatchDescendantMap: Map<string, number>
   readonly hasFilterMatches: boolean
+  readonly matchCount: number
 }
 
 /**
  * Computes allowed selection ids, collapsed-parent filter-match badge counts,
- * and match existence in a single O(N * depth) pass using an existing `pageById`
- * map (avoiding duplicate scans and map builds on every search keystroke).
+ * match count, and match existence in a single O(N * depth) pass using an
+ * existing `pageById` map (avoiding duplicate scans and map builds on every
+ * search keystroke).
  */
 export function computeTreeFilterState(
   pages: readonly PageSummary[],
@@ -367,18 +402,19 @@ export function computeTreeFilterState(
     return {
       allowedSelectionIds: new Set(pageById.keys()),
       filterMatchDescendantMap: new Map<string, number>(),
-      hasFilterMatches: true
+      hasFilterMatches: true,
+      matchCount: pages.length
     }
   }
   const q = trimmedFilter.toLowerCase()
   const hideMode = filterMode === 'hide'
   const allowedSelectionIds = hideMode ? new Set<string>() : new Set(pageById.keys())
   const filterMatchDescendantMap = new Map<string, number>()
-  let hasFilterMatches = false
+  let matchCount = 0
 
   for (const page of pages) {
     if (!(page.title || UI_TEXT.untitledPage).toLowerCase().includes(q)) continue
-    hasFilterMatches = true
+    matchCount++
     if (hideMode) allowedSelectionIds.add(page.id)
     let cursor = page.parentId ?? null
     const visited = new Set<string>([page.id])
@@ -390,7 +426,12 @@ export function computeTreeFilterState(
     }
   }
 
-  return { allowedSelectionIds, filterMatchDescendantMap, hasFilterMatches }
+  return {
+    allowedSelectionIds,
+    filterMatchDescendantMap,
+    hasFilterMatches: matchCount > 0,
+    matchCount
+  }
 }
 
 /**

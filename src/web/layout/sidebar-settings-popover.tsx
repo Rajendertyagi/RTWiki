@@ -14,7 +14,11 @@ import { IconDotsVertical, IconFocusCentered, IconFoldDown, IconFoldUp } from '@
 import { type JSX, useState } from 'react'
 import { UI_TEXT } from '../config/index.js'
 import { TREE_SORT_KEYS, TREE_SORT_LABELS } from '../features/sidebar/tree-model.js'
-import type { TreeDensity, TreeSort } from '../features/workspace/layout-preferences.js'
+import type {
+  TreeDensity,
+  TreeFilterMode,
+  TreeSort
+} from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
 
 const TREE_SORT_OPTIONS = TREE_SORT_KEYS.map((key) => ({
@@ -27,6 +31,11 @@ const TREE_DENSITY_OPTIONS = [
   { value: 'dense', label: UI_TEXT.treeDensityDense }
 ]
 
+const TREE_FILTER_MODE_OPTIONS = [
+  { value: 'hide', label: UI_TEXT.treeFilterModeHide },
+  { value: 'dim', label: UI_TEXT.treeFilterModeDim }
+]
+
 interface SidebarSettingsPopoverProps {
   hasPages: boolean
   selectedId: string | null
@@ -35,6 +44,7 @@ interface SidebarSettingsPopoverProps {
   showTreeGuides: boolean
   treeSort: TreeSort
   treeDensity: TreeDensity
+  treeFilterMode: TreeFilterMode
   onLocateActive: () => void
   onExpandAll: () => void
   onCollapseAll: () => void
@@ -43,6 +53,7 @@ interface SidebarSettingsPopoverProps {
   onShowTreeGuidesChange?: (next: boolean) => void
   onTreeSortChange?: (next: TreeSort) => void
   onTreeDensityChange?: (next: TreeDensity) => void
+  onTreeFilterModeChange?: (next: TreeFilterMode) => void
 }
 
 /**
@@ -50,7 +61,7 @@ interface SidebarSettingsPopoverProps {
  *
  * Groups: Actions (Locate active, Expand all, Collapse all),
  * Behavior (Follow active, Backlink counts, Tree guide lines),
- * View (Sort order, Row density).
+ * View (Sort order, Row density, Filter mode).
  */
 export function SidebarSettingsPopover({
   hasPages,
@@ -60,6 +71,7 @@ export function SidebarSettingsPopover({
   showTreeGuides,
   treeSort,
   treeDensity,
+  treeFilterMode,
   onLocateActive,
   onExpandAll,
   onCollapseAll,
@@ -67,7 +79,8 @@ export function SidebarSettingsPopover({
   onShowBacklinkCountsChange,
   onShowTreeGuidesChange,
   onTreeSortChange,
-  onTreeDensityChange
+  onTreeDensityChange,
+  onTreeFilterModeChange
 }: SidebarSettingsPopoverProps): JSX.Element {
   const [opened, setOpened] = useState(false)
 
@@ -154,7 +167,6 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeFollowActive}
               data-testid="tree-follow-active"
               checked={followActive}
-              aria-checked={followActive}
               onChange={(event) => onFollowActiveChange?.(event.currentTarget.checked)}
             />
             <Switch
@@ -162,7 +174,6 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeShowBacklinkCounts}
               data-testid="tree-backlink-counts-toggle"
               checked={showBacklinkCounts}
-              aria-checked={showBacklinkCounts}
               onChange={(event) => onShowBacklinkCountsChange?.(event.currentTarget.checked)}
             />
             <Switch
@@ -170,7 +181,6 @@ export function SidebarSettingsPopover({
               label={UI_TEXT.treeShowGuideLines}
               data-testid="tree-guides-toggle"
               checked={showTreeGuides}
-              aria-checked={showTreeGuides}
               onChange={(event) => onShowTreeGuidesChange?.(event.currentTarget.checked)}
             />
 
@@ -200,6 +210,7 @@ export function SidebarSettingsPopover({
             <SegmentedControl
               size="xs"
               fullWidth
+              aria-label={UI_TEXT.treeDensityLabel}
               data-testid="tree-density-control"
               value={treeDensity}
               onChange={(value) => {
@@ -208,6 +219,22 @@ export function SidebarSettingsPopover({
                 }
               }}
               data={TREE_DENSITY_OPTIONS}
+            />
+            <Text size="xs" fw={500}>
+              {UI_TEXT.treeFilterModeLabel}
+            </Text>
+            <SegmentedControl
+              size="xs"
+              fullWidth
+              aria-label={UI_TEXT.treeFilterModeLabel}
+              data-testid="tree-filter-mode-control"
+              value={treeFilterMode}
+              onChange={(value) => {
+                if (value === 'hide' || value === 'dim') {
+                  onTreeFilterModeChange?.(value)
+                }
+              }}
+              data={TREE_FILTER_MODE_OPTIONS}
             />
           </Stack>
         </Popover.Dropdown>

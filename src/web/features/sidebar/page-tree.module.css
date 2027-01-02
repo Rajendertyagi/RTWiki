@@ -311,6 +311,31 @@
   margin-right: var(--rtwiki-tree-menu-section-gap);
 }
 
+.moveTargetOption {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.moveTargetLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moveTargetPath {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moveTargetList {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
 /* Multi-selection action bar pinned to the bottom of .listSection. */
 .selectionBar {
   position: absolute;

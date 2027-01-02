@@ -1,9 +1,14 @@
 import type { BatchMovePageInput, PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
 import type { TreeDensity, TreeSort } from '../workspace/layout-preferences.js'
+import type { TreeFilterState } from './tree-model.js'
 
 export interface MoveTarget {
   id: string
   label: string
+  /** Concise ancestor path (e.g. "Parent / Subfolder") for disambiguation and search. */
+  path?: string
+  /** Pre-lowercased label + path for zero-allocation search filtering. */
+  searchText: string
 }
 
 export interface PageTreeControllerHooks {
@@ -68,6 +73,8 @@ export interface PageTreeProps {
   showBacklinkCounts?: boolean
   /** Vertical indent guide lines visibility (default on). */
   showTreeGuides?: boolean
+  /** Optional pre-computed filter state from Sidebar to avoid duplicate scans and effect syncs. */
+  filterState?: TreeFilterState
 }
 
 export type ContextMenuState =

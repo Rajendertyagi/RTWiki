@@ -29,6 +29,9 @@ export type TreeDensity = 'relaxed' | 'dense'
  */
 export type TreeSort = 'manual' | 'title-asc' | 'title-desc' | 'updated' | 'created'
 
+/** Tree filter display mode: hide non-matching branches or dim non-matches in place. */
+export type TreeFilterMode = 'hide' | 'dim'
+
 export interface LayoutPreferences {
   treeWidth: number
   rightSidebarWidth: number
@@ -49,6 +52,8 @@ export interface LayoutPreferences {
   treeSort: TreeSort
   /** Vertical indent guide lines on nested tree rows. Default on. */
   showTreeGuides: boolean
+  /** Sidebar tree filter display mode ('hide' or 'dim'). Default 'hide'. */
+  treeFilterMode: TreeFilterMode
 }
 
 export function defaultLayoutPreferences(): LayoutPreferences {
@@ -62,13 +67,15 @@ export function defaultLayoutPreferences(): LayoutPreferences {
     treeDensity: 'relaxed',
     showBacklinkCounts: false,
     treeSort: 'manual',
-    showTreeGuides: true
+    showTreeGuides: true,
+    treeFilterMode: 'hide'
   }
 }
 
 const ThemePresetSchema = z.enum(['catppuccin', 'nord', 'dark', 'light'])
 const TreeDensitySchema = z.enum(['relaxed', 'dense'])
 const TreeSortSchema = z.enum(['manual', 'title-asc', 'title-desc', 'updated', 'created'])
+const TreeFilterModeSchema = z.enum(['hide', 'dim'])
 
 const LayoutPreferencesSchema = z.object({
   treeWidth: z
@@ -94,7 +101,8 @@ const LayoutPreferencesSchema = z.object({
   treeDensity: TreeDensitySchema.catch('relaxed'),
   showBacklinkCounts: z.boolean().catch(false),
   treeSort: TreeSortSchema.catch('manual'),
-  showTreeGuides: z.boolean().catch(true)
+  showTreeGuides: z.boolean().catch(true),
+  treeFilterMode: TreeFilterModeSchema.catch('hide')
 })
 
 function readStorage(): string | null {

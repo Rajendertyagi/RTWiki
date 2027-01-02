@@ -10,8 +10,10 @@ import {
   comparePages,
   comparePagesBySort,
   computeAllowedSelectionIds,
+  computeTreeFilterState,
   dedupeAncestorIds,
   effectiveTreeSort,
+  flattenForest,
   flattenForestOrder,
   planBatchDropMoves,
   resolveIndentMove,
@@ -469,5 +471,55 @@ describe('tree-model: migrated HTML & page-type invariants', () => {
       expect(PAGE_TYPE_REGISTRY[type].iconKey).toBe(expected[type].iconKey)
       expect(PAGE_TYPE_REGISTRY[type].iconKey).not.toBe('document')
     }
+  })
+
+  it('preserves valid subtrees when promoting an orphaned root and handles deep chains iteratively', () => {
+    const forest = buildForest([
+      summary('grandchild', { parentId: 'child', position: 0 }),
+      summary('child', { parentId: 'orphan', position: 0 }),
+      summary('orphan', { parentId: 'missing-parent', position: 0 }),
+      summary('normal', { parentId: null, position: 0 })
+    ])
+    expect(forest.map((n) => n.page.id)).toEqual(['normal', 'orphan'])
+    const promoted = forest[1]
+    expect(promoted?.children.map((n) => n.page.id)).toEqual(['child'])
+    expect(promoted?.children[0]?.children.map((n) => n.page.id)).toEqual(['grandchild'])
+
+    // Multiple promoted orphaned roots respect the active globalSort order.
+    const sortedOrphans = buildForest(
+      [
+        summary('orphan-z', { title: 'Zebra', parentId: 'missing-a', position: 0 }),
+        summary('orphan-a', { title: 'Alpha', parentId: 'missing-b', position: 1 }),
+        summary('root-m', { title: 'Middle', parentId: null, position: 0 })
+      ],
+      { sort: 'title-asc' }
+    )
+    expect(sortedOrphans.map((n) => n.page.id)).toEqual(['root-m', 'orphan-a', 'orphan-z'])
+
+    // Deep linear chain (6,000 levels) builds and flattens iteratively without stack overflow.
+    const depth = 6000
+    const chain: PageSummary[] = []
+    for (let i = 0; i < depth; i++) {
+      chain.push(summary(`n-${i}`, { parentId: i === 0 ? null : `n-${i - 1}`, position: 0 }))
+    }
+    const deepForest = buildForest(chain)
+    expect(deepForest).toHaveLength(1)
+    const flat = flattenForest(deepForest)
+    expect(flat).toHaveLength(depth)
+    expect(flat[0]).toBe('n-0')
+    expect(flat[depth - 1]).toBe(`n-${depth - 1}`)
+  })
+
+  it('computeTreeFilterState reports live matchCount in both hide and dim modes', () => {
+    const pages = [
+      summary('p1', { title: 'Guide Overview', position: 0 }),
+      summary('p2', { title: 'API Guide', parentId: 'p1', position: 0 }),
+      summary('p3', { title: 'Changelog', position: 1 })
+    ]
+    const byId = new Map(pages.map((p) => [p.id, p]))
+    expect(computeTreeFilterState(pages, byId, '', 'hide').matchCount).toBe(3)
+    expect(computeTreeFilterState(pages, byId, 'guide', 'hide').matchCount).toBe(2)
+    expect(computeTreeFilterState(pages, byId, 'guide', 'dim').matchCount).toBe(2)
+    expect(computeTreeFilterState(pages, byId, 'missing', 'dim').matchCount).toBe(0)
   })
 })

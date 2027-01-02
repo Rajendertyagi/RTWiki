@@ -218,6 +218,8 @@ export function App(): JSX.Element {
     setLayoutPrefs(next)
     saveLayoutPreferences(next)
   }
+  const patchLayoutPrefs = (patch: Partial<LayoutPreferences>): void =>
+    persistLayoutPrefs({ ...prefsRef.current, ...patch })
 
   const handleToggleTree = (): void => {
     const next = !treeOpen
@@ -1210,21 +1212,17 @@ export function App(): JSX.Element {
             seedExpandedIds={seedExpandedIds}
             onExpandedChange={handleExpandedChange}
             followActive={layoutPrefs.followActiveTree}
-            onFollowActiveChange={(v) =>
-              persistLayoutPrefs({ ...prefsRef.current, followActiveTree: v })
-            }
+            onFollowActiveChange={(v) => patchLayoutPrefs({ followActiveTree: v })}
             treeSort={layoutPrefs.treeSort}
-            onTreeSortChange={(v) => persistLayoutPrefs({ ...prefsRef.current, treeSort: v })}
+            onTreeSortChange={(v) => patchLayoutPrefs({ treeSort: v })}
             treeDensity={layoutPrefs.treeDensity}
-            onTreeDensityChange={(v) => persistLayoutPrefs({ ...prefsRef.current, treeDensity: v })}
+            onTreeDensityChange={(v) => patchLayoutPrefs({ treeDensity: v })}
             showBacklinkCounts={layoutPrefs.showBacklinkCounts}
-            onShowBacklinkCountsChange={(v) =>
-              persistLayoutPrefs({ ...prefsRef.current, showBacklinkCounts: v })
-            }
+            onShowBacklinkCountsChange={(v) => patchLayoutPrefs({ showBacklinkCounts: v })}
             showTreeGuides={layoutPrefs.showTreeGuides}
-            onShowTreeGuidesChange={(v) =>
-              persistLayoutPrefs({ ...prefsRef.current, showTreeGuides: v })
-            }
+            onShowTreeGuidesChange={(v) => patchLayoutPrefs({ showTreeGuides: v })}
+            treeFilterMode={layoutPrefs.treeFilterMode}
+            onTreeFilterModeChange={(v) => patchLayoutPrefs({ treeFilterMode: v })}
             onImportFile={handleImportFile}
             onExportPage={handleExportPage}
             onQuickEdit={(id) => void openQuickEdit(id)}

@@ -506,11 +506,17 @@ export const UI_TEXT = {
   // (Q16); counts come from the page list's `backlinkCount` field.
   treeShowBacklinkCounts: 'Show reference counts',
   backlinkCountLabel: '{count} references',
+  treeFilterModeLabel: 'Filter mode',
+  treeFilterModeHide: 'Hide',
+  treeFilterModeDim: 'Dim',
+  moveToRootLabel: 'Root (top level)',
   // Internal tree clipboard (plan Phase 13): Cut marks rows dimmed and
   // Paste moves them through the existing move API. Never the OS
   // clipboard, so note titles never leave the app.
   cutAction: 'Cut',
   pasteAction: 'Paste',
+  cutClipboardCount: '{count} cut · Ctrl+V to paste',
+  cutClipboardCancel: 'Cancel',
   // Row hover quick-create `+` (plan Phase 11): `{title}` template replaced
   // at the call site with the parent page's title.
   createChildAction: 'Create child under {title}',

@@ -2035,6 +2035,236 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(onRefreshPages).toHaveBeenCalledTimes(1)
     expect(rowA.getAttribute('data-cut')).toBeNull()
   })
+
+  it('Sidebar UX pass #1: Move to shows Root (top level) only for nested pages and filters by ancestor path', async () => {
+    const pages = [
+      summary('alpha', { title: 'Alpha', position: 0 }),
+      summary('alpha-sub', { title: 'Subfolder', parentId: 'alpha', position: 0 }),
+      summary('alpha-notes', { title: 'Notes', parentId: 'alpha-sub', position: 0 }),
+      summary('beta', { title: 'Beta', position: 1 }),
+      summary('beta-notes', { title: 'Notes', parentId: 'beta', position: 0 })
+    ]
+    const onMoveTo = mock(async () => true)
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="alpha-notes"
+        onOpen={() => {}}
+        seedExpandedIds={new Set(['alpha', 'alpha-sub', 'beta'])}
+        hooks={makeHooks({ onMoveTo })}
+      />
+    )
+
+    // 1. Root page ("Beta") should NOT offer "Root (top level)".
+    const rowBeta = container.querySelector('[role="treeitem"][data-page-id="beta"]') as HTMLElement
+    act(() => {
+      rowBeta.dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })
+      )
+    })
+    const moveToTriggerRoot = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((el) => el.textContent?.includes('Move to'))
+    expect(moveToTriggerRoot).toBeDefined()
+    await act(async () => {
+      moveToTriggerRoot?.focus()
+      moveToTriggerRoot?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(document.body.querySelector('[data-testid="tree-move-to-root"]')).toBeNull()
+
+    // Verify duplicate "Notes" target displays its ancestor path and Menu.Search matches path text.
+    const menuItemsBeforeSearch = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].map((el) => el.textContent ?? '')
+    expect(menuItemsBeforeSearch.some((t) => t.includes('Alpha / Subfolder'))).toBe(true)
+
+    const searchInput = document.body.querySelector<HTMLInputElement>(
+      'input[placeholder*="Search"]'
+    )
+    expect(searchInput).not.toBeNull()
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set
+      setter?.call(searchInput, 'Alpha / Subfolder')
+      searchInput?.dispatchEvent(new window.Event('input', { bubbles: true }))
+      searchInput?.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+    const filteredTexts = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+      (el) => el.textContent ?? ''
+    )
+    expect(
+      filteredTexts.some((t) => t.includes('Notes (Rich Note)') && t.includes('Alpha / Subfolder'))
+    ).toBe(true)
+
+    // 2. Nested page ("alpha-notes") SHOULD show "Root (top level)" and dispatch onMoveTo(id, null).
+    const rowNested = container.querySelector(
+      '[role="treeitem"][data-page-id="alpha-notes"]'
+    ) as HTMLElement
+    act(() => {
+      rowNested.dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 25, clientY: 25 })
+      )
+    })
+    const moveToTriggerNested = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((el) => el.textContent?.includes('Move to'))
+    expect(moveToTriggerNested).toBeDefined()
+    await act(async () => {
+      moveToTriggerNested?.focus()
+      moveToTriggerNested?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const moveToRootItem = document.body.querySelector<HTMLElement>(
+      '[data-testid="tree-move-to-root"]'
+    )
+    expect(moveToRootItem).not.toBeNull()
+    expect(moveToRootItem?.textContent).toContain('Root (top level)')
+    // Current parent ("Subfolder") is excluded as a no-op move target, while valid destinations remain.
+    const nestedTargets = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(
+      (el) => el.textContent ?? ''
+    )
+    expect(nestedTargets.some((t) => t.startsWith('Subfolder ('))).toBe(false)
+    expect(nestedTargets.some((t) => t.startsWith('Beta ('))).toBe(true)
+    act(() => {
+      moveToRootItem?.click()
+    })
+    expect(onMoveTo).toHaveBeenCalledTimes(1)
+    expect(onMoveTo).toHaveBeenCalledWith('alpha-notes', null)
+  })
+
+  it('Sidebar UX pass #2: Cut-clipboard banner appears when selection is empty and Cancel clears cut state', () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('b', { title: 'Beta', position: 1 })
+    ]
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="a" onOpen={() => {}} hooks={makeHooks()} />
+    )
+    const rowA = container.querySelector('[role="treeitem"][data-page-id="a"]') as HTMLElement
+
+    // Cut active page while selected -> selection-bar wins over cut banner while selectedIds.size > 0.
+    act(() => {
+      ;(rowA.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+      rowA.focus()
+      rowA.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true })
+      )
+    })
+    expect(rowA.getAttribute('data-cut')).toBe('true')
+    expect(container.querySelector('[data-testid="selection-bar"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="cut-clipboard-bar"]')).toBeNull()
+
+    // Clear selection -> cut-clipboard-bar appears in the same slot.
+    act(() => {
+      ;(container.querySelector('[data-testid="selection-clear"]') as HTMLElement).click()
+    })
+    expect(container.querySelector('[data-testid="selection-bar"]')).toBeNull()
+    const cutBar = container.querySelector('[data-testid="cut-clipboard-bar"]') as HTMLElement
+    expect(cutBar).not.toBeNull()
+    expect(cutBar.textContent).toContain('1 cut · Ctrl+V to paste')
+
+    // Click Cancel -> clears clipboard, removes data-cut, hides banner.
+    act(() => {
+      ;(container.querySelector('[data-testid="cut-clipboard-cancel"]') as HTMLElement).click()
+    })
+    expect(container.querySelector('[data-testid="cut-clipboard-bar"]')).toBeNull()
+    expect(rowA.getAttribute('data-cut')).toBeNull()
+  })
+
+  it('Sidebar UX pass #3: treeFilterMode persists/resets via layout-preferences and Sidebar wires Dim mode + live matchCount', async () => {
+    const {
+      LAYOUT_PREFS_KEY,
+      defaultLayoutPreferences,
+      loadLayoutPreferences,
+      resetLayoutPreferences,
+      saveLayoutPreferences
+    } = await import('../src/web/features/workspace/layout-preferences.js')
+    const { Sidebar } = await import('../src/web/layout/sidebar.js')
+
+    // 1. Persistence + Zod .catch('hide') + reset.
+    const store = new Map<string, string>()
+    const origDesc = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        }
+      }
+    })
+    try {
+      expect(defaultLayoutPreferences().treeFilterMode).toBe('hide')
+      expect(loadLayoutPreferences().treeFilterMode).toBe('hide')
+
+      saveLayoutPreferences({ ...loadLayoutPreferences(), treeFilterMode: 'dim' })
+      expect(loadLayoutPreferences().treeFilterMode).toBe('dim')
+
+      store.set(LAYOUT_PREFS_KEY, JSON.stringify({ treeFilterMode: 'invalid-mode' }))
+      expect(loadLayoutPreferences().treeFilterMode).toBe('hide')
+
+      saveLayoutPreferences({ ...loadLayoutPreferences(), treeFilterMode: 'dim' })
+      resetLayoutPreferences()
+      expect(loadLayoutPreferences().treeFilterMode).toBe('hide')
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(window, 'localStorage', origDesc)
+      }
+    }
+
+    // 2. Sidebar wires Dim mode to PageTree and displays live matchCount in SearchInput.
+    const pages = [
+      summary('g1', { title: 'Guide One', position: 0 }),
+      summary('g2', { title: 'Guide Two', position: 1 }),
+      summary('other', { title: 'Changelog', position: 2 })
+    ]
+    const onTreeFilterModeChange = mock(() => {})
+    const container = mountTree(
+      <Sidebar
+        pages={pages}
+        loading={false}
+        error={null}
+        filter="Guide"
+        onFilterChange={() => {}}
+        selectedId="g1"
+        onSelect={() => {}}
+        onRename={async () => true}
+        onDuplicate={() => {}}
+        onDelete={() => {}}
+        onCreateChild={() => {}}
+        onMoveTo={async () => true}
+        onMoveRelative={async () => true}
+        onDropMove={async () => true}
+        onImportFile={async () => true}
+        onExportPage={() => {}}
+        treeFilterMode="dim"
+        onTreeFilterModeChange={onTreeFilterModeChange}
+      />
+    )
+
+    // Live match count badge next to clear button shows 2 matches with accessible label.
+    const badge = container.querySelector('[data-testid="search-match-count"]')
+    expect(badge?.textContent).toBe('2')
+    expect(badge?.getAttribute('aria-label')).toBe('2 matches')
+    expect(badge?.getAttribute('aria-atomic')).toBe('true')
+
+    // In dim mode, non-matching row remains rendered and marked data-dimmed="true".
+    const otherRow = container.querySelector('[role="treeitem"][data-page-id="other"]')
+    expect(otherRow).not.toBeNull()
+    expect(otherRow?.getAttribute('data-dimmed')).toBe('true')
+  })
 })
 
 function PrefetchHookProbe({

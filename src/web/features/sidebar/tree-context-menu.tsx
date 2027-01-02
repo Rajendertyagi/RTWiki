@@ -20,15 +20,17 @@ import {
   IconFoldDown,
   IconFolder,
   IconFoldUp,
+  IconHome,
   IconMarkdown,
   IconPencil,
   IconPlayerPlay,
+  IconPuzzle,
   IconScissors,
   IconTemplate,
   IconTrash
 } from '@tabler/icons-react'
 import type { CSSProperties } from 'react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { UI_TEXT } from '../../config/index.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
 import type { TreeSort } from '../workspace/layout-preferences.js'
@@ -41,15 +43,7 @@ export type TreeContextMenuState =
   | {
       kind: 'page'
       pageId: string
-      /**
-       * Ids the menu targets, snapshotted when it opened (the whole
-       * multi-selection when the right-clicked row is selected, else just
-       * that row). Above one id the single-page-only items (Rename,
-       * Duplicate, Move to…, Move up/down, Template/Snippet, Export) are
-       * disabled and Delete carries a counted label, because those actions
-       * would otherwise silently act on the one right-clicked row while
-       * Cut/Delete act on the whole selection.
-       */
+      /** Snapshotted target ids when opened (multi-selection if right-clicked row is selected). */
       pageIds?: string[]
       x: number
       y: number
@@ -69,6 +63,8 @@ interface TreeContextMenuProps {
   positionalMovesDisabled?: boolean
   /** True when the internal cut clipboard is empty; disables Paste. */
   pasteDisabled?: boolean
+  /** True when the target page is nested and can be moved to root (top level). */
+  canMoveToRoot?: boolean
   moveTargets: MoveTarget[]
   onAction: (action: string) => void
   onDismiss: () => void
@@ -155,6 +151,7 @@ export function TreeContextMenu({
   branchSort,
   positionalMovesDisabled = false,
   pasteDisabled = false,
+  canMoveToRoot = false,
   moveTargets,
   onAction,
   onDismiss,
@@ -163,13 +160,6 @@ export function TreeContextMenu({
 }: TreeContextMenuProps): JSX.Element | null {
   const [query, setQuery] = useState('')
   const [sortSubOpen, setSortSubOpen] = useState(false)
-
-  // Reset transient submenu/search state whenever the menu identity changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: stable setters
-  useEffect(() => {
-    setQuery('')
-    setSortSubOpen(false)
-  }, [menu, setQuery, setSortSubOpen])
 
   if (menu === null) return null
 
@@ -182,10 +172,13 @@ export function TreeContextMenu({
   }
 
   const trimmed = query.trim().toLowerCase()
+  const showMoveToRoot =
+    canMoveToRoot &&
+    (trimmed.length === 0 || UI_TEXT.moveToRootLabel.toLowerCase().includes(trimmed))
   const filteredTargets =
     trimmed.length === 0
       ? moveTargets
-      : moveTargets.filter((target) => target.label.toLowerCase().includes(trimmed))
+      : moveTargets.filter((target) => target.searchText.includes(trimmed))
   const visibleTargets = filteredTargets.slice(0, 50)
 
   const renderTypeItems = (items: ReadonlyArray<TypeItem>): JSX.Element => (
@@ -227,21 +220,11 @@ export function TreeContextMenu({
 
   const isRoot = menu.kind === 'root'
   const pageId = menu.kind === 'page' ? menu.pageId : null
-  // Multi-selection snapshot (see TreeContextMenuState.pageIds): single-page
-  // items disable and Delete counts, so the menu never promises one page
-  // while acting on another set.
   const multiPageCount = menu.kind === 'page' ? (menu.pageIds?.length ?? 1) : 1
   const isMultiSelection = multiPageCount > 1
   const singlePageOnlyDisabled = isRoot || isMultiSelection
 
-  // The root of the tree is not a page, so the page-only actions (open,
-  // rename, duplicate, delete, move, export) have no target and are shown
-  // disabled. The creation submenus and Import stay live: their actions route
-  // through onCreateRoot, so "Insert child note" / "Insert note after" create
-  // top-level pages and Import opens the Markdown picker — identical to a node.
-  // Paste is the exception among the clipboard actions: root paste is
-  // implemented (it moves the cut pages to the root), so it stays live
-  // whenever the clipboard is armed; Cut remains page-only.
+  // Root menu disables page-only actions while keeping create, import, and root paste live.
   const renderPageItems = (): JSX.Element => (
     <>
       <Menu.Item
@@ -253,8 +236,6 @@ export function TreeContextMenu({
       </Menu.Item>
       <Menu.Item
         leftSection={<IconPencil size={16} />}
-        // The shortcut rides in the native title, not a Kbd: a two-line Kbd
-        // wrapped both it and the label in the shared 220px menu.
         title={`${mod}+Right click`}
         disabled={isRoot}
         onClick={() => onAction('quickEdit')}
@@ -295,12 +276,7 @@ export function TreeContextMenu({
       >
         {UI_TEXT.duplicateAction}
       </Menu.Item>
-      {/* Internal cut/paste (plan Phase 13): mirrors Ctrl+X / Ctrl+V.
-          Cut targets the same id set as Delete (the whole selection
-          when the menu opened on a selected row); Paste moves the
-          clipboard into this page. Mantine's Menu.Item hardcodes
-          role="menuitem", so no aria-checked is used anywhere in this
-          menu — check state is shown by the check icon alone. */}
+      {/* Internal cut/paste: mirrors Ctrl+X / Ctrl+V; check state uses check icon alone. */}
       <Menu.Item
         leftSection={<IconScissors size={16} />}
         rightSection={<Kbd>{`${mod}+X`}</Kbd>}
@@ -335,9 +311,6 @@ export function TreeContextMenu({
       >
         {UI_TEXT.treeCollapseSubtree}
       </Menu.Item>
-      {/* Per-branch display sort (plan Phase 12, Q14 session-only): sets an
-          override for this page's children; the check mark shows the
-          effective sort (override ?? global). */}
       <Menu.Sub
         opened={sortSubOpen}
         onChange={setSortSubOpen}
@@ -352,12 +325,8 @@ export function TreeContextMenu({
             leftSection={<IconArrowsSort size={16} />}
             disabled={isRoot}
             data-testid="tree-sort-children"
-            onMouseEnter={() => {
-              if (!isRoot) setSortSubOpen(true)
-            }}
-            onClick={() => {
-              if (!isRoot) setSortSubOpen((prev) => !prev)
-            }}
+            onMouseEnter={() => !isRoot && setSortSubOpen(true)}
+            onClick={() => !isRoot && setSortSubOpen((prev) => !prev)}
           >
             {UI_TEXT.treeSortChildrenBy}
           </Menu.Sub.Item>
@@ -386,7 +355,7 @@ export function TreeContextMenu({
         {UI_TEXT.markAsTemplate}
       </Menu.Item>
       <Menu.Item
-        leftSection={<IconScissors size={16} />}
+        leftSection={<IconPuzzle size={16} />}
         rightSection={isSnippet ? <IconCheck size={16} /> : undefined}
         disabled={singlePageOnlyDisabled}
         data-testid="tree-mark-snippet"
@@ -426,33 +395,56 @@ export function TreeContextMenu({
         openDelay={0}
         closeDelay={150}
         position="right-start"
+        width={260}
         transitionProps={{ duration: 0 }}
         safeAreaPolygon
+        onClose={() => setQuery('')}
       >
         <Menu.Sub.Target>
           <Menu.Sub.Item leftSection={<IconFolder size={16} />} disabled={singlePageOnlyDisabled}>
             {UI_TEXT.moveToPickerLabel}
           </Menu.Sub.Item>
         </Menu.Sub.Target>
-        <Menu.Sub.Dropdown>
+        <Menu.Sub.Dropdown maw={300}>
           <Menu.Search
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder={UI_TEXT.searchPlaceholder}
           />
-          {visibleTargets.length === 0 ? (
-            <Menu.Item disabled>{UI_TEXT.noResults}</Menu.Item>
-          ) : (
-            visibleTargets.map((target) => (
-              <Menu.Item
-                key={target.id}
-                disabled={singlePageOnlyDisabled}
-                onClick={() => onAction(`moveTo:${target.id}`)}
-              >
-                {target.label}
-              </Menu.Item>
-            ))
-          )}
+          <div className={classes.moveTargetList}>
+            {showMoveToRoot ? (
+              <>
+                <Menu.Item
+                  key="__root__"
+                  leftSection={<IconHome size={14} />}
+                  disabled={singlePageOnlyDisabled}
+                  data-testid="tree-move-to-root"
+                  onClick={() => onAction('moveToRoot')}
+                >
+                  {UI_TEXT.moveToRootLabel}
+                </Menu.Item>
+                {visibleTargets.length > 0 ? <Menu.Divider /> : null}
+              </>
+            ) : null}
+            {!showMoveToRoot && visibleTargets.length === 0 ? (
+              <Menu.Item disabled>{UI_TEXT.noResults}</Menu.Item>
+            ) : (
+              visibleTargets.map((target) => (
+                <Menu.Item
+                  key={target.id}
+                  disabled={singlePageOnlyDisabled}
+                  onClick={() => onAction(`moveTo:${target.id}`)}
+                >
+                  <span className={classes.moveTargetOption}>
+                    <span className={classes.moveTargetLabel}>{target.label}</span>
+                    {target.path ? (
+                      <span className={classes.moveTargetPath}>{target.path}</span>
+                    ) : null}
+                  </span>
+                </Menu.Item>
+              ))
+            )}
+          </div>
         </Menu.Sub.Dropdown>
       </Menu.Sub>
       <Menu.Sub openDelay={0} closeDelay={150} transitionProps={{ duration: 0 }} safeAreaPolygon>

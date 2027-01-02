@@ -1,9 +1,10 @@
-import type { PageSummary, PageType } from '@rtwiki/shared/contracts/pages'
+import type { PageType } from '@rtwiki/shared/contracts/pages'
 import { type RefObject, useEffect, useMemo, useRef } from 'react'
 import type { NodeApi, TreeApi } from 'react-arborist'
 import { pageTypeLabel } from '../../components/page-type-badge.js'
 import { UI_TEXT } from '../../config/index.js'
 import { PAGE_TYPE_REGISTRY } from '../pages/page-type-registry.js'
+import type { MoveTarget } from './page-tree-types.js'
 import type { ForestNode } from './tree-model.js'
 
 /** Collects all parent node ids (nodes with at least one child) in a subtree. */
@@ -37,14 +38,35 @@ export function typeFromAction(action: string): PageType | null {
   return null
 }
 
-/** Builds flat move-target options for the Move To context submenu. */
-export function buildMoveTargets(pages: PageSummary[]): Array<{ id: string; label: string }> {
-  return [...pages]
-    .sort((a, b) => a.position - b.position)
-    .map((page) => ({
-      id: page.id,
-      label: `${page.title || UI_TEXT.untitledPage} (${pageTypeLabel(page.pageType)})`
-    }))
+/** Builds depth-first move-target options from an already-memoized forest with ancestor paths. */
+export function buildMoveTargets(forest: readonly ForestNode[]): MoveTarget[] {
+  const targets: MoveTarget[] = []
+  const stack: Array<{ node: ForestNode; ancestors: readonly string[] }> = []
+  for (let i = forest.length - 1; i >= 0; i--) {
+    const root = forest[i]
+    if (root) stack.push({ node: root, ancestors: [] })
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (!current) continue
+    const title = current.node.page.title || UI_TEXT.untitledPage
+    const label = `${title} (${pageTypeLabel(current.node.page.pageType)})`
+    const path = current.ancestors.length > 0 ? current.ancestors.join(' / ') : undefined
+    targets.push({
+      id: current.node.page.id,
+      label,
+      ...(path !== undefined ? { path } : {}),
+      searchText: (path !== undefined ? `${label} ${path}` : label).toLowerCase()
+    })
+    if (current.node.children.length > 0) {
+      const nextAncestors = [...current.ancestors, title]
+      for (let i = current.node.children.length - 1; i >= 0; i--) {
+        const child = current.node.children[i]
+        if (child) stack.push({ node: child, ancestors: nextAncestors })
+      }
+    }
+  }
+  return targets
 }
 
 /** Restores DOM focus after Arborist's `submit()`/`reset()` teardown, cleaning up on unmount. */

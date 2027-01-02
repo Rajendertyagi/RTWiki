@@ -21,7 +21,12 @@ import {
   TreeContextMenu,
   type TreeContextMenuState
 } from '../features/sidebar/tree-context-menu.js'
-import type { TreeDensity, TreeSort } from '../features/workspace/layout-preferences.js'
+import { computeTreeFilterState } from '../features/sidebar/tree-model.js'
+import type {
+  TreeDensity,
+  TreeFilterMode,
+  TreeSort
+} from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
 import { SidebarSettingsPopover } from './sidebar-settings-popover.js'
 
@@ -71,6 +76,8 @@ interface SidebarProps {
   onShowBacklinkCountsChange?: (next: boolean) => void
   showTreeGuides?: boolean
   onShowTreeGuidesChange?: (next: boolean) => void
+  treeFilterMode?: TreeFilterMode
+  onTreeFilterModeChange?: (next: TreeFilterMode) => void
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -113,13 +120,26 @@ export const Sidebar = memo(function Sidebar({
   showBacklinkCounts,
   onShowBacklinkCountsChange,
   showTreeGuides,
-  onShowTreeGuidesChange
+  onShowTreeGuidesChange,
+  treeFilterMode,
+  onTreeFilterModeChange
 }: SidebarProps): JSX.Element {
   const [importError, setImportError] = useState<string | null>(null)
   const [emptyContextMenu, setEmptyContextMenu] = useState<TreeContextMenuState | null>(null)
   const treeRef = useRef<PageTreeImperative | null>(null)
   const follow = followActive ?? true
   const guides = showTreeGuides ?? true
+  const filterMode = treeFilterMode ?? 'hide'
+  const pageById = useMemo(() => {
+    const map = new Map<string, PageSummary>()
+    for (const page of pages) map.set(page.id, page)
+    return map
+  }, [pages])
+  const trimmedFilter = filter.trim()
+  const filterState = useMemo(
+    () => computeTreeFilterState(pages, pageById, trimmedFilter, filterMode),
+    [pages, pageById, trimmedFilter, filterMode]
+  )
 
   // Mantine owns the hidden file input and its lifecycle in Sidebar (outside
   // any portalled Menu) so closing a menu cannot unmount the input before onChange.
@@ -209,7 +229,12 @@ export const Sidebar = memo(function Sidebar({
   return (
     <div className={classes.sidebarRoot} data-density={treeDensity ?? 'relaxed'}>
       <div className={classes.searchSection}>
-        <SearchInput ref={searchInputRef} value={filter} onChange={onFilterChange} />
+        <SearchInput
+          ref={searchInputRef}
+          value={filter}
+          onChange={onFilterChange}
+          matchCount={pages.length === 0 ? 0 : filterState.matchCount}
+        />
       </div>
 
       <div className={classes.listSection}>
@@ -298,6 +323,8 @@ export const Sidebar = memo(function Sidebar({
                   ref={treeRef}
                   pages={pages}
                   filter={filter}
+                  filterMode={filterMode}
+                  filterState={filterState}
                   followActive={followActive}
                   treeSort={treeSort}
                   treeDensity={treeDensity}
@@ -322,6 +349,7 @@ export const Sidebar = memo(function Sidebar({
               showTreeGuides={guides}
               treeSort={treeSort ?? 'manual'}
               treeDensity={treeDensity ?? 'relaxed'}
+              treeFilterMode={filterMode}
               onLocateActive={() => {
                 if (selectedId !== null) treeRef.current?.locatePage(selectedId)
               }}
@@ -332,6 +360,7 @@ export const Sidebar = memo(function Sidebar({
               onShowTreeGuidesChange={onShowTreeGuidesChange}
               onTreeSortChange={onTreeSortChange}
               onTreeDensityChange={onTreeDensityChange}
+              onTreeFilterModeChange={onTreeFilterModeChange}
             />
 
             {loading ? (
