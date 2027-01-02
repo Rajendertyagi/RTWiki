@@ -1490,6 +1490,121 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(parentRow.getAttribute('aria-expanded')).toBe('true')
     expect(expandedHistory.some((ids) => ids.includes('p'))).toBe(true)
   })
+
+  it('WP-3A hardening: multi-page cut/paste refuses when onDropMoves is omitted, sends zero requests, and keeps cut state', async () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('b', { title: 'Beta', position: 1 }),
+      summary('dest', { title: 'Destination', position: 2 })
+    ]
+    const onDropMove = mock(async () => true)
+    const onRefreshPages = mock(() => {})
+    const { onDropMoves: _omitted, ...hooksWithoutBatch } = makeHooks({
+      onDropMove,
+      onRefreshPages
+    })
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="dest" onOpen={() => {}} hooks={hooksWithoutBatch} />
+    )
+
+    const rowA = container.querySelector('[role="treeitem"][data-page-id="a"]') as HTMLElement
+    const rowB = container.querySelector('[role="treeitem"][data-page-id="b"]') as HTMLElement
+    const rowDest = container.querySelector('[role="treeitem"][data-page-id="dest"]') as HTMLElement
+    const rowAInner = rowA.firstElementChild as HTMLElement
+    const rowBInner = rowB.firstElementChild as HTMLElement
+    const rowDestInner = rowDest.firstElementChild as HTMLElement
+
+    // Ctrl+click both A and B to form a 2-page selection.
+    act(() => {
+      rowAInner.dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    act(() => {
+      rowBInner.dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    expect(rowA.getAttribute('aria-selected')).toBe('true')
+    expect(rowB.getAttribute('aria-selected')).toBe('true')
+
+    // Cut both pages with Ctrl+X.
+    act(() => {
+      rowB.focus()
+      rowB.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'x',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    })
+    expect(rowA.getAttribute('data-cut')).toBe('true')
+    expect(rowB.getAttribute('data-cut')).toBe('true')
+
+    // Focus dest and attempt multi-page paste with Ctrl+V: must refuse with zero moves and keep cut state.
+    act(() => {
+      rowDestInner.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => {
+      rowDest.focus()
+      rowDest.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'v',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+      await Promise.resolve()
+    })
+
+    expect(onDropMove).toHaveBeenCalledTimes(0)
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+    expect(rowA.getAttribute('data-cut')).toBe('true')
+    expect(rowB.getAttribute('data-cut')).toBe('true')
+    expect(
+      [...container.querySelectorAll('[role="treeitem"]')].map((el) =>
+        el.getAttribute('data-page-id')
+      )
+    ).toEqual(['a', 'b', 'dest'])
+
+    // Single-page cut/paste without onDropMoves still uses onDropMove and clears cut state.
+    act(() => {
+      rowAInner.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    act(() => {
+      rowA.focus()
+      rowA.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'x',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    })
+    expect(rowA.getAttribute('data-cut')).toBe('true')
+    expect(rowB.getAttribute('data-cut')).toBeNull()
+
+    act(() => {
+      rowDestInner.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => {
+      rowDest.focus()
+      rowDest.dispatchEvent(
+        new window.KeyboardEvent('keydown', {
+          key: 'v',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+      await Promise.resolve()
+    })
+
+    expect(onDropMove).toHaveBeenCalledTimes(1)
+    expect(onDropMove).toHaveBeenCalledWith('a', 'dest', Number.MAX_SAFE_INTEGER)
+    expect(onRefreshPages).toHaveBeenCalledTimes(1)
+    expect(rowA.getAttribute('data-cut')).toBeNull()
+  })
 })
 
 function PrefetchHookProbe({

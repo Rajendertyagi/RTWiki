@@ -638,14 +638,15 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const ordered = flattenForestOrder(currentPages).filter((id) => deduped.has(id))
       if (ordered.length === 0) return
       if (destinationId !== null && ordered.some((id) => checker(id, destinationId))) return
-      if (destinationId !== null) expandPage(destinationId)
-
-      let ok: boolean
       const onlyId = ordered.length === 1 ? ordered[0] : undefined
+      let ok: boolean
       if (onlyId !== undefined) {
+        if (destinationId !== null) expandPage(destinationId)
         ok = await hooks.onDropMove(onlyId, destinationId, Number.MAX_SAFE_INTEGER)
         hooks.onRefreshPages?.()
-      } else if (hooks.onDropMoves) {
+      } else {
+        if (!hooks.onDropMoves) return
+        if (destinationId !== null) expandPage(destinationId)
         ok = await hooks.onDropMoves(
           ordered.map((id) => ({
             id,
@@ -653,13 +654,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
             newPosition: Number.MAX_SAFE_INTEGER
           }))
         )
-      } else {
-        ok = true
-        for (const id of ordered) {
-          ok = await hooks.onDropMove(id, destinationId, Number.MAX_SAFE_INTEGER)
-          if (!ok) break
-        }
-        hooks.onRefreshPages?.()
       }
       if (!ok) return
       setClipboard(null)
