@@ -824,4 +824,71 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     expect(batchMoveBodies[1]?.moves.map((move) => move.id)).toEqual([a.id, b.id])
     expect(batchMoveBodies[1]?.moves.every((move) => move.newParentId === dest.id)).toBe(true)
   })
+
+  test('mixed-validity multi-page paste refuses the whole batch and keeps the cut armed', async ({
+    page,
+    request
+  }) => {
+    const prefix = uniqueTitle('CP18')
+    const ancestor = await seedPage(request, `${prefix}-Ancestor`)
+    const child = await seedPage(request, `${prefix}-Child`, ancestor.id)
+    const validSibling = await seedPage(request, `${prefix}-ValidSibling`)
+    const validDest = await seedPage(request, `${prefix}-ValidDest`)
+
+    await openTree(page)
+    await expandRow(page, ancestor.id)
+
+    await clickRow(page, ancestor.id, ['Control'])
+    await clickRow(page, validSibling.id, ['Control'])
+    await focusTree(page)
+    await page.keyboard.press('Control+x')
+    await expect(rowById(page, ancestor.id)).toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, validSibling.id)).toHaveAttribute('data-cut', 'true')
+
+    let moveRequests = 0
+    await page.route('**/api/pages/batch-move', async (route) => {
+      if (route.request().method() === 'POST') moveRequests += 1
+      await route.continue()
+    })
+    await page.route('**/api/pages/*/move', async (route) => {
+      if (route.request().method() === 'POST') moveRequests += 1
+      await route.continue()
+    })
+
+    // Pasting [ancestor, validSibling] into ancestor's own child must refuse
+    // the entire batch: neither page moves, no move API is called, and the
+    // clipboard stays armed.
+    await clickRow(page, child.id)
+    await expectTabSelected(page, `${prefix}-Child`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+    await page.waitForTimeout(500)
+
+    expect(moveRequests).toBe(0)
+    expect((await getPage(request, ancestor.id)).parentId).toBeNull()
+    expect((await getPage(request, validSibling.id)).parentId).toBeNull()
+    await expect(rowById(page, ancestor.id)).toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, validSibling.id)).toHaveAttribute('data-cut', 'true')
+
+    // Because the clipboard stayed armed, pasting into a valid destination
+    // moves both pages atomically and clears the cut state.
+    await clickRow(page, validDest.id)
+    await expectTabSelected(page, `${prefix}-ValidDest`)
+    await focusTree(page)
+    await page.keyboard.press('Control+v')
+
+    await expectParent(request, ancestor.id, validDest.id)
+    await expectParent(request, validSibling.id, validDest.id)
+    await expectSiblingOrder(
+      request,
+      validDest.id,
+      [ancestor.id, validSibling.id],
+      [ancestor.id, validSibling.id]
+    )
+    expect(moveRequests).toBe(1)
+    await waitForRow(page, ancestor.id)
+    await waitForRow(page, validSibling.id)
+    await expect(rowById(page, ancestor.id)).not.toHaveAttribute('data-cut', 'true')
+    await expect(rowById(page, validSibling.id)).not.toHaveAttribute('data-cut', 'true')
+  })
 })

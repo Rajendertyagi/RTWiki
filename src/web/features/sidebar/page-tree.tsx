@@ -636,19 +636,18 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
       const existing = clip.ids.filter((id) => currentPages.some((p) => p.id === id))
       const deduped = new Set(dedupeAncestorIds(currentPages, existing))
       const ordered = flattenForestOrder(currentPages).filter((id) => deduped.has(id))
-      const valid =
-        destinationId === null ? ordered : ordered.filter((id) => !checker(id, destinationId))
-      if (valid.length === 0) return
+      if (ordered.length === 0) return
+      if (destinationId !== null && ordered.some((id) => checker(id, destinationId))) return
       if (destinationId !== null) expandPage(destinationId)
 
       let ok: boolean
-      const onlyId = valid.length === 1 ? valid[0] : undefined
+      const onlyId = ordered.length === 1 ? ordered[0] : undefined
       if (onlyId !== undefined) {
         ok = await hooks.onDropMove(onlyId, destinationId, Number.MAX_SAFE_INTEGER)
         hooks.onRefreshPages?.()
       } else if (hooks.onDropMoves) {
         ok = await hooks.onDropMoves(
-          valid.map((id) => ({
+          ordered.map((id) => ({
             id,
             newParentId: destinationId,
             newPosition: Number.MAX_SAFE_INTEGER
@@ -656,7 +655,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         )
       } else {
         ok = true
-        for (const id of valid) {
+        for (const id of ordered) {
           ok = await hooks.onDropMove(id, destinationId, Number.MAX_SAFE_INTEGER)
           if (!ok) break
         }

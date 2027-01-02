@@ -15,7 +15,8 @@ async function openNewest(page: Page, title: string): Promise<void> {
   const tree = page.locator('[data-testid="page-tree"]')
   await expect(tree).toBeVisible({ timeout: 20_000 })
   await tree.evaluate((el) => {
-    el.scrollTop = el.scrollHeight
+    const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+    scroller.scrollTop = scroller.scrollHeight
   })
   await page.waitForTimeout(400)
   const row = page.locator('[role="treeitem"]').filter({ hasText: title }).first()
@@ -180,7 +181,7 @@ test.describe('Dashboard chrome', () => {
         expect(put.status(), `${scheme} PUT appearance`).toBe(200)
         await page.setViewportSize({ width: 1280, height: 800 })
         await page.goto('/')
-        await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
+        await expect(page.getByTestId('calendar-toggle')).toBeVisible({ timeout: 20_000 })
         await expect
           .poll(
             () =>

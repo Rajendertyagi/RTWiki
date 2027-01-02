@@ -228,6 +228,7 @@ test.describe('Tree display density', () => {
 
     await setTreeDensity(page, 'Dense')
     await expectRowHeights(page, 26)
+    await waitForRow(page, parent.id)
 
     // Everything survives: the branch stays expanded, the selection and
     // the active page are untouched.
@@ -240,6 +241,7 @@ test.describe('Tree display density', () => {
 
     await setTreeDensity(page, 'Relaxed')
     await expectRowHeights(page, 32)
+    await waitForRow(page, parent.id)
     await expect(rowById(page, parent.id)).toHaveAttribute('aria-expanded', 'true')
     await expect(page.getByTestId('selection-count')).toHaveText('2 selected')
     await expect(rowById(page, a.id)).toHaveAttribute('data-active', 'true')

@@ -85,6 +85,9 @@
   font-size: var(--rtwiki-tree-title-size);
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--rtwiki-motion-tree-hover) ease-out,
+    color var(--rtwiki-motion-tree-hover) ease-out;
 }
 
 /* Matches the 18px expander spacer in page-tree.module.css so the Home icon

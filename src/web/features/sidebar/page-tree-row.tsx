@@ -376,13 +376,23 @@ export function TreeNode({ node, dragHandle }: NodeRendererProps<ForestNode>): J
       )}
 
       {page.isTemplate ? (
-        <span className={classes.flagBadge} title={UI_TEXT.markAsTemplate} aria-hidden="true">
+        <span
+          className={classes.flagBadge}
+          data-testid="tree-template-badge"
+          title={UI_TEXT.markAsTemplate}
+          aria-hidden="true"
+        >
           <IconTemplate size={13} stroke={1.75} />
         </span>
       ) : null}
 
       {page.isSnippet ? (
-        <span className={classes.flagBadge} title={UI_TEXT.markAsSnippet} aria-hidden="true">
+        <span
+          className={classes.flagBadge}
+          data-testid="tree-snippet-badge"
+          title={UI_TEXT.markAsSnippet}
+          aria-hidden="true"
+        >
           <IconScissors size={13} stroke={1.75} />
         </span>
       ) : null}

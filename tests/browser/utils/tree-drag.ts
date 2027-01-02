@@ -16,6 +16,25 @@ export async function pointerDragRow(
 ): Promise<void> {
   await target.scrollIntoViewIfNeeded()
   await source.scrollIntoViewIfNeeded()
+  // Wait for react-window's isScrolling debounce (which sets pointer-events: none
+  // on ListInnerElement after a programmatic scroll) so mouse.down() hits the
+  // row's dragHandle rather than Arborist's background DropContainer.
+  await source.evaluate(
+    (el) =>
+      new Promise<void>((resolve) => {
+        const deadline = performance.now() + 1000
+        const check = (): void => {
+          if (getComputedStyle(el).pointerEvents !== 'none' || performance.now() >= deadline) {
+            resolve()
+            return
+          }
+          requestAnimationFrame(check)
+        }
+        // Wait two frames so any async scroll event from scrollIntoViewIfNeeded
+        // has already triggered react-window's isScrolling state before we poll.
+        requestAnimationFrame(() => requestAnimationFrame(check))
+      })
+  )
   const srcBox = await source.boundingBox()
   if (!srcBox) throw new Error('source row is not visible')
   const initialDstBox = await target.boundingBox()

@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, type Page, test } from '@playwright/test'
+import { waitForRow } from './utils/row-visibility.js'
 
 /**
  * Quick Edit: the full page workspace in a popup, Trilium-style.
@@ -41,6 +42,14 @@ function treeRow(page: Page, id: string) {
   return page.locator(`[role="treeitem"][data-page-id="${id}"]`)
 }
 
+async function rightClickTreeRow(
+  page: Page,
+  id: string,
+  modifiers?: Array<'Control' | 'Meta' | 'Shift' | 'Alt'>
+): Promise<void> {
+  await waitForRow(page, id)
+  await treeRow(page, id).click({ button: 'right', ...(modifiers ? { modifiers } : {}) })
+}
 /**
  * The visible popup. `data-testid` sits on Mantine's hidden Modal-root wrapper,
  * so scoping by the dialog role is what addresses the rendered content; the
@@ -68,7 +77,7 @@ test.describe('Quick Edit popup', () => {
     const urlBefore = page.url()
     const statusBefore = await page.getByTestId('workspace-status-bar').textContent()
 
-    await treeRow(page, targetId).click({ button: 'right' })
+    await rightClickTreeRow(page, targetId)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -102,9 +111,10 @@ test.describe('Quick Edit popup', () => {
     const targetTitle = uniqueTitle('CtrlRight')
     const targetId = await seedPage(request, targetTitle, 'rich')
     await page.goto('/')
+    await waitForRow(page, targetId)
     await expect(treeRow(page, targetId)).toBeVisible({ timeout: 20_000 })
 
-    await treeRow(page, targetId).click({ button: 'right', modifiers: ['Control'] })
+    await rightClickTreeRow(page, targetId, ['Control'])
 
     await expect(quickEditDialog(page)).toBeVisible()
     await expect(page.getByTestId('tree-context-menu')).toHaveCount(0)
@@ -114,9 +124,10 @@ test.describe('Quick Edit popup', () => {
     const title = uniqueTitle('QuickRename')
     const id = await seedPage(request, title, 'rich')
     await page.goto('/')
+    await waitForRow(page, id)
     await expect(treeRow(page, id)).toBeVisible({ timeout: 20_000 })
 
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -144,7 +155,7 @@ test.describe('Quick Edit popup', () => {
     await page.keyboard.type('main tab unsaved text')
 
     // Open and close the popup on a different page.
-    await treeRow(page, popupId).click({ button: 'right' })
+    await rightClickTreeRow(page, popupId)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
     await expect(quickEditDialog(page)).toBeVisible()
     await page.keyboard.press('Escape')
@@ -152,6 +163,7 @@ test.describe('Quick Edit popup', () => {
 
     // Navigating the main tab flushes through the global ref. If the popup
     // had clobbered it, this edit would not reach the server.
+    await waitForRow(page, otherId)
     await treeRow(page, otherId).click()
     await expect(page.getByTestId('workspace-status-bar')).toBeVisible()
     await expect
@@ -275,7 +287,7 @@ test.describe('Quick Edit popup', () => {
     const title = uniqueTitle('FlushFail')
     const id = await seedPage(request, title, 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -298,7 +310,7 @@ test.describe('Quick Edit popup', () => {
     await page.setViewportSize({ width: 1600, height: 900 })
     const id = await seedPage(request, uniqueTitle('QuickWidth'), 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -314,7 +326,7 @@ test.describe('Quick Edit popup', () => {
   test('the Quick edit menu row is single-line with no Kbd', async ({ page, request }) => {
     const id = await seedPage(request, uniqueTitle('QuickMenuRow'), 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     const menu = page.getByTestId('tree-context-menu')
     await expect(menu).toBeVisible()
 
@@ -334,7 +346,7 @@ test.describe('Quick Edit popup', () => {
   }) => {
     const id = await seedPage(request, uniqueTitle('QuickMax'), 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -354,7 +366,7 @@ test.describe('Quick Edit popup', () => {
   test('maximize failure keeps the popup open with the save error', async ({ page, request }) => {
     const id = await seedPage(request, uniqueTitle('QuickMaxFail'), 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -379,7 +391,7 @@ test.describe('Quick Edit popup', () => {
     await mainEditor.locator('.bn-editor').first().click()
     await page.keyboard.type('flushed before open')
 
-    await treeRow(page, popupId).click({ button: 'right' })
+    await rightClickTreeRow(page, popupId)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
     await expect(quickEditDialog(page)).toBeVisible()
 
@@ -399,7 +411,7 @@ test.describe('Quick Edit popup', () => {
     await page.keyboard.type('unsavable main text')
 
     await page.route('**/api/pages/**', (route) => route.fulfill({ status: 500, body: 'nope' }))
-    await treeRow(page, popupId).click({ button: 'right' })
+    await rightClickTreeRow(page, popupId)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     await expect(page.getByTestId('pending-flush-error')).toBeVisible({ timeout: 20_000 })
@@ -417,7 +429,7 @@ test.describe('Quick Edit popup', () => {
       timeout: 20_000
     })
 
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
     const dialog = quickEditDialog(page)
     const editor = dialog.locator('.bn-editor').first()
@@ -448,7 +460,7 @@ test.describe('Quick Edit popup', () => {
     const title = uniqueTitle('QuickDelete')
     const id = await seedPage(request, title, 'rich')
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -483,7 +495,7 @@ test.describe('Quick Edit popup', () => {
       JSON.stringify({ version: 3, html: '<p>hi</p>', jsEnabled: false })
     )
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)
@@ -509,7 +521,7 @@ test.describe('Quick Edit popup', () => {
       JSON.stringify({ version: 3, html: '<p>hi</p>', jsEnabled: false })
     )
     await page.goto('/')
-    await treeRow(page, id).click({ button: 'right' })
+    await rightClickTreeRow(page, id)
     await page.getByTestId('tree-context-menu').getByText('Quick edit').click()
 
     const dialog = quickEditDialog(page)

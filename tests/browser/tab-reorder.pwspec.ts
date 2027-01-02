@@ -59,7 +59,8 @@ async function openTitles(page: Page, titles: string[]): Promise<void> {
   const tree = page.locator('[data-testid="page-tree"]')
   for (const title of titles) {
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     const row = page.locator('[role="treeitem"]').filter({ hasText: title }).first()
     await expect(row, `tree row for ${title} must materialise`).toBeVisible({ timeout: 10_000 })
@@ -295,7 +296,8 @@ test.describe('Tab reordering', () => {
     const tree = page.locator('[data-testid="page-tree"]')
     await expect(tree).toBeVisible({ timeout: 20_000 })
     await tree.evaluate((el) => {
-      el.scrollTop = el.scrollHeight
+      const scroller = (el.querySelector('.rtwiki-scroll') as HTMLElement | null) ?? el
+      scroller.scrollTop = scroller.scrollHeight
     })
     const ariaRow = page.locator('[role="treeitem"]').filter({ hasText: `ArIATab` }).first()
     await expect(ariaRow, 'the ARIA fixture row must materialise').toBeVisible({
