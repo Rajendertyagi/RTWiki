@@ -15,14 +15,14 @@ Full audit of `package.json`, `src-tauri/Cargo.toml`, `docs/adr/ADR-047-diagram-
 - **REPLACE / UPGRADE (only 3 foundation changes needed):**
   1. **Sidebar Tree (§12):** Replace `wunderbaum` (`0.15.0`) → **exact `react-arborist@5.3.4`**. The authoritative implementation requirements are in `docs/RTWiki_Frontend_Rust_Integration_Durability_Plan.md` §0A `WP-3A`; that decision supersedes the older headless-tree research in this file.
   2. **Workspace Tabs & Split Panes (§13):** Replace custom `TabStrip` → **`dockview-react` (`8.11.1`, MIT)** for Trilium/Obsidian-grade tabs, splits, colored tab groups, maximize, and `toJSON`/`fromJSON` persistence.
-  3. **Diagrams (§9D + §9G):** Upgrade `mermaid` `12.3.0` → **`13.0.x`** (DOM-free core, lazy 34-diagram loading or `@mermaid-js/mermaid-max` if HTML labels/math/ELK plugins are needed), **AND retire duplicate `@p10node/graphviz` + `@p10node/plantuml`** by switching the last remaining inert HTML preview path (`preview-document.ts:258`) to host-side `DOMParser` pre-rendering through the single official dispatcher (`renderDiagramSvg`).
+  3. **Diagrams (moved to [`docs/PLAN_DIAGRAM_STUDIO.md`](PLAN_DIAGRAM_STUDIO.md)):** All diagram engine consolidation (`@p10node/{graphviz,plantuml}` retirement, 1.36 MB iframe runtime removal), `mermaid@13.0.0` stable upgrade, and Diagram Studio UX rules are consolidated in `docs/PLAN_DIAGRAM_STUDIO.md` (Rev 5: §0, §3, §5D, §7 D0).
 
 ### Locked Execution Order (Zero Throwaway Work)
 1. **Finish Rust backend migration (Phases 1–3)** on `feature/rust-backend-migration`.
 2. **Land the 3 frontend foundation upgrades** in isolated commits:
    - Step A: `wunderbaum` → exact `react-arborist@5.3.4` (authoritative details in the unified roadmap §0A `WP-3A`)
    - Step B: Custom `TabStrip` → `dockview-react` + slim `WindowChrome` + per-panel flush `Map` (§1, §5, §13)
-   - Step C: `mermaid` `12.3.0` → `13.0.x` + retire `@p10node/graphviz` & `@p10node/plantuml` via inert host-side pre-rendering (§9D, §9G)
+   - Step C: Diagram Studio & package consolidation — moved to [`docs/PLAN_DIAGRAM_STUDIO.md`](PLAN_DIAGRAM_STUDIO.md) (Rev 5: §0, §3, §5D, §7 D0)
 3. **Apply all visual/UX tweaks (§2–§11)** cleanly on top of the final foundation.
 
 ## 1. Slim Top Window Chrome Bar (No "RTWiki" Label) + Home Watermark / Default Root State
@@ -181,82 +181,14 @@ Confirmed from read-only inspection of `src/web/features/render-note/render-note
   3. **Preview** — full-width preview only
   *(Fixes the current mismatch where `html-editor.tsx` only flips between `split` and `preview` with no standalone `Edit` mode, and ensures every surface uses the exact same 3-way segmented control in the same right-aligned toolbar slot.)*
 
-## 9. Diagrams & Diagram Page (Borderless + Transparent Canvas)
-Confirmed from read-only inspection of `src/web/features/visual-pages/diagram-canvas.tsx`, `diagram-block-card.tsx`, `diagram-toolbar.tsx`, and `src/web/features/rich-editor/blocks/diagram-render.ts`:
+## 9. Diagrams & Diagram Page — Consolidated into `PLAN_DIAGRAM_STUDIO.md`
 
-### 9A. Remove borders & paint directly on the page (Recommended Default)
-- **Remove all boxed borders** around diagram blocks (`DiagramBlockCard`) and diagram views so they match the app-wide borderless/hairline aesthetic.
-- **Transparent diagram background by default:** Render diagrams straight onto the page canvas (no solid card box behind every diagram).
-  - **Light mode:** All 3 engines (Mermaid, PlantUML, Graphviz) sit cleanly on the page background.
-  - **Dark mode exception:** Mermaid uses its native dark/transparent theme straight on the page. Keep the existing automatic soft tonal surface fallback (`classes.lightSurface` triggered by `svgHasWhiteFullCanvasBackground` in `diagram-canvas.tsx:139`) **only** when a PlantUML/Graphviz SVG has a baked-in light canvas that doesn't dark-adapt cleanly.
-- **Hover-only floating controls:** Fade in Edit / Zoom / Fullscreen / Drag / Delete controls only on hover/focus as a compact floating pill, leaving the resting diagram completely quiet and uncluttered.
-
-### 9B. Additional diagram rough spots noted (ready to prioritize)
-- Unify Diagram page editing with the same `Edit | Split | Preview` mental model where practical.
-- Improve Home page diagram card previews (show engine badge + block count or clean miniature preview instead of a generic `"Diagram"` placeholder).
-- Keep the `@plantuml/core` / `@viz-js/viz` vs. `@p10node/*` duplication and oversized files (`mermaid-workspace.tsx`, `diagram-render.ts`, `diagram-view.tsx`) noted for later cleanup.
-
-### 9C. Best-Practice Upgrades (from Obsidian, Better Mermaid, Typora, Notion & NN/G)
-- **Dark-mode readability tuning:** Slightly thicken/brighten connector lines & arrows, darken subgraph fills, and brighten cluster titles in dark mode so diagrams stay crisp directly on the dark page canvas (no white box needed unless the SVG truly bakes in a light background).
-- **Cursor-centered zoom, drag-to-pan & full-screen expand:** Never let wide flowcharts or timelines get squished into unreadable tiny text. Support clean `Fit` / `100%` reset, smooth cursor-centered zoom + drag pan, and a one-click full-screen viewer with subtle translucent floating controls.
-- **Hover-only floating pill (quiet at rest):** Fade in Edit / Expand / Copy / Export / Drag / Delete only on hover or focus so diagrams read as clean ink directly on the page.
-- **Right-click quick export (Typora pattern):** Right-click any diagram to Copy Image or Save as `SVG` / `PNG (2x)`.
-- **Keep last good diagram on typo:** While editing in Split mode, keep the last valid SVG visible with a compact error notice rather than wiping the whole diagram on every incomplete keystroke.
-- **Visual signifiers without heavy borders (NN/G flat-design rule):** Use clear hover tint/cursor feedback and standard recognizable icons on interactive controls so borderless UI still feels obvious to click.
-
-### 9D. Mermaid v13.0.0 Upgrade (Current: `12.3.0` in `package.json:76`)
-- **Release status (checked Dec 17, 2026):** `mermaid@13.0.0` just published (~11 hours ago on npm / GitHub releases `4a84602`; npm `@latest` tag may still point to v12 while v13 rolls out).
-- **Why it's a HUGE win for RTWiki (speed + RAM + offline):**
-  - Ground-up rewrite with a **DOM-free core** (`@mermaid-js/core`) — runs cleanly in browsers **and web workers**.
-  - **Up to ~50–100× faster** rendering and **~4× smaller** loaded size (~202 KB gzip vs ~789 KB gzip in v12 comparison).
-  - **Zero third-party runtime deps** in core, deterministic SVG output, and built-in resource limits (nodes/edges/depth/output).
-  - Optional ASCII/text output (`{ format: 'ascii' }`).
-- **Breaking changes to check before upgrading:**
-  - `mermaidAPI` removed (audit `src/web/features/rich-editor/blocks/mermaid-render.ts` for any usage).
-  - Labels are **SVG text by default** (basic tags `b, i, u, s, sub, sup, br` only; DOMPurify removed from core). Check if we need `@mermaid-js/plugin-html-labels` (HTML/Markdown labels), `@mermaid-js/plugin-math`, `@mermaid-js/plugin-icons`, or `@mermaid-js/layout-elk` (`mermaid-max` bundles all of them).
-  - Pin exact version (`13.0.0` or newer `13.0.x` patch if available by upgrade time) and re-run `diagram-render` / Playwright diagram tests after upgrading.
-- **Recommended timing:** Do the Mermaid v13 upgrade as a **dedicated isolated step** (separate commit from layout/CSS tweaks) so any visual or parser regression is trivially easy to spot and roll back.
-
-### 9G. Retire Duplicate `@p10node/graphviz` & `@p10node/plantuml` (Single Official Dispatcher Everywhere)
-Verified against `ADR-049`, `src/web/features/rich-editor/blocks/diagram-render.ts`, `src/web/features/html/preview-document.ts`, and `vite.diagram-frame.config.ts` (2026-12-20).
-
-- **Why this is clean and safe:** `ADR-049` already moved Render Notes and Authored HTML previews onto the single official dispatcher (`renderDiagramSvg`). The **only** remaining consumer of `@p10node/graphviz` and `@p10node/plantuml` is the static **inert HTML preview** (`preview-document.ts:258`), which currently forces a 1.36 MB generated inline bundle (`diagram-runtime-source.ts`) and a second Vite build pipeline.
-- **Best-practice implementation (zero unsandboxing, zero inline JS):**
-  1. **Fast-path check:** If the inert HTML string does not mention `mermaid`, `plantuml`, or `graphviz`, skip parsing completely (0 ms overhead for normal HTML files).
-  2. **Inert host-side parsing:** Parse static HTML with `new DOMParser().parseFromString(html, 'text/html')` (HTML5-spec inert document: no script execution, no image/network fetches).
-  3. **Render through `renderDiagramSvg`:** Query matching diagram `<pre>` blocks (`pre.plantuml`, `pre.graphviz`, `pre.mermaid`, `pre > code.language-*`, skipping `<template>` contents, capped at e.g. 50 blocks per file), pass an `AbortSignal` for instant cancellation on navigation/tab switch, and reuse the shared SVG cache, `@viz-js/viz` worker timeout, dark-mode remap, and `sanitizeDiagramSvg` sanitizer.
-  4. **Substitute & serialize cleanly:** Replace each `<pre>` in the inert `Document` with the sanitized SVG wrapper (same ADR-049 `data-rt-diagram-language` / `role="alert"` bounded error contract), serialize (`<!DOCTYPE html>
-` + `doc.documentElement.outerHTML`), and pass to the **still-sandboxed** `iframe.srcdoc` with its strict CSP intact.
-- **Files & packages deleted once migrated:**
-  - Packages: `@p10node/graphviz`, `@p10node/plantuml` (keep `@p10node/office-engine` for File Notes).
-  - Build/runtime files: `vite.diagram-frame.config.ts`, `scripts/build-diagram-runtime.ts`, `scripts/check-diagram-runtime-drift.ts`, `src/web/features/html/diagram-frame-runtime.ts`, `src/web/features/html/diagram-runtime-source.ts` (and drop the `build-diagram-runtime` step from `dev:web` / `build:web`).
-- **Result:** 100% diagram parity (official Graphviz, official PlantUML, and Mermaid v13) on every surface including inert HTML files, faster builds, lower RAM, and zero duplicate diagram packages.
-
-### 9E. Locked Layout Model: Smart Row/Column Flow Grid (Not Freeform X/Y)
-- **User vision:** The Diagram Page should look like a **clean, borderless finished page** at rest—big diagrams stretch **full width**, while smaller diagrams sit **2–3 side-by-side in the same row**. Controls stay hidden until hover, select, or right-click.
-- **Technical approach (clean, reliable, zero overlap):** A simple **snap-to-row flow grid** (CSS Grid / flex-wrap with clean width presets: **Full**, **2/3**, **Half**, **1/3**, plus height resize).
-  - Big flowcharts/timelines → **Full width** row.
-  - Medium diagrams → **2 per row (Half)**.
-  - Small diagrams → **3 per row (1/3)**.
-  - **Drag to reorder** directly into rows/columns; **corner/edge resize** snaps cleanly so margins and edges always stay aligned.
-  - **Auto-reflows** cleanly when the window is narrower (no overlapping or squished unreadable text).
-  - **Quiet at rest, controls on demand:** Zero visible boxes, borders, grips, or `Block #1` headers when reading. Hover, select, or right-click reveals the subtle boundary, drag handle, resize handle, and context menu (Edit, Engine, Width preset, Fit/Zoom, Fullscreen, Copy/Export `SVG`/`PNG`, Delete).
-
-- **Correction (Locked — User Controls Exact Size):** Do **NOT** force-snap widths. Use **free-size drag resize** (exact width & height chosen by the user for readability) inside a **gentle flowing row layout** (`display: flex; flex-wrap: wrap;` with clean gap):
-  - Two or three smaller diagrams that fit at the user's chosen widths automatically sit **side-by-side in the same row**.
-  - Dragging a text-heavy diagram bigger expands it smoothly for easy reading and naturally wraps the next diagram onto the row below—no overlap, no forced snapping fighting the user.
-  - Right-click context menu can offer *optional* quick shortcuts (`Fit`, `Half`, `Full width`), but never overrides custom dragged dimensions.
-
-### 9F. Full Design Checklist for the Diagram Page (Edge Cases to Nail Before Coding)
-1. **Free Resize + Non-Destructive Narrow Windows:** Persist exact custom dragged width & height per block (no forced snap). When the window is narrower than a block's saved width, render `max-width: 100%` so it fits with zero horizontal page scroll while keeping the saved full-window width intact.
-2. **Quiet Page at Rest, Controls on Demand:** Zero borders, grips, resize corners, `Block #1` labels, or toolbars when reading. Show subtle outline, drag grip, corner resize handle, and tiny floating pill/context menu only on hover, select, or right-click.
-3. **Separate "Box Size" from "Inner Zoom":**
-   - Dragging the block corner changes **box size on the page** (layout).
-   - Zoom/pan (or one-click **Fullscreen viewer**) peeks inside dense diagrams without disturbing the saved page layout. Default resting state is clean fit-to-box.
-4. **Transparent Background + Smart Dark-Mode Handling:** Paint directly on the page canvas; keep soft light-surface fallback *only* for light-baked PlantUML/Graphviz SVGs in dark mode; apply dark-mode readability tuning (brighter arrows/lines, darker subgraphs, crisp titles).
-5. **Predictable Multi-Block Drag & Undo:** Smooth drop placeholder when rearranging blocks between/within rows; Undo/Redo covers accidental resize, reorder, or delete.
-6. **Non-Destructive Live Editing + Shared Toolbar:** Same `Edit | Split | Preview` control as HTML/React/Markdown; keep last valid SVG visible on syntax typo during typing; right-click quick actions include `Edit`, `Engine`, optional `Compact / Half / Full width` shortcuts, `Fit / Fullscreen`, `Copy / Export SVG & PNG (2x)`, `Duplicate`, `Delete`.
-7. **Mermaid v13 Upgrade (Isolated Commit):** Move from `12.3.0` to `13.0.0` (separate step) for faster, smaller, DOM-free rendering once layout/CSS changes are verified.
+> **Consolidated (2027-01-02):** All diagram work now lives in the single authoritative plan **[`docs/PLAN_DIAGRAM_STUDIO.md`](PLAN_DIAGRAM_STUDIO.md)**.
+>
+> - **Migrated to `PLAN_DIAGRAM_STUDIO.md` (§3 & §8):** borderless transparent canvas, dark-mode readability tuning (with light-surface fallback only for light-baked PlantUML/Graphviz SVGs), quiet-at-rest hover/focus/right-click controls, keep-last-valid-SVG on syntax typo, cursor-centered zoom / Fullscreen preview, and right-click quick Copy/Export (`SVG` / `PNG 2x`).
+> - **Already tracked in `PLAN_DIAGRAM_STUDIO.md` (Rev 5: §0, §5D, §7 D0):** `mermaid@13.0.0` stable upgrade and atomic retirement of `@p10node/graphviz`, `@p10node/plantuml`, and the 1.36 MB generated iframe runtime.
+> - **Superseded:** The former flex-wrap multi-block card-grid layout (§9E–§9F) is retired in favor of the Excalidraw-based Diagram Studio.
+> - **Kept here (app-wide shell/dashboard):** Home dashboard diagram card preview (§7E) and shared toolbar height / `Edit | Split | Preview` alignment (§10).
 
 ## 10. App-Wide Toolbar Unification (All 7 Page Types)
 Confirmed from read-only inspection of `src/web/features/pages/page-workspace.tsx:260-365`, `source-toolbar-bridge.tsx`, `rich-toolbar-bridge.tsx`, and `diagram-toolbar.tsx`:
