@@ -557,7 +557,10 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
   })
 
-  test('changing the filter clears the cut clipboard', async ({ page, request }) => {
+  test('changing the filter preserves the cut clipboard so Cut -> filter -> Paste works', async ({
+    page,
+    request
+  }) => {
     const prefix = uniqueTitle('CP13')
     const source = await seedPage(request, `${prefix}-S`)
     const mover = await seedPage(request, `${prefix}-Mover`, source.id)
@@ -571,22 +574,18 @@ test.describe('Tree keyboard hierarchy and cut/paste', () => {
     await page.keyboard.press('Control+x')
     await expect(rowById(page, mover.id)).toHaveAttribute('data-cut', 'true')
 
-    // Filter to the mover itself, so it stays visible while the filter
-    // change disarms the cut (page-tree clears the clipboard on filter).
-    await page.getByLabel('Search pages', { exact: true }).fill(`${prefix}-Mover`)
-    await expect(rowById(page, mover.id)).toBeVisible({ timeout: 15_000 })
-    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+    // Filter to the destination page: selection clears, but the cut clipboard
+    // stays armed so the user can find the destination and press Ctrl+V.
+    await page.getByLabel('Search pages', { exact: true }).fill(`${prefix}-D`)
+    await expect(rowById(page, dest.id)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('cut-clipboard-bar')).toBeVisible()
 
-    // With the clipboard cleared, paste into Dest is a no-op: the mover
-    // stays under its source parent.
-    await page.getByLabel('Search pages', { exact: true }).fill('')
     await clickRow(page, dest.id)
     await expectTabSelected(page, `${prefix}-D`)
     await focusTree(page)
     await page.keyboard.press('Control+v')
-    await page.waitForTimeout(500)
-    expect((await getPage(request, mover.id)).parentId).toBe(source.id)
-    await expect(rowById(page, mover.id)).not.toHaveAttribute('data-cut', 'true')
+    await expectParent(request, mover.id, dest.id)
+    await expect(page.getByTestId('cut-clipboard-bar')).not.toBeVisible()
   })
 
   test('multi-page paste sends exactly one batch-move carrying every pasted id', async ({

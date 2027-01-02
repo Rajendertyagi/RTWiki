@@ -95,20 +95,28 @@ export function useTreeMoves({
     })
   }, [pageById])
 
+  const moveInFlightRef = useRef(false)
+
   // Single shared move executor: 1 move -> onDropMove; >1 moves -> fail-closed onDropMoves.
+  // Drops overlapping invocations (e.g. keyboard auto-repeat) while a move is in flight.
   const executeMoves = useCallback(
     async (
       moves: BatchMovePageInput[],
       options?: { preserveSubtrees?: boolean }
     ): Promise<boolean> => {
-      if (moves.length === 0) return false
-      if (moves.length === 1) {
-        const only = moves[0]
-        if (only === undefined) return false
-        return hooks.onDropMove(only.id, only.newParentId, only.newPosition)
+      if (moves.length === 0 || moveInFlightRef.current) return false
+      moveInFlightRef.current = true
+      try {
+        if (moves.length === 1) {
+          const only = moves[0]
+          if (only === undefined) return false
+          return await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
+        }
+        if (!hooks.onDropMoves) return false
+        return await hooks.onDropMoves(moves, options)
+      } finally {
+        moveInFlightRef.current = false
       }
-      if (!hooks.onDropMoves) return false
-      return hooks.onDropMoves(moves, options)
     },
     [hooks]
   )

@@ -332,7 +332,7 @@
 }
 
 .moveTargetList {
-  max-height: 260px;
+  max-height: var(--rtwiki-panel-max-height);
   overflow-y: auto;
 }
 

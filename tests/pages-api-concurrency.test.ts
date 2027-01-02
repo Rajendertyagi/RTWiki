@@ -736,7 +736,7 @@ describe('pages-api write concurrency', () => {
     expect(nextSaved.version).toBe(5)
     expect((calls.at(-1)?.body as { version?: number })?.version).toBe(4)
   })
-  it('rejects oversized explicit-order batchMovePages without sending any request', async () => {
+  it('rejects oversized batchMovePages in both explicit-order and default modes without sending any request', async () => {
     const oversized: BatchMovePageInput[] = Array.from(
       { length: MAX_BATCH_MOVE_PAGES + 1 },
       (_, idx) => ({
@@ -746,23 +746,24 @@ describe('pages-api write concurrency', () => {
       })
     )
     responder = () => {
-      throw new Error('fetch should not be called for oversized explicit-order batchMovePages')
+      throw new Error('fetch should not be called for oversized batchMovePages')
     }
 
-    let caught: unknown = null
-    try {
-      await api.batchMovePages(oversized, undefined, { preserveSubtrees: false })
-    } catch (err) {
-      caught = err
+    for (const opts of [{ preserveSubtrees: false }, undefined] as const) {
+      let caught: unknown = null
+      try {
+        await api.batchMovePages(oversized, undefined, opts)
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(ApiError)
+      expect((caught as ApiError).status).toBe(400)
+      expect((caught as ApiError).code).toBe('invalid_request')
     }
-
-    expect(caught).toBeInstanceOf(ApiError)
-    expect((caught as ApiError).status).toBe(400)
-    expect((caught as ApiError).code).toBe('invalid_request')
     expect(calls).toHaveLength(0)
   })
 
-  it('sends explicit-order batchMovePages up to MAX_BATCH_MOVE_PAGES in a single request and still chunks default moves', async () => {
+  it('sends batchMovePages up to MAX_BATCH_MOVE_PAGES in a single atomic request in both modes', async () => {
     const exactLimit: BatchMovePageInput[] = Array.from(
       { length: MAX_BATCH_MOVE_PAGES },
       (_, idx) => ({
@@ -786,17 +787,9 @@ describe('pages-api write concurrency', () => {
     )
 
     calls = []
-    const oversizedDefault: BatchMovePageInput[] = [
-      ...exactLimit,
-      {
-        id: '30000000-0000-0000-0000-000000009999',
-        newParentId: null,
-        newPosition: MAX_BATCH_MOVE_PAGES
-      }
-    ]
-    const defaultMoved = await api.batchMovePages(oversizedDefault)
-    expect(defaultMoved).toHaveLength(MAX_BATCH_MOVE_PAGES + 1)
-    expect(calls).toHaveLength(2)
+    const defaultMoved = await api.batchMovePages(exactLimit)
+    expect(defaultMoved).toHaveLength(MAX_BATCH_MOVE_PAGES)
+    expect(calls).toHaveLength(1)
     expect(
       (calls[0]?.body as { preserveSubtrees?: boolean } | undefined)?.preserveSubtrees
     ).toBeUndefined()

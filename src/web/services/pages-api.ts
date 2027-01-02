@@ -19,6 +19,7 @@ import {
   type PagesResult,
   PagesResultSchema
 } from '@rtwiki/shared/schemas/pages'
+import { UI_TEXT } from '../config/index.js'
 import { ApiError, requestJson } from './http.js'
 import {
   __resetConflictRegistryForTests,
@@ -424,48 +425,33 @@ export interface BatchMoveOptions {
 }
 
 /**
- * Moves pages via POST /api/pages/batch-move.
+ * Moves pages atomically via a single POST /api/pages/batch-move transaction.
  *
- * When `preserveSubtrees` is false (explicit-order keyboard moves), all moves
- * must commit in one server transaction so a partial move can never happen;
- * lists exceeding `MAX_BATCH_MOVE_PAGES` are rejected before sending any request.
+ * Lists exceeding `MAX_BATCH_MOVE_PAGES` are rejected before sending any
+ * request so a partial move can never commit across multiple transactions.
  */
 export async function batchMovePages(
   moves: BatchMovePageInput[],
   signal?: AbortSignal,
   options?: BatchMoveOptions
 ): Promise<string[]> {
+  if (moves.length === 0) return []
+  if (moves.length > MAX_BATCH_MOVE_PAGES) {
+    throw new ApiError({
+      status: 400,
+      code: 'invalid_request',
+      message: UI_TEXT.errorBatchMoveTooMany.replace('{max}', String(MAX_BATCH_MOVE_PAGES)),
+      retryable: false
+    })
+  }
   const explicitOrder = options?.preserveSubtrees === false
-  if (explicitOrder) {
-    if (moves.length === 0) return []
-    if (moves.length > MAX_BATCH_MOVE_PAGES) {
-      throw new ApiError({
-        status: 400,
-        code: 'invalid_request',
-        message: `Cannot move more than ${MAX_BATCH_MOVE_PAGES} pages in a single explicit-order operation.`,
-        retryable: false
-      })
-    }
-    const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
-      method: 'POST',
-      json: { moves, preserveSubtrees: false },
-      signal,
-      fallbackError: 'Failed to move pages'
-    })
-    return data.movedIds
-  }
-  const movedIds: string[] = []
-  for (let start = 0; start < moves.length; start += MAX_BATCH_MOVE_PAGES) {
-    const chunk = moves.slice(start, start + MAX_BATCH_MOVE_PAGES)
-    const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
-      method: 'POST',
-      json: { moves: chunk },
-      signal,
-      fallbackError: 'Failed to move pages'
-    })
-    movedIds.push(...data.movedIds)
-  }
-  return movedIds
+  const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
+    method: 'POST',
+    json: explicitOrder ? { moves, preserveSubtrees: false } : { moves },
+    signal,
+    fallbackError: 'Failed to move pages'
+  })
+  return data.movedIds
 }
 /**
  * Lists living pages whose Rich Note content links to `pageId` (exact

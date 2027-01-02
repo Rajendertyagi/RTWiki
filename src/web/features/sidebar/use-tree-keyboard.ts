@@ -185,6 +185,7 @@ export function useTreeKeyboard({
         return
       }
       if (event.key === 'Delete') {
+        if (target?.closest('button')) return
         const targets = hierarchyTargetIds()
         const first = targets[0]
         if (first !== undefined) {

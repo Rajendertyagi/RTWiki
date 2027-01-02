@@ -319,7 +319,7 @@ describe('inline style objects', () => {
         'dnd-kit sortable transform/transition/zIndex (definition at :147-151)',
       'src/web/features/sidebar/page-tree-row.tsx:205':
         'react-arborist virtualized row positioning (attrs.style) merged with Phase 2 guardrail #1 minWidth: 0 / width: 100% / overflow: hidden',
-      'src/web/features/sidebar/tree-context-menu.tsx:502':
+      'src/web/features/sidebar/tree-context-menu.tsx:491':
         'context-menu anchor positioned at runtime pointer coordinates (definition at :181-187)',
       'src/web/features/file-note/document-viewer.tsx:828':
         'office-engine useThemeRoot host style for the floating ZoomBar: carries only --de-* custom properties from fileNoteEngineTheme (themeStyle output), no layout or paint literals (definition at :655-659)',

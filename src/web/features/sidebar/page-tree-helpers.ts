@@ -208,19 +208,19 @@ export function useSeedExpandedIds(
   return initialOpenStateRef.current
 }
 
-/** Clears selection/clipboard when filter changes and restores scrollTop when cleared. */
+/** Clears selection when filter changes and restores scrollTop when cleared; preserves cut clipboard. */
 export function useFilterScrollRestore(
   trimmedFilter: string,
   containerRef: RefObject<HTMLDivElement | null>,
   treeRef: RefObject<TreeApi<ForestNode> | null>,
-  clearClipboard: () => void
+  onFilterClearSelection: () => void
 ): void {
   const prevFilterRef = useRef(trimmedFilter)
   const lastUnfilteredScrollTopRef = useRef(0)
   const preFilterScrollTopRef = useRef<number | null>(null)
   const restoreFrameRef = useRef<number | null>(null)
-  const clearClipboardRef = useRef(clearClipboard)
-  clearClipboardRef.current = clearClipboard
+  const onFilterClearSelectionRef = useRef(onFilterClearSelection)
+  onFilterClearSelectionRef.current = onFilterClearSelection
 
   // Track unfiltered scrollTop live so filtering captures the pre-clamp offset
   // before react-window shrinks the virtualized list on searchTerm change.
@@ -252,7 +252,7 @@ export function useFilterScrollRestore(
     if (trimmedFilter.length > 0) {
       const tree = treeRef.current
       if (tree && tree.selectedIds.size > 0) tree.deselectAll()
-      clearClipboardRef.current()
+      onFilterClearSelectionRef.current()
     } else if (prev.length > 0 && preFilterScrollTopRef.current !== null) {
       const savedTop = preFilterScrollTopRef.current
       preFilterScrollTopRef.current = null

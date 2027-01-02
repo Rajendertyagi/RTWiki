@@ -403,12 +403,17 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       setMutationStatus('saving')
       setMutationError(null)
       try {
-        await api.batchMovePages(moves, undefined, options)
+        if (!(await flushGate())) return false
+        if (getLifecycleGeneration() !== startGen) return false
+        const movedIds = await api.batchMovePages(moves, undefined, options)
         if (getLifecycleGeneration() !== startGen) return false
         setMutationStatus('saved')
         scheduleReset()
         void queryClient.invalidateQueries({ queryKey: pageQueryKeys.tree() })
         void queryClient.invalidateQueries({ queryKey: pageQueryKeys.lists() })
+        for (const id of movedIds) {
+          void queryClient.invalidateQueries({ queryKey: pageQueryKeys.document(id) })
+        }
         return true
       } catch (err) {
         if (getLifecycleGeneration() !== startGen) return false
@@ -417,7 +422,7 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
         return false
       }
     },
-    [queryClient, reportMutationError, scheduleReset]
+    [flushGate, queryClient, reportMutationError, scheduleReset]
   )
 
   /** Creates an untitled child under an existing parent and opens it. */

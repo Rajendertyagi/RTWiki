@@ -398,6 +398,7 @@ export const Sidebar = memo(function Sidebar({
         }
         menu={emptyContextMenu}
         moveTargets={[]}
+        pasteDisabled
         onAction={handleEmptyMenuAction}
         onDismiss={() => setEmptyContextMenu(null)}
         onRequestImport={requestImport}

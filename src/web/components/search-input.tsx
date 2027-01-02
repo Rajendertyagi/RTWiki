@@ -2,6 +2,7 @@ import { CloseButton, Group, Kbd, Text, TextInput } from '@mantine/core'
 import { IconSearch } from '@tabler/icons-react'
 import { forwardRef } from 'react'
 import { UI_TEXT } from '../config/index.js'
+import classes from './search-input.module.css'
 
 interface SearchInputProps {
   value: string
@@ -34,8 +35,11 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
                 data-testid="search-match-count"
                 aria-live="polite"
                 aria-atomic="true"
-                aria-label={`${matchCount} ${matchCount === 1 ? 'match' : 'matches'}`}
-                style={{ fontVariantNumeric: 'tabular-nums' }}
+                aria-label={(matchCount === 1
+                  ? UI_TEXT.searchMatchCountOne
+                  : UI_TEXT.searchMatchCountMany
+                ).replace('{count}', String(matchCount))}
+                className={classes.matchCount}
               >
                 {matchCount}
               </Text>

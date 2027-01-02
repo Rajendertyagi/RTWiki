@@ -330,7 +330,6 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
   })
 
   useFilterScrollRestore(trimmedFilter, containerRef, treeRef, () => {
-    clearClipboard()
     selectionAnchorRef.current = null
   })
 
