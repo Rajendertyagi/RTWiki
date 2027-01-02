@@ -17,6 +17,16 @@ import { TREE_SORT_KEYS, TREE_SORT_LABELS } from '../features/sidebar/tree-model
 import type { TreeDensity, TreeSort } from '../features/workspace/layout-preferences.js'
 import classes from './sidebar.module.css'
 
+const TREE_SORT_OPTIONS = TREE_SORT_KEYS.map((key) => ({
+  value: key,
+  label: TREE_SORT_LABELS[key]
+}))
+
+const TREE_DENSITY_OPTIONS = [
+  { value: 'relaxed', label: UI_TEXT.treeDensityRelaxed },
+  { value: 'dense', label: UI_TEXT.treeDensityDense }
+]
+
 interface SidebarSettingsPopoverProps {
   hasPages: boolean
   selectedId: string | null
@@ -177,10 +187,7 @@ export function SidebarSettingsPopover({
               onChange={(value) => {
                 if (value !== null) onTreeSortChange?.(value as TreeSort)
               }}
-              data={TREE_SORT_KEYS.map((key) => ({
-                value: key,
-                label: TREE_SORT_LABELS[key]
-              }))}
+              data={TREE_SORT_OPTIONS}
             />
             {treeSort !== 'manual' ? (
               <Text size="xs" c="dimmed">
@@ -200,10 +207,7 @@ export function SidebarSettingsPopover({
                   onTreeDensityChange?.(value)
                 }
               }}
-              data={[
-                { value: 'relaxed', label: UI_TEXT.treeDensityRelaxed },
-                { value: 'dense', label: UI_TEXT.treeDensityDense }
-              ]}
+              data={TREE_DENSITY_OPTIONS}
             />
           </Stack>
         </Popover.Dropdown>

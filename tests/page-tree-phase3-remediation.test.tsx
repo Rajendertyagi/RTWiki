@@ -1602,8 +1602,418 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
 
     expect(onDropMove).toHaveBeenCalledTimes(1)
     expect(onDropMove).toHaveBeenCalledWith('a', 'dest', Number.MAX_SAFE_INTEGER)
-    expect(onRefreshPages).toHaveBeenCalledTimes(1)
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
     expect(rowA.getAttribute('data-cut')).toBeNull()
+  })
+
+  it('WP-3A fix #1: atomic indent/outdent plans against working copy, handles parent/child, and fails closed', async () => {
+    // 1. Sibling multi-indent: bottom-up ordering in a single onDropMoves call.
+    const siblingPages = [
+      summary('p', { title: 'Parent', position: 0 }),
+      summary('a', { title: 'A', parentId: 'p', position: 0 }),
+      summary('b', { title: 'B', parentId: 'p', position: 1 }),
+      summary('c', { title: 'C', parentId: 'p', position: 2 })
+    ]
+    const onDropMove = mock(async () => true)
+    const onDropMoves = mock(async () => true)
+    const onRefreshPages = mock(() => {})
+    const hooks = makeHooks({ onDropMove, onDropMoves, onRefreshPages })
+    const container = mountTree(
+      <PageTreeComp
+        pages={siblingPages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set(['p'])}
+      />
+    )
+
+    const rowB = container.querySelector('[role="treeitem"][data-page-id="b"]') as HTMLElement
+    const rowC = container.querySelector('[role="treeitem"][data-page-id="c"]') as HTMLElement
+    act(() => {
+      ;(rowB.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+      ;(rowC.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+    })
+    await act(async () => {
+      rowC.focus()
+      rowC.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+
+    expect(onDropMove).toHaveBeenCalledTimes(0)
+    expect(onDropMoves).toHaveBeenCalledTimes(1)
+    expect(onDropMoves).toHaveBeenCalledWith([
+      { id: 'c', newParentId: 'b', newPosition: Number.MAX_SAFE_INTEGER },
+      { id: 'b', newParentId: 'a', newPosition: Number.MAX_SAFE_INTEGER }
+    ])
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+
+    // 2. Parent/child outdent: local working copy updates parent so child resolves after parent at root.
+    const nestedPages = [
+      summary('a', { title: 'A', position: 0 }),
+      summary('b', { title: 'B', parentId: 'a', position: 0 }),
+      summary('b1', { title: 'B1', parentId: 'b', position: 0 })
+    ]
+    onDropMove.mockClear()
+    onDropMoves.mockClear()
+    rerenderTree(
+      <PageTreeComp
+        pages={nestedPages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={hooks}
+        seedExpandedIds={new Set(['a', 'b'])}
+      />
+    )
+    const expA = container.querySelector<HTMLButtonElement>(
+      '[data-page-id="a"] [data-testid="tree-expander"]'
+    )
+    if (container.querySelector('[data-page-id="b"]') === null) {
+      act(() => {
+        expA?.click()
+      })
+    }
+    const expB = container.querySelector<HTMLButtonElement>(
+      '[data-page-id="b"] [data-testid="tree-expander"]'
+    )
+    if (container.querySelector('[data-page-id="b1"]') === null) {
+      act(() => {
+        expB?.click()
+      })
+    }
+
+    const nestedB = container.querySelector('[role="treeitem"][data-page-id="b"]') as HTMLElement
+    const nestedB1 = container.querySelector('[role="treeitem"][data-page-id="b1"]') as HTMLElement
+    act(() => {
+      ;(nestedB.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+      ;(nestedB1.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+    })
+    await act(async () => {
+      nestedB1.focus()
+      nestedB1.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowLeft', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+
+    expect(onDropMove).toHaveBeenCalledTimes(0)
+    expect(onDropMoves).toHaveBeenCalledTimes(1)
+    expect(onDropMoves).toHaveBeenCalledWith([
+      { id: 'b', newParentId: null, newPosition: 1 },
+      { id: 'b1', newParentId: null, newPosition: 2 }
+    ])
+
+    // 3. Batch failure: zero single-move calls, single batch call, refresh triggered.
+    const failingBatch = mock(async () => false)
+    onDropMove.mockClear()
+    onRefreshPages.mockClear()
+    rerenderTree(
+      <PageTreeComp
+        pages={nestedPages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={makeHooks({ onDropMove, onDropMoves: failingBatch, onRefreshPages })}
+      />
+    )
+    act(() => {
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="b"] > div') as HTMLElement
+      ).dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="b1"] > div') as HTMLElement
+      ).dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    await act(async () => {
+      const target = container.querySelector('[role="treeitem"][data-page-id="b1"]') as HTMLElement
+      target.focus()
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowLeft', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+    expect(onDropMove).toHaveBeenCalledTimes(0)
+    expect(failingBatch).toHaveBeenCalledTimes(1)
+    expect(onRefreshPages).toHaveBeenCalledTimes(1)
+
+    // 4. Missing onDropMoves: fails closed with zero requests and keeps selection intact.
+    onDropMove.mockClear()
+    onRefreshPages.mockClear()
+    const { onDropMoves: _omitted, ...hooksWithoutBatch } = makeHooks({
+      onDropMove,
+      onRefreshPages
+    })
+    rerenderTree(
+      <PageTreeComp
+        pages={nestedPages}
+        activePageId="a"
+        onOpen={() => {}}
+        hooks={hooksWithoutBatch}
+      />
+    )
+    act(() => {
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="b"] > div') as HTMLElement
+      ).dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="b1"] > div') as HTMLElement
+      ).dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    })
+    await act(async () => {
+      const target = container.querySelector('[role="treeitem"][data-page-id="b1"]') as HTMLElement
+      target.focus()
+      target.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowLeft', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+    expect(onDropMove).toHaveBeenCalledTimes(0)
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+    expect(
+      container.querySelector('[data-testid="page-tree"]')?.getAttribute('data-selected-count')
+    ).toBe('2')
+  })
+
+  it('WP-3A fix #2: expandSubtree and collapseSubtree include the clicked folder itself', () => {
+    const pages = [
+      summary('root', { title: 'Root Folder', position: 0 }),
+      summary('mid', { title: 'Mid Folder', parentId: 'root', position: 0 }),
+      summary('leaf', { title: 'Leaf Note', parentId: 'mid', position: 0 })
+    ]
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId={null} onOpen={() => {}} hooks={makeHooks()} />
+    )
+
+    const rootRow = container.querySelector('[role="treeitem"][data-page-id="root"]') as HTMLElement
+    expect(rootRow.getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('[data-page-id="leaf"]')).toBeNull()
+
+    // Right-click collapsed root and trigger Expand subtree -> root, mid, and leaf all become visible.
+    act(() => {
+      ;(rootRow.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })
+      )
+    })
+    const expandBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="tree-expand-subtree"]'
+    )
+    expect(expandBtn).not.toBeNull()
+    act(() => {
+      expandBtn?.click()
+    })
+    expect(
+      container
+        .querySelector('[role="treeitem"][data-page-id="root"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('true')
+    expect(
+      container
+        .querySelector('[role="treeitem"][data-page-id="mid"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('true')
+    expect(container.querySelector('[data-page-id="leaf"]')).not.toBeNull()
+
+    // Right-click expanded root and trigger Collapse subtree -> root itself collapses and hides descendants.
+    act(() => {
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="root"] > div') as HTMLElement
+      ).dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })
+      )
+    })
+    const collapseBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="tree-collapse-subtree"]'
+    )
+    expect(collapseBtn).not.toBeNull()
+    act(() => {
+      collapseBtn?.click()
+    })
+    expect(
+      container
+        .querySelector('[role="treeitem"][data-page-id="root"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('false')
+    expect(container.querySelector('[data-page-id="mid"]')).toBeNull()
+    expect(container.querySelector('[data-page-id="leaf"]')).toBeNull()
+  })
+
+  it('WP-3A fix #3: Move to excludes the selected page and all descendants while keeping valid targets', async () => {
+    const pages = [
+      summary('p', { title: 'Parent Folder', position: 0 }),
+      summary('child', { title: 'Child Page', parentId: 'p', position: 0 }),
+      summary('grandchild', { title: 'Grandchild Page', parentId: 'child', position: 0 }),
+      summary('sibling', { title: 'Valid Sibling', position: 1 })
+    ]
+    const onMoveTo = mock(async () => true)
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={makeHooks({ onMoveTo })}
+      />
+    )
+
+    act(() => {
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="p"] > div') as HTMLElement
+      ).dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })
+      )
+    })
+
+    const moveToTrigger = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((el) => el.textContent?.includes('Move to'))
+    expect(moveToTrigger).not.toBeNull()
+    await act(async () => {
+      moveToTrigger?.focus()
+      moveToTrigger?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+    })
+
+    const menuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    const texts = menuItems.map((el) => el.textContent ?? '')
+    expect(texts.some((t) => t.includes('Valid Sibling'))).toBe(true)
+    expect(texts.some((t) => t.includes('Parent Folder'))).toBe(false)
+    expect(texts.some((t) => t.includes('Child Page'))).toBe(false)
+    expect(texts.some((t) => t.includes('Grandchild Page'))).toBe(false)
+
+    const validItem = menuItems.find((el) => el.textContent?.includes('Valid Sibling'))
+    act(() => {
+      validItem?.click()
+    })
+    expect(onMoveTo).toHaveBeenCalledTimes(1)
+    expect(onMoveTo).toHaveBeenCalledWith('p', 'sibling')
+  })
+
+  it('WP-3A fix #4: page menu hides unsupported child types while root menu preserves all root types', async () => {
+    const pages = [
+      summary('p', { title: 'Parent Folder', position: 0 }),
+      summary('c', { title: 'Existing Child', parentId: 'p', position: 0 })
+    ]
+    const onCreateRoot = mock(() => {})
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId={null}
+        onOpen={() => {}}
+        hooks={makeHooks()}
+        onCreateRoot={onCreateRoot}
+      />
+    )
+
+    // 1. Page context menu: New child hides Code/File/Render and shows Rich/HTML/Diagram/Markdown.
+    act(() => {
+      ;(
+        container.querySelector('[role="treeitem"][data-page-id="p"] > div') as HTMLElement
+      ).dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 20 })
+      )
+    })
+    const pageChildTrigger = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((el) => el.textContent?.includes('Insert child note'))
+    expect(pageChildTrigger).toBeDefined()
+    await act(async () => {
+      pageChildTrigger?.focus()
+      pageChildTrigger?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const pageChildTexts = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].map((el) => el.textContent ?? '')
+    expect(pageChildTexts.some((t) => t.includes('New child Rich Note'))).toBe(true)
+    expect(pageChildTexts.some((t) => t.includes('New child Code Note'))).toBe(false)
+    expect(pageChildTexts.some((t) => t.includes('New child Document'))).toBe(false)
+    expect(pageChildTexts.some((t) => t.includes('New child Render Note'))).toBe(false)
+
+    // 2. Root context menu (empty space): preserves Code/File/Render creation via onCreateRoot.
+    act(() => {
+      ;(container.querySelector('[data-testid="page-tree"]') as HTMLElement).dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 })
+      )
+    })
+    const rootChildTrigger = [
+      ...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((el) => el.textContent?.includes('Insert child note'))
+    expect(rootChildTrigger).toBeDefined()
+    await act(async () => {
+      rootChildTrigger?.focus()
+      rootChildTrigger?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const rootItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    const codeItem = rootItems.find((el) => el.textContent?.includes('New child Code Note'))
+    expect(codeItem).toBeDefined()
+    act(() => {
+      codeItem?.click()
+    })
+    expect(onCreateRoot).toHaveBeenCalledTimes(1)
+    expect(onCreateRoot).toHaveBeenCalledWith('code')
+  })
+
+  it('WP-3A fix #5: single-page paste skips onRefreshPages on success and keeps cut state on failure', async () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('dest', { title: 'Destination', position: 1 })
+    ]
+    const onDropMove = mock(async () => false)
+    const onRefreshPages = mock(() => {})
+    const container = mountTree(
+      <PageTreeComp
+        pages={pages}
+        activePageId="dest"
+        onOpen={() => {}}
+        hooks={makeHooks({ onDropMove, onRefreshPages })}
+      />
+    )
+    const rowA = container.querySelector('[role="treeitem"][data-page-id="a"]') as HTMLElement
+    const rowDest = container.querySelector('[role="treeitem"][data-page-id="dest"]') as HTMLElement
+
+    act(() => {
+      ;(rowA.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true })
+      )
+      rowA.focus()
+      rowA.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true })
+      )
+    })
+    expect(rowA.getAttribute('data-cut')).toBe('true')
+
+    act(() => {
+      ;(rowDest.firstElementChild as HTMLElement).dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true })
+      )
+    })
+    await act(async () => {
+      rowDest.focus()
+      rowDest.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+
+    // Failure keeps clipboard armed and skips redundant refresh.
+    expect(onDropMove).toHaveBeenCalledTimes(1)
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+    expect(rowA.getAttribute('data-cut')).toBe('true')
   })
 })
 

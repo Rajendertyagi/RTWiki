@@ -63,22 +63,11 @@ interface TreeContextMenuProps {
   isTemplate?: boolean
   /** Current snippet marking of the target page; drives the check-state item. */
   isSnippet?: boolean
-  /**
-   * Effective display sort for the target page's children (plan Phase 12):
-   * its per-branch override when set, else the global sort. Drives the
-   * check mark in the "Sort children by" submenu.
-   */
+  /** Effective child sort for the target page (override or global). */
   branchSort?: TreeSort
-  /**
-   * True while the target page's sibling branch is sorted by anything other
-   * than Manual (plan Phase 12): Move up/down are disabled because their
-   * positional math assumes manual order.
-   */
+  /** True when the sibling branch is non-manual; disables Move up/down. */
   positionalMovesDisabled?: boolean
-  /**
-   * True while the internal cut clipboard is empty (plan Phase 13):
-   * the Paste item is disabled because there is nothing to paste.
-   */
+  /** True when the internal cut clipboard is empty; disables Paste. */
   pasteDisabled?: boolean
   moveTargets: MoveTarget[]
   onAction: (action: string) => void
@@ -117,10 +106,15 @@ function capitalize(value: string): string {
   return value.length === 0 ? value : `${value.charAt(0).toUpperCase()}${value.slice(1)}`
 }
 
-function buildTypeItems(kind: 'after' | 'child'): ReadonlyArray<TypeItem> {
+function buildTypeItems(
+  kind: 'after' | 'child',
+  onlySupportsCreateChild = false
+): ReadonlyArray<TypeItem> {
   const labelPrefix = kind === 'after' ? 'newAfter' : 'newChild'
   return Object.values(PAGE_TYPE_REGISTRY)
-    .filter((meta) => meta.editor !== null)
+    .filter(
+      (meta) => meta.editor !== null && (!onlySupportsCreateChild || meta.supportsCreateChild)
+    )
     .map((meta) => {
       const cap = capitalize(meta.id)
       const labelKey = `${labelPrefix}${cap}Page` as keyof typeof UI_TEXT
@@ -141,6 +135,7 @@ function buildTypeItems(kind: 'after' | 'child'): ReadonlyArray<TypeItem> {
 
 const AFTER_ITEMS: ReadonlyArray<TypeItem> = buildTypeItems('after')
 const CHILD_ITEMS: ReadonlyArray<TypeItem> = buildTypeItems('child')
+const PAGE_CHILD_ITEMS: ReadonlyArray<TypeItem> = buildTypeItems('child', true)
 
 // One general import entry: the file picker accepts every format the server's
 // ingest pipeline supports, so no per-format menu items are needed.
@@ -280,7 +275,9 @@ export function TreeContextMenu({
             {UI_TEXT.newChildSubmenu}
           </Menu.Sub.Item>
         </Menu.Sub.Target>
-        <Menu.Sub.Dropdown>{renderTypeItems(CHILD_ITEMS)}</Menu.Sub.Dropdown>
+        <Menu.Sub.Dropdown>
+          {renderTypeItems(isRoot ? CHILD_ITEMS : PAGE_CHILD_ITEMS)}
+        </Menu.Sub.Dropdown>
       </Menu.Sub>
       <Menu.Item
         leftSection={<IconEdit size={16} />}

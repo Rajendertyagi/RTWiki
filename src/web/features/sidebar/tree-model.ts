@@ -169,35 +169,52 @@ export function buildDescendantChecker(
 }
 
 /**
- * Drops any id whose ancestor is also in `ids`, preserving input order and
- * unknown ids. Cycle-safe via a per-walk visited set.
+ * Drops any id whose ancestor is also in `ids` using an existing `pageById`
+ * map (O(D * depth), zero O(N) map rebuild). Cycle-safe via a visited set.
  */
-export function dedupeAncestorIds(pages: readonly PageSummary[], ids: readonly string[]): string[] {
+export function dedupeAncestorIdsWithMap(
+  pageById: ReadonlyMap<string, PageSummary>,
+  ids: readonly string[]
+): string[] {
   const set = new Set(ids)
-  const parents = parentMap(pages)
   return ids.filter((id) => {
-    let cursor = parents.get(id) ?? null
+    let cursor = pageById.get(id)?.parentId ?? null
     const visited = new Set<string>([id])
     while (cursor !== null && !visited.has(cursor)) {
       if (set.has(cursor)) return false
       visited.add(cursor)
-      cursor = parents.get(cursor) ?? null
+      cursor = pageById.get(cursor)?.parentId ?? null
     }
     return true
   })
 }
 
-/** Depth-first page ids in manual forest order. */
-export function flattenForestOrder(pages: readonly PageSummary[]): string[] {
+/**
+ * Drops any id whose ancestor is also in `ids`, preserving input order and
+ * unknown ids. Cycle-safe via a per-walk visited set.
+ */
+export function dedupeAncestorIds(pages: readonly PageSummary[], ids: readonly string[]): string[] {
+  const map = new Map<string, PageSummary>()
+  for (const page of pages) map.set(page.id, page)
+  return dedupeAncestorIdsWithMap(map, ids)
+}
+
+/** Depth-first page ids of an already-assembled forest. */
+export function flattenForest(nodes: readonly ForestNode[]): string[] {
   const ids: string[] = []
-  const walk = (nodes: readonly ForestNode[]): void => {
-    for (const node of nodes) {
+  const walk = (list: readonly ForestNode[]): void => {
+    for (const node of list) {
       ids.push(node.page.id)
       walk(node.children)
     }
   }
-  walk(buildForest(pages))
+  walk(nodes)
   return ids
+}
+
+/** Depth-first page ids in manual forest order. */
+export function flattenForestOrder(pages: readonly PageSummary[]): string[] {
+  return flattenForest(buildForest(pages))
 }
 
 /**
@@ -329,6 +346,53 @@ export function ancestorChain(pages: readonly PageSummary[], pageId: string): Se
   return chain
 }
 
+export interface TreeFilterState {
+  readonly allowedSelectionIds: Set<string>
+  readonly filterMatchDescendantMap: Map<string, number>
+  readonly hasFilterMatches: boolean
+}
+
+/**
+ * Computes allowed selection ids, collapsed-parent filter-match badge counts,
+ * and match existence in a single O(N * depth) pass using an existing `pageById`
+ * map (avoiding duplicate scans and map builds on every search keystroke).
+ */
+export function computeTreeFilterState(
+  pages: readonly PageSummary[],
+  pageById: ReadonlyMap<string, PageSummary>,
+  trimmedFilter: string,
+  filterMode: 'hide' | 'dim'
+): TreeFilterState {
+  if (trimmedFilter.length === 0) {
+    return {
+      allowedSelectionIds: new Set(pageById.keys()),
+      filterMatchDescendantMap: new Map<string, number>(),
+      hasFilterMatches: true
+    }
+  }
+  const q = trimmedFilter.toLowerCase()
+  const hideMode = filterMode === 'hide'
+  const allowedSelectionIds = hideMode ? new Set<string>() : new Set(pageById.keys())
+  const filterMatchDescendantMap = new Map<string, number>()
+  let hasFilterMatches = false
+
+  for (const page of pages) {
+    if (!(page.title || UI_TEXT.untitledPage).toLowerCase().includes(q)) continue
+    hasFilterMatches = true
+    if (hideMode) allowedSelectionIds.add(page.id)
+    let cursor = page.parentId ?? null
+    const visited = new Set<string>([page.id])
+    while (cursor !== null && !visited.has(cursor)) {
+      visited.add(cursor)
+      if (hideMode) allowedSelectionIds.add(cursor)
+      filterMatchDescendantMap.set(cursor, (filterMatchDescendantMap.get(cursor) ?? 0) + 1)
+      cursor = pageById.get(cursor)?.parentId ?? null
+    }
+  }
+
+  return { allowedSelectionIds, filterMatchDescendantMap, hasFilterMatches }
+}
+
 /**
  * Computes the set of living page ids eligible to remain selected.
  * In `hide` filter mode, only pages matching the filter (plus their ancestors
@@ -339,23 +403,9 @@ export function computeAllowedSelectionIds(
   trimmedFilter: string,
   filterMode: 'hide' | 'dim'
 ): Set<string> {
-  if (filterMode !== 'hide' || trimmedFilter.length === 0) {
-    return new Set(pages.map((p) => p.id))
-  }
-  const q = trimmedFilter.toLowerCase()
-  const parents = parentMap(pages)
-  const allowed = new Set<string>()
-  for (const page of pages) {
-    if (!(page.title || UI_TEXT.untitledPage).toLowerCase().includes(q)) continue
-    let cursor: string | null = page.id
-    const visited = new Set<string>()
-    while (cursor !== null && !visited.has(cursor)) {
-      visited.add(cursor)
-      allowed.add(cursor)
-      cursor = parents.get(cursor) ?? null
-    }
-  }
-  return allowed
+  const map = new Map<string, PageSummary>()
+  for (const page of pages) map.set(page.id, page)
+  return computeTreeFilterState(pages, map, trimmedFilter, filterMode).allowedSelectionIds
 }
 
 export interface TreeDropValidationContext {
@@ -365,6 +415,8 @@ export interface TreeDropValidationContext {
   treeSort: TreeSort
   branchSorts: ReadonlyMap<string, TreeSort>
   hasBatchMove: boolean
+  /** Optional pre-built manual forest to avoid rebuilding on drop. */
+  manualForest?: readonly ForestNode[]
 }
 
 /**
@@ -377,7 +429,7 @@ function validateDropTargets(
   parentId: string | null
 ): string[] | null {
   if (effectiveTreeSort(parentId, ctx.treeSort, ctx.branchSorts) !== 'manual') return null
-  const deduped = dedupeAncestorIds(ctx.pages, dragIds)
+  const deduped = dedupeAncestorIdsWithMap(ctx.pageById, dragIds)
   if (deduped.length === 0) return null
   if (deduped.length > 1 && !ctx.hasBatchMove) return null
   const allValid = deduped.every((id) => {
@@ -416,6 +468,9 @@ export function planValidatedTreeDrop(
     .map((p) => p.id)
 
   const orderSet = new Set(deduped)
-  const orderedIds = flattenForestOrder(ctx.pages).filter((id) => orderSet.has(id))
+  const flatOrder = ctx.manualForest
+    ? flattenForest(ctx.manualForest)
+    : flattenForestOrder(ctx.pages)
+  const orderedIds = flatOrder.filter((id) => orderSet.has(id))
   return planBatchDropMoves(siblingIds, orderedIds, parentId, index)
 }
