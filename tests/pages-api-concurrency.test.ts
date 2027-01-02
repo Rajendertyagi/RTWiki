@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import type { Page } from '../src/shared/contracts/pages.js'
+import { MAX_BATCH_MOVE_PAGES } from '../src/shared/constants/index.js'
+import type { BatchMovePageInput, Page } from '../src/shared/contracts/pages.js'
 import { pageDocumentToSummary } from '../src/shared/schemas/pages.js'
 import {
   FileNoteAmbiguousUploadError,
@@ -7,6 +8,7 @@ import {
 } from '../src/web/features/file-note/file-note-api.js'
 import type { Scheduler } from '../src/web/features/rich-editor/autosave-controller.js'
 import { createAutosaveController } from '../src/web/features/rich-editor/autosave-controller.js'
+import { ApiError } from '../src/web/services/http.js'
 import * as api from '../src/web/services/pages-api.js'
 import {
   __resetConflictsForTests,
@@ -733,5 +735,70 @@ describe('pages-api write concurrency', () => {
     const nextSaved = await api.updatePage(id, { content: 'real edit' })
     expect(nextSaved.version).toBe(5)
     expect((calls.at(-1)?.body as { version?: number })?.version).toBe(4)
+  })
+  it('rejects oversized explicit-order batchMovePages without sending any request', async () => {
+    const oversized: BatchMovePageInput[] = Array.from(
+      { length: MAX_BATCH_MOVE_PAGES + 1 },
+      (_, idx) => ({
+        id: `20000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+        newParentId: null,
+        newPosition: idx
+      })
+    )
+    responder = () => {
+      throw new Error('fetch should not be called for oversized explicit-order batchMovePages')
+    }
+
+    let caught: unknown = null
+    try {
+      await api.batchMovePages(oversized, undefined, { preserveSubtrees: false })
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(400)
+    expect((caught as ApiError).code).toBe('invalid_request')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('sends explicit-order batchMovePages up to MAX_BATCH_MOVE_PAGES in a single request and still chunks default moves', async () => {
+    const exactLimit: BatchMovePageInput[] = Array.from(
+      { length: MAX_BATCH_MOVE_PAGES },
+      (_, idx) => ({
+        id: `30000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`,
+        newParentId: null,
+        newPosition: idx
+      })
+    )
+    responder = (call) => {
+      const body = call.body as { moves: BatchMovePageInput[]; preserveSubtrees?: boolean }
+      return jsonResponse(200, { movedIds: body.moves.map((m) => m.id) })
+    }
+
+    const explicitMoved = await api.batchMovePages(exactLimit, undefined, {
+      preserveSubtrees: false
+    })
+    expect(explicitMoved).toHaveLength(MAX_BATCH_MOVE_PAGES)
+    expect(calls).toHaveLength(1)
+    expect((calls[0]?.body as { preserveSubtrees?: boolean } | undefined)?.preserveSubtrees).toBe(
+      false
+    )
+
+    calls = []
+    const oversizedDefault: BatchMovePageInput[] = [
+      ...exactLimit,
+      {
+        id: '30000000-0000-0000-0000-000000009999',
+        newParentId: null,
+        newPosition: MAX_BATCH_MOVE_PAGES
+      }
+    ]
+    const defaultMoved = await api.batchMovePages(oversizedDefault)
+    expect(defaultMoved).toHaveLength(MAX_BATCH_MOVE_PAGES + 1)
+    expect(calls).toHaveLength(2)
+    expect(
+      (calls[0]?.body as { preserveSubtrees?: boolean } | undefined)?.preserveSubtrees
+    ).toBeUndefined()
   })
 })

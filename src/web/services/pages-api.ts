@@ -423,19 +423,43 @@ export interface BatchMoveOptions {
   preserveSubtrees?: boolean
 }
 
-/** Moves pages via chunked atomic POST /api/pages/batch-move calls. */
+/**
+ * Moves pages via POST /api/pages/batch-move.
+ *
+ * When `preserveSubtrees` is false (explicit-order keyboard moves), all moves
+ * must commit in one server transaction so a partial move can never happen;
+ * lists exceeding `MAX_BATCH_MOVE_PAGES` are rejected before sending any request.
+ */
 export async function batchMovePages(
   moves: BatchMovePageInput[],
   signal?: AbortSignal,
   options?: BatchMoveOptions
 ): Promise<string[]> {
-  const movedIds: string[] = []
   const explicitOrder = options?.preserveSubtrees === false
+  if (explicitOrder) {
+    if (moves.length === 0) return []
+    if (moves.length > MAX_BATCH_MOVE_PAGES) {
+      throw new ApiError({
+        status: 400,
+        code: 'invalid_request',
+        message: `Cannot move more than ${MAX_BATCH_MOVE_PAGES} pages in a single explicit-order operation.`,
+        retryable: false
+      })
+    }
+    const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
+      method: 'POST',
+      json: { moves, preserveSubtrees: false },
+      signal,
+      fallbackError: 'Failed to move pages'
+    })
+    return data.movedIds
+  }
+  const movedIds: string[] = []
   for (let start = 0; start < moves.length; start += MAX_BATCH_MOVE_PAGES) {
     const chunk = moves.slice(start, start + MAX_BATCH_MOVE_PAGES)
     const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
       method: 'POST',
-      json: explicitOrder ? { moves: chunk, preserveSubtrees: false } : { moves: chunk },
+      json: { moves: chunk },
       signal,
       fallbackError: 'Failed to move pages'
     })
