@@ -282,6 +282,36 @@ describe('flush gate runs before creation (no orphan on refusal)', () => {
       mounted.cleanup()
     }
   })
+
+  it('refusing gate: movePagesBatch returns false, issues no request, and leaves mutationStatus idle', async () => {
+    gateAllows = false
+    let batchMovePosts = 0
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url === '/api/pages/batch-move') {
+        batchMovePosts += 1
+        return Promise.resolve(jsonResponse({ movedIds: ['parent'], total: 1 }))
+      }
+      if (url.startsWith('/api/pages')) {
+        return Promise.resolve(jsonResponse({ pages: [pageDocumentToSummary(PARENT)], total: 1 }))
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${url}`))
+    }) as typeof fetch
+
+    const mounted = await mount()
+    try {
+      const result = await call(() =>
+        mounted.controller().movePagesBatch([{ id: 'parent', newParentId: null, newPosition: 0 }], {
+          preserveSubtrees: false
+        })
+      )
+      expect(result).toBe(false)
+      expect(batchMovePosts).toBe(0)
+      expect(mounted.controller().mutationStatus).toBe('idle')
+    } finally {
+      mounted.cleanup()
+    }
+  })
 })
 
 /**

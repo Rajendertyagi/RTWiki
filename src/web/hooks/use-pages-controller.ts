@@ -400,11 +400,11 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
       options?: { preserveSubtrees?: boolean }
     ): Promise<boolean> => {
       const startGen = getLifecycleGeneration()
-      setMutationStatus('saving')
-      setMutationError(null)
       try {
         if (!(await flushGate())) return false
         if (getLifecycleGeneration() !== startGen) return false
+        setMutationStatus('saving')
+        setMutationError(null)
         const movedIds = await api.batchMovePages(moves, undefined, options)
         if (getLifecycleGeneration() !== startGen) return false
         setMutationStatus('saved')

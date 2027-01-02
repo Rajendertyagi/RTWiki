@@ -103,17 +103,19 @@ export function useTreeMoves({
     async (
       moves: BatchMovePageInput[],
       options?: { preserveSubtrees?: boolean }
-    ): Promise<boolean> => {
-      if (moves.length === 0 || moveInFlightRef.current) return false
+    ): Promise<'ok' | 'failed' | 'skipped'> => {
+      if (moves.length === 0 || moveInFlightRef.current) return 'skipped'
       moveInFlightRef.current = true
       try {
         if (moves.length === 1) {
           const only = moves[0]
-          if (only === undefined) return false
-          return await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
+          if (only === undefined) return 'skipped'
+          return (await hooks.onDropMove(only.id, only.newParentId, only.newPosition))
+            ? 'ok'
+            : 'failed'
         }
-        if (!hooks.onDropMoves) return false
-        return await hooks.onDropMoves(moves, options)
+        if (!hooks.onDropMoves) return 'failed'
+        return (await hooks.onDropMoves(moves, options)) ? 'ok' : 'failed'
       } finally {
         moveInFlightRef.current = false
       }
@@ -131,6 +133,7 @@ export function useTreeMoves({
       parentId: string | null
       index: number
     }): Promise<void> => {
+      if (moveInFlightRef.current) return
       const moves = planValidatedTreeDrop(
         {
           pages: pagesRef.current,
@@ -147,8 +150,8 @@ export function useTreeMoves({
       )
       if (moves.length === 0) return
       if (parentId !== null) expandPage(parentId)
-      const ok = await executeMoves(moves)
-      if (ok && (moves.length > 1 || (treeRef.current?.selectedIds.size ?? 0) > 0)) {
+      const status = await executeMoves(moves)
+      if (status === 'ok' && (moves.length > 1 || (treeRef.current?.selectedIds.size ?? 0) > 0)) {
         clearSelection()
       }
     },
@@ -189,6 +192,7 @@ export function useTreeMoves({
 
   const applyHierarchyMove = useCallback(
     async (direction: 'indent' | 'outdent'): Promise<void> => {
+      if (moveInFlightRef.current) return
       const targets = hierarchyTargetIds()
       if (targets.length === 0) return
 
@@ -228,8 +232,9 @@ export function useTreeMoves({
       if (planned.length === 0) return
       if (planned.length > 1 && !hooks.onDropMoves) return
 
-      const ok = await executeMoves(planned, { preserveSubtrees: false })
-      if (!ok) {
+      const status = await executeMoves(planned, { preserveSubtrees: false })
+      if (status === 'skipped') return
+      if (status === 'failed') {
         hooks.onRefreshPages?.()
         clearSelection()
         return
@@ -270,6 +275,7 @@ export function useTreeMoves({
 
   const pasteClipboard = useCallback(
     async (destinationId: string | null): Promise<void> => {
+      if (moveInFlightRef.current) return
       const clip = clipboardRef.current
       if (!clip) return
       const byId = pageByIdRef.current
@@ -287,8 +293,9 @@ export function useTreeMoves({
         newParentId: destinationId,
         newPosition: Number.MAX_SAFE_INTEGER
       }))
-      const ok = await executeMoves(moves)
-      if (!ok) {
+      const status = await executeMoves(moves)
+      if (status === 'skipped') return
+      if (status === 'failed') {
         if (ordered.length === 1) hooks.onRefreshPages?.()
         return
       }

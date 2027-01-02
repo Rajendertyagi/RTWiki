@@ -2265,6 +2265,58 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(otherRow).not.toBeNull()
     expect(otherRow?.getAttribute('data-dimmed')).toBe('true')
   })
+
+  it('overlapping Ctrl+ArrowRight key-repeat while a move is in flight is skipped without triggering onRefreshPages', async () => {
+    const pages = [
+      summary('a', { title: 'Alpha', position: 0 }),
+      summary('b', { title: 'Beta', position: 1 })
+    ]
+    let resolveMove: ((value: boolean) => void) | undefined
+    const onDropMove = mock(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveMove = resolve
+        })
+    )
+    const onRefreshPages = mock(() => {})
+
+    const hooks = makeHooks({ onDropMove, onRefreshPages })
+    const container = mountTree(
+      <PageTreeComp pages={pages} activePageId="b" onOpen={() => {}} hooks={hooks} />
+    )
+
+    const rowB = container.querySelector<HTMLElement>('[role="treeitem"][data-page-id="b"]')
+    expect(rowB).not.toBeNull()
+
+    act(() => {
+      ;(rowB?.firstElementChild as HTMLElement | null)?.dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, ctrlKey: true })
+      )
+    })
+
+    await act(async () => {
+      rowB?.focus()
+      rowB?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+      // Second overlapping press while the first move is still pending must be skipped cleanly.
+      rowB?.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+
+    expect(onDropMove).toHaveBeenCalledTimes(1)
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+    expect(rowB?.getAttribute('aria-selected')).toBe('true')
+
+    await act(async () => {
+      resolveMove?.(true)
+      await Promise.resolve()
+    })
+    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+  })
 })
 
 function PrefetchHookProbe({
