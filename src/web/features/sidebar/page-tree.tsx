@@ -756,19 +756,18 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
     ]
   )
 
-  const allMoveTargets = useMemo(() => buildMoveTargets(forest), [forest])
   const menuPageId = contextMenu?.kind === 'page' ? contextMenu.pageId : null
   const menuPage = menuPageId !== null ? pageById.get(menuPageId) : undefined
   const menuParentId = menuPage?.parentId ?? null
   const menuMoveTargets = useMemo(
     () =>
       menuPageId !== null
-        ? allMoveTargets.filter(
-            (t) =>
-              t.id !== menuPageId && t.id !== menuParentId && !descendantChecker(menuPageId, t.id)
-          )
+        ? buildMoveTargets(forest, {
+            excludeSubtreeId: menuPageId,
+            excludeParentId: menuParentId
+          })
         : [],
-    [menuPageId, menuParentId, allMoveTargets, descendantChecker]
+    [menuPageId, menuParentId, forest]
   )
   const menuBranchSort =
     menuPageId !== null ? effectiveTreeSort(menuPageId, treeSort, branchSorts) : undefined

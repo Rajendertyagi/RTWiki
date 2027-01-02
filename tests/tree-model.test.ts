@@ -4,6 +4,7 @@ import { PAGE_TYPES } from '@rtwiki/shared/schemas/pages'
 import { adjustMoveIndex } from 'react-arborist'
 import { pageTypeLabel } from '../src/web/components/page-type-badge.js'
 import { PAGE_TYPE_REGISTRY } from '../src/web/features/pages/page-type-registry.js'
+import { buildMoveTargets } from '../src/web/features/sidebar/page-tree-helpers.js'
 import {
   buildDescendantChecker,
   buildForest,
@@ -521,5 +522,37 @@ describe('tree-model: migrated HTML & page-type invariants', () => {
     expect(computeTreeFilterState(pages, byId, 'guide', 'hide').matchCount).toBe(2)
     expect(computeTreeFilterState(pages, byId, 'guide', 'dim').matchCount).toBe(2)
     expect(computeTreeFilterState(pages, byId, 'missing', 'dim').matchCount).toBe(0)
+  })
+  it('buildMoveTargets caps ancestor paths in O(1) per node on deep chains and prunes excluded subtrees', () => {
+    const depth = 6000
+    const chain: PageSummary[] = []
+    for (let i = 0; i < depth; i++) {
+      chain.push(
+        summary(`n-${i}`, {
+          title: `Level ${i}`,
+          parentId: i === 0 ? null : `n-${i - 1}`,
+          position: 0
+        })
+      )
+    }
+    const deepForest = buildForest(chain)
+    const targets = buildMoveTargets(deepForest)
+    expect(targets).toHaveLength(depth)
+    expect(targets[0]?.path).toBeUndefined()
+    expect(targets[1]?.path).toBe('Level 0')
+    expect(targets[2]?.path).toBe('Level 0 / Level 1')
+    expect(targets[3]?.path).toBe('Level 0 / Level 1 / Level 2')
+    expect(targets[4]?.path).toBe('Level 0 / … / Level 2 / Level 3')
+    expect(targets[depth - 1]?.path).toBe('Level 0 / … / Level 5997 / Level 5998')
+    expect(targets[depth - 1]?.searchText).toBe(
+      'level 5999 (rich note) level 0 / … / level 5997 / level 5998'
+    )
+
+    // Excluding a subtree + current parent prunes the entire tail in one pass.
+    const pruned = buildMoveTargets(deepForest, {
+      excludeSubtreeId: 'n-3',
+      excludeParentId: 'n-2'
+    })
+    expect(pruned.map((t) => t.id)).toEqual(['n-0', 'n-1'])
   })
 })

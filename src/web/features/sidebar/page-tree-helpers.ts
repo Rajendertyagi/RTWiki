@@ -38,31 +38,98 @@ export function typeFromAction(action: string): PageType | null {
   return null
 }
 
-/** Builds depth-first move-target options from an already-memoized forest with ancestor paths. */
-export function buildMoveTargets(forest: readonly ForestNode[]): MoveTarget[] {
+export interface BuildMoveTargetsOptions {
+  /** Excludes this page and its entire subtree from the returned targets. */
+  excludeSubtreeId?: string | null
+  /** Excludes this page (typically the current parent) while still visiting its children. */
+  excludeParentId?: string | null
+}
+
+/**
+ * Formats a bounded ancestor breadcrumb in O(1) time and memory regardless of
+ * tree depth: up to 3 ancestors verbatim (`A / B / C`), deeper paths capped as
+ * `Root / … / Grandparent / Parent`.
+ */
+function formatBoundedAncestorPath(
+  depth: number,
+  rootTitle: string | undefined,
+  prevTitle: string | undefined,
+  parentTitle: string | undefined
+): string | undefined {
+  if (depth <= 0 || parentTitle === undefined) return undefined
+  if (depth === 1) return parentTitle
+  if (depth === 2) return `${prevTitle} / ${parentTitle}`
+  if (depth === 3) return `${rootTitle} / ${prevTitle} / ${parentTitle}`
+  return `${rootTitle} / … / ${prevTitle} / ${parentTitle}`
+}
+
+/**
+ * Builds depth-first move-target options from an already-memoized forest with
+ * bounded O(1)-per-node ancestor paths. Intended to run lazily only when a
+ * page context menu is open.
+ */
+export function buildMoveTargets(
+  forest: readonly ForestNode[],
+  options?: BuildMoveTargetsOptions
+): MoveTarget[] {
+  const excludeSubtreeId = options?.excludeSubtreeId ?? null
+  const excludeParentId = options?.excludeParentId ?? null
   const targets: MoveTarget[] = []
-  const stack: Array<{ node: ForestNode; ancestors: readonly string[] }> = []
+  const stack: Array<{
+    node: ForestNode
+    depth: number
+    rootTitle: string | undefined
+    prevTitle: string | undefined
+    parentTitle: string | undefined
+  }> = []
   for (let i = forest.length - 1; i >= 0; i--) {
     const root = forest[i]
-    if (root) stack.push({ node: root, ancestors: [] })
+    if (root) {
+      stack.push({
+        node: root,
+        depth: 0,
+        rootTitle: undefined,
+        prevTitle: undefined,
+        parentTitle: undefined
+      })
+    }
   }
   while (stack.length > 0) {
     const current = stack.pop()
     if (!current) continue
+    const id = current.node.page.id
+    if (id === excludeSubtreeId) continue
     const title = current.node.page.title || UI_TEXT.untitledPage
-    const label = `${title} (${pageTypeLabel(current.node.page.pageType)})`
-    const path = current.ancestors.length > 0 ? current.ancestors.join(' / ') : undefined
-    targets.push({
-      id: current.node.page.id,
-      label,
-      ...(path !== undefined ? { path } : {}),
-      searchText: (path !== undefined ? `${label} ${path}` : label).toLowerCase()
-    })
+    if (id !== excludeParentId) {
+      const label = `${title} (${pageTypeLabel(current.node.page.pageType)})`
+      const path = formatBoundedAncestorPath(
+        current.depth,
+        current.rootTitle,
+        current.prevTitle,
+        current.parentTitle
+      )
+      targets.push({
+        id,
+        label,
+        ...(path !== undefined ? { path } : {}),
+        searchText: (path !== undefined ? `${label} ${path}` : label).toLowerCase()
+      })
+    }
     if (current.node.children.length > 0) {
-      const nextAncestors = [...current.ancestors, title]
+      const nextDepth = current.depth + 1
+      const nextRootTitle = current.depth === 0 ? title : current.rootTitle
+      const nextPrevTitle = current.parentTitle
       for (let i = current.node.children.length - 1; i >= 0; i--) {
         const child = current.node.children[i]
-        if (child) stack.push({ node: child, ancestors: nextAncestors })
+        if (child) {
+          stack.push({
+            node: child,
+            depth: nextDepth,
+            rootTitle: nextRootTitle,
+            prevTitle: nextPrevTitle,
+            parentTitle: title
+          })
+        }
       }
     }
   }
