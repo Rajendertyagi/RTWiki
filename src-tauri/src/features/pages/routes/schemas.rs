@@ -149,7 +149,8 @@ impl utoipa::PartialSchema for BatchMoveBody {
             },
             "required": ["newParentId", "newPosition", "id"]
           }
-        }
+        },
+        "preserveSubtrees": {"type": "boolean"}
       },
       "required": ["moves"]
     }))

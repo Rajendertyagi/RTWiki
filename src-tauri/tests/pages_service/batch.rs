@@ -391,5 +391,58 @@ async fn batch_restore_410_rolls_back() {
   shutdown(worker).await;
 }
 
+#[tokio::test]
+async fn batch_move_explicit_order_parent_child_outdent_and_rollback() {
+  let _guard = MIGRATION_LOCK.lock().await;
+  let temp = TempDir::new();
+  let worker = start_worker(&temp).await;
+
+  let root = service::create_page(&worker, &create_input("Root", PageType::Rich, ""))
+    .await
+    .expect("root");
+  let mut p_in = create_input("Parent", PageType::Rich, "");
+  p_in.parent_id = Some(root.id.clone());
+  let parent = service::create_page(&worker, &p_in).await.expect("parent");
+  let mut c_in = create_input("Child", PageType::Rich, "");
+  c_in.parent_id = Some(parent.id.clone());
+  let child = service::create_page(&worker, &c_in).await.expect("child");
+
+  // Explicit-order mode (preserve_subtrees = false): parent+child outdent both become root siblings.
+  let moved = service::move_pages_with_options(
+    &worker,
+    &[
+      BatchMovePageInput { id: parent.id.clone(), new_parent_id: None, new_position: 1 },
+      BatchMovePageInput { id: child.id.clone(), new_parent_id: None, new_position: 2 },
+    ],
+    false,
+  )
+  .await
+  .expect("explicit batch outdent");
+  assert_eq!(moved, vec![parent.id.clone(), child.id.clone()]);
+  let p_after = service::get_page(&worker, &parent.id).await.unwrap().unwrap();
+  let c_after = service::get_page(&worker, &child.id).await.unwrap().unwrap();
+  assert_eq!(p_after.parent_id, None);
+  assert_eq!(c_after.parent_id, None);
+  assert_eq!(p_after.position, 1);
+  assert_eq!(c_after.position, 2);
+
+  // Explicit-order rollback: a later invalid move rolls back the earlier valid move completely.
+  let err = service::move_pages_with_options(
+    &worker,
+    &[
+      BatchMovePageInput { id: parent.id.clone(), new_parent_id: Some(root.id.clone()), new_position: 0 },
+      BatchMovePageInput { id: root.id.clone(), new_parent_id: Some(parent.id.clone()), new_position: 0 },
+    ],
+    false,
+  )
+  .await
+  .expect_err("cycle in explicit batch must roll back");
+  assert!(matches!(err, PageError::Hierarchy { status: 400, .. }), "got {err:?}");
+  let p_rolled = service::get_page(&worker, &parent.id).await.unwrap().unwrap();
+  assert_eq!(p_rolled.parent_id, None, "earlier move must roll back");
+
+  shutdown(worker).await;
+}
+
 // (9) Single restore: expired revision 410 (no mutation), wrong-page
 // revision 410, require_trashed refuses a living page, living undo.

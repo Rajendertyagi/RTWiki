@@ -519,4 +519,59 @@ test.describe('WP-3A React Arborist real-browser audit', () => {
       await deletePages(request, created)
     }
   })
+
+  test('Keyboard outdent: parent + child selection uses explicit batch mode and promotes both to root in Rust backend', async ({
+    page,
+    request
+  }) => {
+    const created: string[] = []
+    try {
+      const root = await createPage(request, stampTitle('OutdentRoot'))
+      const parent = await createPage(request, stampTitle('OutdentParent'), root.id)
+      const child = await createPage(request, stampTitle('OutdentChild'), parent.id)
+      created.push(child.id, parent.id, root.id)
+
+      await page.goto('/')
+      await expect(page.getByTestId('page-tree')).toBeVisible({ timeout: 20_000 })
+      await ensureRowVisible(page, root.id)
+      await rowById(page, root.id).getByTestId('tree-expander').click()
+      await expect(rowById(page, parent.id)).toBeVisible()
+      await rowById(page, parent.id).getByTestId('tree-expander').click()
+      await expect(rowById(page, child.id)).toBeVisible()
+
+      // Select both Parent and Child via Ctrl+Click.
+      await rowById(page, parent.id).click({ modifiers: ['Control'] })
+      await rowById(page, child.id).click({ modifiers: ['Control'] })
+      await expect(page.getByTestId('page-tree')).toHaveAttribute('data-selected-count', '2')
+
+      const batchMovePromise = page.waitForResponse(
+        (res) => res.url().includes('/api/pages/batch-move') && res.request().method() === 'POST'
+      )
+
+      await rowById(page, child.id).focus()
+      await page.keyboard.press('Control+ArrowLeft')
+
+      const moveRes = await batchMovePromise
+      expect(moveRes.status()).toBe(200)
+      const reqBody = moveRes.request().postDataJSON() as {
+        preserveSubtrees?: boolean
+        moves: Array<{ id: string; newParentId: string | null }>
+      }
+      expect(reqBody.preserveSubtrees).toBe(false)
+      expect(reqBody.moves.map((m) => m.id)).toEqual([parent.id, child.id])
+
+      const resBody = (await moveRes.json()) as { movedIds: string[]; total: number }
+      expect(resBody).toEqual({ movedIds: [parent.id, child.id], total: 2 })
+
+      // Verify both Parent and Child are now root siblings in the real Rust backend.
+      const allPages = await listPages(request)
+      const parentAfter = allPages.find((p) => p.id === parent.id)
+      const childAfter = allPages.find((p) => p.id === child.id)
+      expect(parentAfter?.parentId).toBeNull()
+      expect(childAfter?.parentId).toBeNull()
+      expect((parentAfter?.position ?? -1) < (childAfter?.position ?? -1)).toBe(true)
+    } finally {
+      await deletePages(request, created)
+    }
+  })
 })

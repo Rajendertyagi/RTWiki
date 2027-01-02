@@ -304,8 +304,16 @@ impl BatchMovePageInput {
 /// `BatchMovePagesSchema`: 1–[`MAX_BATCH_MOVE_PAGES`] moves committed in
 /// ONE transaction by the service (Round B); all-or-nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct BatchMovePagesInput {
   pub moves: Vec<BatchMovePageInput>,
+  /// When true (default), drops any move whose page is a descendant of another
+  /// moved page so the ancestor carries its subtree (drag-and-drop / paste).
+  /// When false, applies every explicitly requested move in order inside one
+  /// transaction (keyboard indent/outdent).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  #[ts(optional)]
+  pub preserve_subtrees: Option<bool>,
 }
 
 impl BatchMovePagesInput {

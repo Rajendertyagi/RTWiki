@@ -418,17 +418,24 @@ export async function batchRestorePages(ids: string[], signal?: AbortSignal): Pr
   return restoredIds
 }
 
+export interface BatchMoveOptions {
+  /** When false, applies every listed move in order without ancestor dedupe. */
+  preserveSubtrees?: boolean
+}
+
 /** Moves pages via chunked atomic POST /api/pages/batch-move calls. */
 export async function batchMovePages(
   moves: BatchMovePageInput[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: BatchMoveOptions
 ): Promise<string[]> {
   const movedIds: string[] = []
+  const explicitOrder = options?.preserveSubtrees === false
   for (let start = 0; start < moves.length; start += MAX_BATCH_MOVE_PAGES) {
     const chunk = moves.slice(start, start + MAX_BATCH_MOVE_PAGES)
     const data = await requestJson<{ movedIds: string[] }>(`${API_BASE}/pages/batch-move`, {
       method: 'POST',
-      json: { moves: chunk },
+      json: explicitOrder ? { moves: chunk, preserveSubtrees: false } : { moves: chunk },
       signal,
       fallbackError: 'Failed to move pages'
     })

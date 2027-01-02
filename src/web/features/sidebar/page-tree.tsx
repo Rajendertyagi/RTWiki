@@ -611,7 +611,7 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
         ok = await hooks.onDropMove(only.id, only.newParentId, only.newPosition)
       } else {
         if (!hooks.onDropMoves) return
-        ok = await hooks.onDropMoves(planned)
+        ok = await hooks.onDropMoves(planned, { preserveSubtrees: false })
       }
 
       if (!ok) {
@@ -667,7 +667,10 @@ export const PageTree = forwardRef<PageTreeImperative, PageTreeProps>(function P
           }))
         )
       }
-      if (!ok) return
+      if (!ok) {
+        if (onlyId !== undefined) hooks.onRefreshPages?.()
+        return
+      }
       setClipboard(null)
       clearSelection()
     },

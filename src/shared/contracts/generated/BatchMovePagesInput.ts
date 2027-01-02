@@ -5,4 +5,11 @@ import type { BatchMovePageInput } from "./BatchMovePageInput.js";
  * `BatchMovePagesSchema`: 1–[`MAX_BATCH_MOVE_PAGES`] moves committed in
  * ONE transaction by the service (Round B); all-or-nothing.
  */
-export type BatchMovePagesInput = { moves: Array<BatchMovePageInput>, };
+export type BatchMovePagesInput = { moves: Array<BatchMovePageInput>, 
+/**
+ * When true (default), drops any move whose page is a descendant of another
+ * moved page so the ancestor carries its subtree (drag-and-drop / paste).
+ * When false, applies every explicitly requested move in order inside one
+ * transaction (keyboard indent/outdent).
+ */
+preserveSubtrees?: boolean, };

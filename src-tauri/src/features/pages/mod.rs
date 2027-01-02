@@ -42,6 +42,7 @@ pub use service::{
   get_page_or_throw, is_visual_page_type, latest_pre_delete_revision_id, list_backlinks,
   list_outgoing_links, list_page_revisions, list_pages, list_recovery_operations,
   list_trashed_pages, list_tree_pages, log_operation_core, move_page, move_pages,
+  move_pages_with_options,
   page_exists_including_trashed, permanently_delete_page, prune_recovery_data,
   reindex_pages_referencing_attachment, restore_page, restore_pages, search_content_for_page_core,
   soft_delete_page, soft_delete_pages, BacklinkEntry, ConversionInfo, ConvertPageResult,

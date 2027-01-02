@@ -27,7 +27,10 @@ export interface PageTreeControllerHooks {
   /** Positional move used by drag-and-drop (optimistic + rollback). */
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
   /** Atomic batch positional move required for multi-page drag or paste. */
-  onDropMoves?: (moves: BatchMovePageInput[]) => Promise<boolean>
+  onDropMoves?: (
+    moves: BatchMovePageInput[],
+    options?: { preserveSubtrees?: boolean }
+  ) => Promise<boolean>
   /** Authoritative page-list refetch after single-page or keyboard moves. */
   onRefreshPages?: () => void
   /** Opens the OS file picker for a Markdown import (root context menu). */

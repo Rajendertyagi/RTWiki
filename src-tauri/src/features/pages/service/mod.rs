@@ -90,7 +90,10 @@ pub use content::{
 };
 pub use conversion::{can_convert_page, convert_page, ConversionInfo, ConvertPageResult};
 pub use diagrams::edit_diagram_source;
-pub use hierarchy::{duplicate_page, move_page, move_pages, soft_delete_page, soft_delete_pages};
+pub use hierarchy::{
+  duplicate_page, move_page, move_pages, move_pages_with_options, soft_delete_page,
+  soft_delete_pages,
+};
 pub use pages_crud::{
   create_page, create_page_core, create_pages_batch, get_page, get_page_or_throw,
   page_exists_including_trashed, update_page,

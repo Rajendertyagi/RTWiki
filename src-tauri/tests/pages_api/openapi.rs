@@ -126,7 +126,7 @@ const PAGES_SPEC: GroupManifestSpec = GroupManifestSpec {
       request_body: Some(ExpectedRequestBody {
         content_type: "application/json",
         required: true,
-        properties: &["moves"],
+        properties: &["moves", "preserveSubtrees"],
         required_properties: &["moves"],
       }),
       response_statuses: &["200", "400", "404"],

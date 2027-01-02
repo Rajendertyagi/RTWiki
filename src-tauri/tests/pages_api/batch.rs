@@ -198,6 +198,83 @@ async fn move_single_and_batch() {
 }
 
 #[tokio::test]
+async fn batch_move_preserve_subtrees_false_outdents_parent_child_and_rolls_back() {
+  let fx = make_fixture();
+  let root = create_ok(&fx.router, json!({"title": "Root"})).await;
+  let root_id = root["id"].as_str().unwrap().to_string();
+  let parent = create_ok(&fx.router, json!({"title": "Parent", "parentId": root_id})).await;
+  let parent_id = parent["id"].as_str().unwrap().to_string();
+  let child = create_ok(&fx.router, json!({"title": "Child", "parentId": parent_id})).await;
+  let child_id = child["id"].as_str().unwrap().to_string();
+
+  // Default preserveSubtrees (omitted / true) keeps child nested under parent.
+  let dest = create_ok(&fx.router, json!({"title": "Dest"})).await;
+  let dest_id = dest["id"].as_str().unwrap().to_string();
+  let res = post_json(
+    &fx.router,
+    "/api/pages/batch-move",
+    &json!({"moves": [
+      {"id": parent_id, "newParentId": dest_id, "newPosition": 0},
+      {"id": child_id, "newParentId": null, "newPosition": 2},
+    ]}),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(json_body(&res), json!({"movedIds": [parent_id], "total": 1}));
+  let child_doc = get(&fx.router, &format!("/api/pages/{child_id}")).await;
+  assert_eq!(json_body(&child_doc)["page"]["parentId"], json!(parent_id));
+
+  // preserveSubtrees: false applies both moves in order (parent + child both become root siblings).
+  let res = post_json(
+    &fx.router,
+    "/api/pages/batch-move",
+    &json!({
+      "preserveSubtrees": false,
+      "moves": [
+        {"id": parent_id, "newParentId": null, "newPosition": 2},
+        {"id": child_id, "newParentId": null, "newPosition": 3},
+      ]
+    }),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+  assert_eq!(json_body(&res), json!({"movedIds": [parent_id, child_id], "total": 2}));
+  let p_after = get(&fx.router, &format!("/api/pages/{parent_id}")).await;
+  let c_after = get(&fx.router, &format!("/api/pages/{child_id}")).await;
+  assert_eq!(json_body(&p_after)["page"]["parentId"], Value::Null);
+  assert_eq!(json_body(&c_after)["page"]["parentId"], Value::Null);
+
+  // Rollback when a later move in explicit mode fails (cycle): first move must not stick.
+  let res = post_json(
+    &fx.router,
+    "/api/pages/batch-move",
+    &json!({
+      "preserveSubtrees": false,
+      "moves": [
+        {"id": parent_id, "newParentId": root_id, "newPosition": 0},
+        {"id": root_id, "newParentId": parent_id, "newPosition": 0},
+      ]
+    }),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
+  let p_rolled = get(&fx.router, &format!("/api/pages/{parent_id}")).await;
+  assert_eq!(json_body(&p_rolled)["page"]["parentId"], Value::Null);
+
+  // Invalid preserveSubtrees type returns 400.
+  let res = post_json(
+    &fx.router,
+    "/api/pages/batch-move",
+    &json!({
+      "preserveSubtrees": "no",
+      "moves": [{"id": parent_id, "newParentId": null, "newPosition": 0}]
+    }),
+  )
+  .await;
+  assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.body);
+}
+
+#[tokio::test]
 async fn max_uuid_parent_is_not_a_validation_error() {
   // The max UUID is accepted by Zod's `.uuid()` (probed against the
   // installed Zod 4.6.7 build; lowercase literal only), so as a

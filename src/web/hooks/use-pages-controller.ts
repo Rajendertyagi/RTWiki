@@ -395,12 +395,15 @@ export function usePagesController(options: PagesControllerOptions = {}): PagesC
   )
 
   const movePagesBatch = useCallback(
-    async (moves: BatchMovePageInput[]): Promise<boolean> => {
+    async (
+      moves: BatchMovePageInput[],
+      options?: { preserveSubtrees?: boolean }
+    ): Promise<boolean> => {
       const startGen = getLifecycleGeneration()
       setMutationStatus('saving')
       setMutationError(null)
       try {
-        await api.batchMovePages(moves)
+        await api.batchMovePages(moves, undefined, options)
         if (getLifecycleGeneration() !== startGen) return false
         setMutationStatus('saved')
         scheduleReset()

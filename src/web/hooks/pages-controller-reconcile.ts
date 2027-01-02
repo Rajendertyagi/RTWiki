@@ -38,7 +38,10 @@ export interface PagesController {
   moveTo: (id: string, newParentId: string | null) => Promise<boolean>
   moveRelative: (id: string, delta: number) => Promise<boolean>
   moveToPosition: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
-  movePagesBatch: (moves: BatchMovePageInput[]) => Promise<boolean>
+  movePagesBatch: (
+    moves: BatchMovePageInput[],
+    options?: { preserveSubtrees?: boolean }
+  ) => Promise<boolean>
   createChild: (parentId: string, pageType?: PageType) => Promise<void>
   /** Creates a sibling of `pageId` of the given type, placed directly after it. */
   createSiblingAfter: (pageId: string, pageType: PageType) => Promise<void>

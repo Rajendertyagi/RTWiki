@@ -1648,10 +1648,13 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
 
     expect(onDropMove).toHaveBeenCalledTimes(0)
     expect(onDropMoves).toHaveBeenCalledTimes(1)
-    expect(onDropMoves).toHaveBeenCalledWith([
-      { id: 'c', newParentId: 'b', newPosition: Number.MAX_SAFE_INTEGER },
-      { id: 'b', newParentId: 'a', newPosition: Number.MAX_SAFE_INTEGER }
-    ])
+    expect(onDropMoves).toHaveBeenCalledWith(
+      [
+        { id: 'c', newParentId: 'b', newPosition: Number.MAX_SAFE_INTEGER },
+        { id: 'b', newParentId: 'a', newPosition: Number.MAX_SAFE_INTEGER }
+      ],
+      { preserveSubtrees: false }
+    )
     expect(onRefreshPages).toHaveBeenCalledTimes(0)
 
     // 2. Parent/child outdent: local working copy updates parent so child resolves after parent at root.
@@ -1708,10 +1711,13 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
 
     expect(onDropMove).toHaveBeenCalledTimes(0)
     expect(onDropMoves).toHaveBeenCalledTimes(1)
-    expect(onDropMoves).toHaveBeenCalledWith([
-      { id: 'b', newParentId: null, newPosition: 1 },
-      { id: 'b1', newParentId: null, newPosition: 2 }
-    ])
+    expect(onDropMoves).toHaveBeenCalledWith(
+      [
+        { id: 'b', newParentId: null, newPosition: 1 },
+        { id: 'b1', newParentId: null, newPosition: 2 }
+      ],
+      { preserveSubtrees: false }
+    )
 
     // 3. Batch failure: zero single-move calls, single batch call, refresh triggered.
     const failingBatch = mock(async () => false)
@@ -1968,12 +1974,13 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
     expect(onCreateRoot).toHaveBeenCalledWith('code')
   })
 
-  it('WP-3A fix #5: single-page paste skips onRefreshPages on success and keeps cut state on failure', async () => {
+  it('WP-3A fix #5: single-page paste skips onRefreshPages on success and refreshes while keeping cut state on failure', async () => {
     const pages = [
       summary('a', { title: 'Alpha', position: 0 }),
       summary('dest', { title: 'Destination', position: 1 })
     ]
-    const onDropMove = mock(async () => false)
+    let nextResult = false
+    const onDropMove = mock(async () => nextResult)
     const onRefreshPages = mock(() => {})
     const container = mountTree(
       <PageTreeComp
@@ -2010,10 +2017,23 @@ describe('PageTree Phase 3 independent-audit remediation', () => {
       await Promise.resolve()
     })
 
-    // Failure keeps clipboard armed and skips redundant refresh.
+    // Failure keeps clipboard armed and reconciles stale tree cache via onRefreshPages.
     expect(onDropMove).toHaveBeenCalledTimes(1)
-    expect(onRefreshPages).toHaveBeenCalledTimes(0)
+    expect(onRefreshPages).toHaveBeenCalledTimes(1)
     expect(rowA.getAttribute('data-cut')).toBe('true')
+
+    // Subsequent success clears clipboard and skips post-success onRefreshPages.
+    nextResult = true
+    await act(async () => {
+      rowDest.focus()
+      rowDest.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true })
+      )
+      await Promise.resolve()
+    })
+    expect(onDropMove).toHaveBeenCalledTimes(2)
+    expect(onRefreshPages).toHaveBeenCalledTimes(1)
+    expect(rowA.getAttribute('data-cut')).toBeNull()
   })
 })
 

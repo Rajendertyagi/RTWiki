@@ -50,7 +50,10 @@ interface SidebarProps {
   onMoveTo: (id: string, newParentId: string | null) => Promise<boolean>
   onMoveRelative: (id: string, delta: number) => Promise<boolean>
   onDropMove: (id: string, newParentId: string | null, newPosition: number) => Promise<boolean>
-  onDropMoves?: (moves: BatchMovePageInput[]) => Promise<boolean>
+  onDropMoves?: (
+    moves: BatchMovePageInput[],
+    options?: { preserveSubtrees?: boolean }
+  ) => Promise<boolean>
   onRefreshPages?: () => void
   onCreateRoot?: (pageType: PageType) => void
   seedExpandedIds?: ReadonlySet<string>

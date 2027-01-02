@@ -50,6 +50,21 @@ pub async fn move_pages(
   worker: &DbWorker,
   moves: &[BatchMovePageInput],
 ) -> PageResult<Vec<String>> {
+  move_pages_with_options(worker, moves, true).await
+}
+
+/// Transactional batch move with configurable descendant handling:
+/// - `preserve_subtrees = true`: drops any move whose living ancestor is also
+///   moving so drag-and-drop and cut/paste carry entire subtrees intact.
+/// - `preserve_subtrees = false`: applies every deduplicated move in exact
+///   input order inside one SQLite write transaction (keyboard indent/outdent).
+///
+/// Any unknown page, invalid parent, or cycle rolls the entire transaction back.
+pub async fn move_pages_with_options(
+  worker: &DbWorker,
+  moves: &[BatchMovePageInput],
+  preserve_subtrees: bool,
+) -> PageResult<Vec<String>> {
   for mv in moves {
     mv.validate()?;
   }
@@ -74,6 +89,10 @@ pub async fn move_pages(
             message: "Page not found".to_string(),
             status: 404,
           });
+        }
+        if !preserve_subtrees {
+          survivors.push(mv.clone());
+          continue;
         }
         // Drop any move whose living ancestor chain reaches another
         // requested page. Membership is checked against the original
